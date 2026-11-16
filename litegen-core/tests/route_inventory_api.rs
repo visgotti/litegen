@@ -88,6 +88,18 @@ async fn every_documented_operation_is_routed() {
         Some(StatusCode::METHOD_NOT_ALLOWED),
         "a routed path under a method it doesn't serve must get axum's 405, or this test can't see a route under the wrong method"
     );
+    // Most documented routes sit behind `Router::layer`ed auth, scope and CSRF
+    // layers, which wrap a route's 405 too: an auth layer that turned a
+    // credential-less request away would answer 401 for every method, and a
+    // route mounted under the wrong method would pass. The harness's default
+    // config lets such a request through, which this checks on a layered
+    // GET-only route.
+    assert_eq!(
+        ask(&app, Method::PUT, "/v1/models").await.map(|(status, _)| status),
+        Some(StatusCode::METHOD_NOT_ALLOWED),
+        "PUT on the GET-only /v1/models, behind the auth, scope and CSRF layers, must get axum's 405: credential-less \
+         requests no longer get past the auth layer, so this test's 405 check is blind"
+    );
 
     let doc = litegen::api::openapi::ApiDoc::openapi();
     let mut checked = 0;
