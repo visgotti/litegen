@@ -3936,7 +3936,6 @@ mod retry_tests {
 }
 
 #[cfg(test)]
-#[path = "router_tests.rs"]
 mod router_tests;
 
 #[cfg(test)]

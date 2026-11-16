@@ -54,8 +54,7 @@ const ENGINE_PROXY_FILES: &[&str] = &[
 const SERVER_PROXY_FILES: &[&str] = &[
     "mod.rs",
     "registry.rs",
-    "router.rs",
-    "router_tests.rs",
+    "router/",
     "cache.rs",
     "storage.rs",
     "model3d_stages.rs",
