@@ -2,6 +2,7 @@ mod rows;
 mod postgres;
 pub mod sqlite;
 mod traits;
+#[cfg(test)] mod conformance;
 #[cfg(test)] mod sqlite_tests;
 #[cfg(test)] mod postgres_tests;
 

@@ -1739,7 +1739,7 @@ async fn a_key_lookup_reports_its_owners_standing_against_postgres() {
     let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
     let pool = db.pool().clone();
     let tag = Uuid::new_v4().simple().to_string();
-    crate::db::traits::one_statement_reads_answer_as_the_lookups(&db, &tag, async |key_id: &str| {
+    crate::db::conformance::one_statement_reads_answer_as_the_lookups(&db, &tag, async |key_id: &str| {
         sqlx::query("UPDATE api_keys SET org_id = NULL WHERE id = $1").bind(key_id).execute(&pool).await.unwrap();
     })
     .await;
@@ -1756,7 +1756,7 @@ async fn sessions_are_kept_by_their_tokens_hash_against_postgres() {
     let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
     let pool = db.pool().clone();
     let tag = Uuid::new_v4().simple().to_string();
-    crate::db::traits::sessions_are_kept_by_their_tokens_hash(&db, &tag, async |user_id: &str| {
+    crate::db::conformance::sessions_are_kept_by_their_tokens_hash(&db, &tag, async |user_id: &str| {
         let mut ids: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1").bind(user_id).fetch_all(&pool).await.unwrap();
         ids.sort();
         ids
