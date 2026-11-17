@@ -1,0 +1,3569 @@
+use super::*;
+use std::sync::Arc;
+use crate::db::sqlite::SqliteDatabase;
+use crate::db::DatabaseStore;
+use crate::proxy::registry::ProviderRegistry;
+use crate::providers::{ProviderInstanceConfig, VideoProvider};
+use crate::providers::video::mock::MockVideoProvider;
+
+async fn in_memory_db() -> Arc<SqliteDatabase> {
+    Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite"))
+}
+
+/// Review 2026-11-11 P4, NEW 3's late-image part (payloads review #7): a
+/// late image's bytes, and each further image's, reach the store as the
+/// very buffers the vendor's answer holds, never a copy made first.
+#[tokio::test]
+async fn a_late_image_reaches_the_store_without_a_copy() {
+    use crate::proxy::storage::{ImageStorage, ImageStoreError};
+    /// A store that records where each put's bytes live.
+    struct Recording(std::sync::Mutex<Vec<usize>>);
+
+    #[async_trait::async_trait]
+    impl ImageStorage for Recording {
+        async fn put(&self, key: &str, bytes: &bytes::Bytes, _content_type: &str) -> Result<String, ImageStoreError> {
+            self.0.lock().unwrap().push(bytes.as_ptr() as usize);
+            Ok(format!("https://h/{key}"))
+        }
+        async fn delete(&self, _key: &str) -> Result<(), ImageStoreError> {
+            Ok(())
+        }
+    }
+
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    db.insert_generation("g-late", None, "mock/priced-image", "mock", "image", Some("j"), 0.0, None, None).await.unwrap();
+    let gen = db.get_generation("g-late").await.unwrap().expect("the row");
+    let (first, second) = (vec![7u8; 4096], vec![8u8; 4096]);
+    let want = vec![first.as_ptr() as usize, second.as_ptr() as usize];
+    let image = |data: Vec<u8>, more| crate::providers::GenerationOutput { data, content_type: "image/png".into(), metadata: Default::default(), more };
+    let output = image(first, vec![image(second, Vec::new())]);
+    let recording = Arc::new(Recording(Default::default()));
+    let store: Arc<dyn ImageStorage> = recording.clone();
+    let aws = crate::config::AwsConfig::default();
+    let kept = keep_late_image(&db, None, &aws, tenant_bucket(crate::config::Mode::SingleTenant, None), &store, &gen, output).await.expect("kept");
+    assert_eq!(kept.len(), 2);
+    assert_eq!(*recording.0.lock().unwrap(), want, "the store was handed copies, not the vendor's own buffers");
+}
+
+async fn make_registry() -> Arc<ProviderRegistry> {
+    let reg = Arc::new(ProviderRegistry::new());
+    let mut vp = MockVideoProvider::new();
+    vp.configure(ProviderInstanceConfig {
+        credentials: Default::default(),
+        api_key: String::new(),
+        api_keys: vec![],
+        api_base: None,
+        model_mapping: Default::default(),
+        extra_headers: Default::default(),
+        options: None,
+    });
+    reg.register_mock_video(Arc::new(vp)).await;
+    reg
+}
+
+/// P8 (code review 2026-11-11): each tick polls a row on an org's own key
+/// with an adapter built for that row. Its HTTP client is the process's
+/// shared one, so two ticks reuse one vendor connection (they opened one
+/// each: a new TCP and TLS handshake per row every 5 s).
+#[tokio::test]
+async fn a_byo_row_is_polled_over_one_connection() {
+    use std::sync::atomic::Ordering;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let app = axum::Router::new().route(
+        "/v1/videos/{id}",
+        axum::routing::get({
+            let seen = seen.clone();
+            move |headers: axum::http::HeaderMap| {
+                let seen = seen.clone();
+                async move {
+                    seen.lock().unwrap().push(headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string());
+                    axum::Json(serde_json::json!({ "status": "in_progress", "progress": 10 }))
+                }
+            }
+        }),
+    );
+    let (base, accepted) = crate::util::counting_vendor(app).await;
+    let registry = Arc::new(ProviderRegistry::new());
+    let platform = ProviderInstanceConfig {
+        api_key: "PLATFORM".into(),
+        credentials: crate::providers::ProviderCredentials { api_key: Some("PLATFORM".into()), ..Default::default() },
+        api_base: Some(format!("{base}/v1")),
+        ..Default::default()
+    };
+    assert!(registry.configure_provider("openai", platform).await);
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let key = [7u8; 32];
+    let (ct, nonce) = crate::auth::secrets::encrypt(&key, br#"{"api_keys":[{"key":"org-key"}]}"#).unwrap();
+    let org = crate::api::middleware::DEFAULT_ORG_ID;
+    db.upsert_org_provider_credential(org, "openai", &ct, &nonce, None).await.unwrap();
+    db.insert_generation("litegen-vid-byo", None, "openai/sora-2", "openai", "video", Some("job-1"), 0.0, Some(org), None).await.unwrap();
+    // The account the submit records for a job on the org's key.
+    db.merge_generation_metadata_if_active("litegen-vid-byo", &serde_json::json!({ "vendor_account": format!("org:{org}") })).await.unwrap();
+    let store = test_3d_store();
+    poll_once(&db, &registry, Some(key), crate::config::Mode::SingleTenant, &store).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    poll_once(&db, &registry, Some(key), crate::config::Mode::SingleTenant, &store).await;
+    assert_eq!(*seen.lock().unwrap(), vec!["Bearer org-key"; 2], "both ticks polled on the org's key");
+    let n = accepted.load(Ordering::SeqCst);
+    assert_eq!(n, 1, "two ticks on one org's key opened {n} connections: each built its own HTTP client");
+}
+
+// ─── N2: a job is asked about on the vendor account it ran on ─────────────
+
+/// A stand-in OpenAI that knows video job `job-1` only under `owner`'s
+/// key, as a vendor knows a job only on the account that made it: that
+/// key gets `in_progress`, any other a 404. `seen` holds the
+/// `authorization` header of every poll it got.
+async fn vendor_knowing_the_job_under(owner: &str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let owner = format!("Bearer {owner}");
+    let app = axum::Router::new().route(
+        "/v1/videos/{id}",
+        axum::routing::get({
+            let seen = seen.clone();
+            move |headers: axum::http::HeaderMap| {
+                let (seen, owner) = (seen.clone(), owner.clone());
+                async move {
+                    let asked_with = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                    seen.lock().unwrap().push(asked_with.clone());
+                    if asked_with == owner {
+                        (axum::http::StatusCode::OK, axum::Json(serde_json::json!({ "status": "in_progress", "progress": 10 })))
+                    } else {
+                        (axum::http::StatusCode::NOT_FOUND, axum::Json(serde_json::json!({ "error": { "message": "no such video" } })))
+                    }
+                }
+            }
+        }),
+    );
+    let (base, _accepted) = crate::util::counting_vendor(app).await;
+    (base, seen)
+}
+
+/// A registry whose `openai` runs on the gateway's key, `PLATFORM`, at `base`.
+async fn openai_on_the_platform_key(base: &str) -> Arc<ProviderRegistry> {
+    let registry = Arc::new(ProviderRegistry::new());
+    let platform = ProviderInstanceConfig {
+        api_key: "PLATFORM".into(),
+        credentials: crate::providers::ProviderCredentials { api_key: Some("PLATFORM".into()), ..Default::default() },
+        api_base: Some(format!("{base}/v1")),
+        ..Default::default()
+    };
+    assert!(registry.configure_provider("openai", platform).await);
+    registry
+}
+
+/// `org` stores its own OpenAI key `key`, sealed with the secrets key `sealed_with`.
+async fn store_org_openai_key(db: &Arc<dyn DatabaseStore>, org: &str, key: &str, sealed_with: [u8; 32]) {
+    let plain = serde_json::json!({ "api_keys": [{ "key": key }] }).to_string();
+    let (ct, nonce) = crate::auth::secrets::encrypt(&sealed_with, plain.as_bytes()).unwrap();
+    db.upsert_org_provider_credential(org, "openai", &ct, &nonce, None).await.unwrap();
+}
+
+/// A Sora job of `org` (vendor job `job-1`, billed 0.4) that ran on
+/// `vendor_account`, as the submit records it; `None` for a row from
+/// before litegen recorded it.
+async fn sora_row(db: &Arc<dyn DatabaseStore>, id: &str, org: &str, vendor_account: Option<&str>) {
+    db.insert_generation(id, None, "openai/sora-2", "openai", "video", Some("job-1"), 0.4, Some(org), None).await.unwrap();
+    if let Some(account) = vendor_account {
+        db.merge_generation_metadata_if_active(id, &serde_json::json!({ "vendor_account": account })).await.unwrap();
+    }
+}
+
+/// N2 (b): a job that ran on the gateway's key is polled on it after its
+/// org stores a key of its own. Polled on the org's key, the vendor
+/// answered 404 and the job was failed and refunded, although the
+/// gateway's account ran it and paid for it.
+#[tokio::test]
+async fn a_job_that_ran_on_the_platform_key_is_polled_on_it_after_its_org_stores_a_key() {
+    let (base, seen) = vendor_knowing_the_job_under("PLATFORM").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (key, org) = ([7u8; 32], crate::api::middleware::DEFAULT_ORG_ID);
+    sora_row(&db, "litegen-vid-on-platform", org, Some("platform")).await;
+    store_org_openai_key(&db, org, "org-key", key).await;
+    poll_once(&db, &registry, Some(key), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    assert_eq!(*seen.lock().unwrap(), ["Bearer PLATFORM"], "polled on another key than the one the job ran on");
+    let row = db.get_generation("litegen-vid-on-platform").await.unwrap().unwrap();
+    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Processing, 0.4), "{:?}", row.error_message);
+}
+
+/// N2 (a): a job that ran on its org's key is never polled on the
+/// gateway's, which knows no such job: while the org's key can't be read
+/// (here it was sealed with another secrets key), the job is skipped,
+/// still active and still billed.
+#[tokio::test]
+async fn a_job_on_its_orgs_key_is_skipped_while_that_key_cannot_be_read() {
+    let (base, seen) = vendor_knowing_the_job_under("org-key").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let org = crate::api::middleware::DEFAULT_ORG_ID;
+    sora_row(&db, "litegen-vid-unreadable", org, Some(&format!("org:{org}"))).await;
+    store_org_openai_key(&db, org, "org-key", [9u8; 32]).await;
+    poll_once(&db, &registry, Some([7u8; 32]), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let asked = seen.lock().unwrap().clone();
+    assert!(asked.is_empty(), "the vendor was asked about the job on {asked:?}");
+    let row = db.get_generation("litegen-vid-unreadable").await.unwrap().unwrap();
+    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Pending, 0.4), "{:?}", row.error_message);
+}
+
+/// A row from before litegen recorded the account keeps today's choice,
+/// the org's key when it stores one, but one that can't be read no longer
+/// sends the poll to the gateway's key: the job is skipped this tick.
+#[tokio::test]
+async fn a_job_with_no_recorded_account_is_skipped_while_its_orgs_key_cannot_be_read() {
+    let (base, seen) = vendor_knowing_the_job_under("org-key").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let org = crate::api::middleware::DEFAULT_ORG_ID;
+    sora_row(&db, "litegen-vid-legacy-unreadable", org, None).await;
+    // Past its first minute, so its account would have been recorded by now.
+    backdate(&concrete, "litegen-vid-legacy-unreadable", "-2 minutes").await;
+    store_org_openai_key(&db, org, "org-key", [9u8; 32]).await;
+    poll_once(&db, &registry, Some([7u8; 32]), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let asked = seen.lock().unwrap().clone();
+    assert!(asked.is_empty(), "the vendor was asked about the job on {asked:?}");
+    let row = db.get_generation("litegen-vid-legacy-unreadable").await.unwrap().unwrap();
+    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Pending, 0.4), "{:?}", row.error_message);
+}
+
+/// N2 (a): an org that removed its key leaves its running jobs with no
+/// key to be asked about on, and the gateway's knows no such job: they
+/// are skipped, still active and still billed.
+#[tokio::test]
+async fn a_job_on_its_orgs_key_is_not_polled_on_the_platform_key_once_the_org_removed_it() {
+    let (base, seen) = vendor_knowing_the_job_under("org-key").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let org = crate::api::middleware::DEFAULT_ORG_ID;
+    sora_row(&db, "litegen-vid-key-removed", org, Some(&format!("org:{org}"))).await;
+    poll_once(&db, &registry, Some([7u8; 32]), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let asked = seen.lock().unwrap().clone();
+    assert!(asked.is_empty(), "the vendor was asked about the job on {asked:?}");
+    let row = db.get_generation("litegen-vid-key-removed").await.unwrap().unwrap();
+    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Pending, 0.4), "{:?}", row.error_message);
+}
+
+/// The poller keeps trying such a job each tick: once its org stores the
+/// key again, the job is polled on it.
+#[tokio::test]
+async fn a_job_on_its_orgs_key_is_polled_again_once_the_org_adds_its_key_back() {
+    let (base, seen) = vendor_knowing_the_job_under("org-key").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (key, org) = ([7u8; 32], crate::api::middleware::DEFAULT_ORG_ID);
+    sora_row(&db, "litegen-vid-key-back", org, Some(&format!("org:{org}"))).await;
+    poll_once(&db, &registry, Some(key), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    store_org_openai_key(&db, org, "org-key", key).await;
+    poll_once(&db, &registry, Some(key), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    assert_eq!(*seen.lock().unwrap(), ["Bearer org-key"], "asked about on another key than the one the job ran on");
+    let row = db.get_generation("litegen-vid-key-back").await.unwrap().unwrap();
+    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Processing, 0.4), "{:?}", row.error_message);
+}
+
+/// Backdate row `id` well past the poller's maximum active age.
+async fn past_max_age(db: &SqliteDatabase, id: &str) {
+    backdate(db, id, "-6 hours").await;
+}
+
+/// Backdate row `id` by `by`, an SQLite date modifier such as `-2 minutes`.
+async fn backdate(db: &SqliteDatabase, id: &str, by: &str) {
+    sqlx::query("UPDATE generations SET created_at = datetime('now', ?) WHERE id = ?")
+        .bind(by)
+        .bind(id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+}
+
+/// ...and past the maximum age such a job is failed, as a stuck one is
+/// (refunded, its webhook sent), with a reason that says why litegen
+/// couldn't ask the vendor: still never on the gateway's key.
+#[tokio::test]
+async fn a_job_on_its_orgs_key_is_reaped_past_max_age_saying_the_org_removed_its_key() {
+    let (base, seen) = vendor_knowing_the_job_under("org-key").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let org = crate::api::middleware::DEFAULT_ORG_ID;
+    sora_row(&db, "litegen-vid-key-removed-old", org, Some(&format!("org:{org}"))).await;
+    past_max_age(&concrete, "litegen-vid-key-removed-old").await;
+    poll_once(&db, &registry, Some([7u8; 32]), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let asked = seen.lock().unwrap().clone();
+    assert!(asked.is_empty(), "the vendor was asked about the job on {asked:?}");
+    let row = db.get_generation("litegen-vid-key-removed-old").await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Failed, "past the maximum age the job is reaped");
+    let why = row.error_message.unwrap_or_default();
+    assert!(why.contains("the org's own key for openai was removed"), "{why}");
+}
+
+/// The same past the maximum age for a key that still can't be read.
+#[tokio::test]
+async fn a_job_on_its_orgs_key_is_reaped_past_max_age_while_that_key_cannot_be_read() {
+    let (base, seen) = vendor_knowing_the_job_under("org-key").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let org = crate::api::middleware::DEFAULT_ORG_ID;
+    sora_row(&db, "litegen-vid-unreadable-old", org, Some(&format!("org:{org}"))).await;
+    store_org_openai_key(&db, org, "org-key", [9u8; 32]).await;
+    past_max_age(&concrete, "litegen-vid-unreadable-old").await;
+    poll_once(&db, &registry, Some([7u8; 32]), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let asked = seen.lock().unwrap().clone();
+    assert!(asked.is_empty(), "the vendor was asked about the job on {asked:?}");
+    let row = db.get_generation("litegen-vid-unreadable-old").await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Failed, "past the maximum age the job is reaped");
+    let why = row.error_message.unwrap_or_default();
+    assert!(why.contains("the org's own key for openai could not be read"), "{why}");
+}
+
+/// The poller asks only on the key of the row's own org or the gateway's:
+/// a row that records another org's account (no submit writes one; a row
+/// gone wrong) is polled on no key at all, never on that other org's.
+#[tokio::test]
+async fn a_job_recorded_on_another_orgs_account_is_polled_on_no_key() {
+    let (base, seen) = vendor_knowing_the_job_under("elsewhere-key").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (key, org, elsewhere) = ([7u8; 32], crate::api::middleware::DEFAULT_ORG_ID, "org-elsewhere");
+    let now = chrono::Utc::now();
+    db.create_organization(&crate::types::Organization {
+        id: elsewhere.into(),
+        name: "Elsewhere".into(),
+        slug: elsewhere.into(),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    })
+    .await
+    .unwrap();
+    store_org_openai_key(&db, org, "org-key", key).await;
+    store_org_openai_key(&db, elsewhere, "elsewhere-key", key).await;
+    sora_row(&db, "litegen-vid-elsewhere", org, Some(&format!("org:{elsewhere}"))).await;
+    poll_once(&db, &registry, Some(key), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let asked = seen.lock().unwrap().clone();
+    assert!(asked.is_empty(), "the vendor was asked about the job on {asked:?}");
+    let row = db.get_generation("litegen-vid-elsewhere").await.unwrap().unwrap();
+    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Pending, 0.4), "{:?}", row.error_message);
+}
+
+/// A brand-new row of an org may not carry its account yet: the submit
+/// records it just after the insert, and the poller takes the rows polled
+/// least first. Read as a row with nothing recorded, it would be polled on
+/// a guessed key (here the org's, for a job the gateway's key ran: a 404,
+/// and the job failed and refunded). It waits for the next tick instead.
+#[tokio::test]
+async fn a_new_job_of_an_org_whose_account_is_not_recorded_yet_is_not_polled_this_tick() {
+    let (base, seen) = vendor_knowing_the_job_under("PLATFORM").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (key, org) = ([7u8; 32], crate::api::middleware::DEFAULT_ORG_ID);
+    store_org_openai_key(&db, org, "org-key", key).await;
+    sora_row(&db, "litegen-vid-just-made", org, None).await;
+    poll_once(&db, &registry, Some(key), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let asked = seen.lock().unwrap().clone();
+    assert!(asked.is_empty(), "the vendor was asked about the job on {asked:?}");
+    let row = db.get_generation("litegen-vid-just-made").await.unwrap().unwrap();
+    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Pending, 0.4), "{:?}", row.error_message);
+}
+
+/// A row from before litegen recorded the account, of an org that stores
+/// no key, is polled on the gateway's key as it always was, once it is
+/// past its first minute. Guards today's choice for such rows: were a
+/// missing record read as the org's account, or a new row's wait applied
+/// at any age, every older job of an org without a key would go unpolled
+/// until reaped.
+#[tokio::test]
+async fn a_job_with_no_recorded_account_past_its_first_minute_is_polled_on_the_platform_key() {
+    let (base, seen) = vendor_knowing_the_job_under("PLATFORM").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let org = crate::api::middleware::DEFAULT_ORG_ID;
+    sora_row(&db, "litegen-vid-legacy-platform", org, None).await;
+    backdate(&concrete, "litegen-vid-legacy-platform", "-2 minutes").await;
+    poll_once(&db, &registry, Some([7u8; 32]), crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    assert_eq!(*seen.lock().unwrap(), ["Bearer PLATFORM"]);
+    let row = db.get_generation("litegen-vid-legacy-platform").await.unwrap().unwrap();
+    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Processing, 0.4), "{:?}", row.error_message);
+}
+
+/// What a test's own thread logs, kept for it to read.
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Logs;
+    fn make_writer(&'a self) -> Logs {
+        self.clone()
+    }
+}
+
+/// The warnings `run` logs on this thread, one per line.
+async fn warnings_of(run: impl std::future::Future<Output = ()>) -> Vec<String> {
+    // So no callsite is off because another test's thread reached it
+    // first (FU-SPANFLAKE).
+    crate::util::test_logs::hold_process_subscriber();
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt().with_writer(logs.clone()).with_ansi(false).with_max_level(tracing::Level::TRACE).finish();
+    {
+        let _guard = tracing::subscriber::set_default(subscriber);
+        run.await;
+    }
+    let text = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+    text.lines().filter(|l| l.contains(" WARN ")).map(str::to_string).collect()
+}
+
+/// The warnings one tick logs about the generation `id`, polled when its
+/// age is `age_secs`.
+async fn warnings_at_age(db: &Arc<dyn DatabaseStore>, concrete: &SqliteDatabase, registry: &Arc<ProviderRegistry>, id: &str, age_secs: i64) -> Vec<String> {
+    backdate(concrete, id, &format!("-{age_secs} seconds")).await;
+    let warnings = warnings_of(poll_once(db, registry, Some([7u8; 32]), crate::config::Mode::SingleTenant, &test_3d_store())).await;
+    warnings.into_iter().filter(|l| l.contains(id)).collect()
+}
+
+/// Follow-ups 2026-11-15: a job skipped for want of a key of the account
+/// it ran on is skipped every tick (5 s) for up to 2 hours, and warns
+/// once at each 10-minute mark of its age, not at every tick (1440
+/// warnings a job); between them it logs at debug. Round 3: it warned in
+/// whichever tick fell in the first 5 s after a mark, so ticks that
+/// drifted (a long tick, more rows than one claim takes) missed a mark or
+/// warned twice in it. Now the row records the mark it last warned at:
+/// its first skip warns, then the first poll past each mark, however the
+/// polls fall. Its reap still warns.
+#[tokio::test]
+async fn a_skipped_job_warns_once_at_each_ten_minute_mark_however_its_polls_fall() {
+    let (base, _seen) = vendor_knowing_the_job_under("org-key").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let org = crate::api::middleware::DEFAULT_ORG_ID;
+    let id = "litegen-vid-skip-marks";
+    sora_row(&db, id, org, Some(&format!("org:{org}"))).await;
+    // (the job's age at each poll, in seconds; the warnings that poll logs)
+    let polls = [(2, 1), (300, 0), (598, 0), (606, 1), (609, 0), (1201, 1), (1203, 0)];
+    let mut seen = Vec::new();
+    for (age, _) in polls {
+        seen.push((age, warnings_at_age(&db, &concrete, &registry, id, age).await.len()));
+    }
+    assert_eq!(seen, polls, "(age, warnings) of each poll");
+}
+
+/// The same for a job whose org's key can't be read: what failed (the
+/// lookup, the decrypt, the parse, or no secrets key) is warned of with
+/// the skip, at each 10-minute mark, and logged at debug between them.
+#[tokio::test]
+async fn a_job_whose_orgs_key_cannot_be_read_warns_what_failed_at_each_ten_minute_mark() {
+    let (base, _seen) = vendor_knowing_the_job_under("org-key").await;
+    let registry = openai_on_the_platform_key(&base).await;
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let org = crate::api::middleware::DEFAULT_ORG_ID;
+    let id = "litegen-vid-unread-marks";
+    sora_row(&db, id, org, Some(&format!("org:{org}"))).await;
+    // Sealed with another secrets key than the poller's: it can't be read.
+    store_org_openai_key(&db, org, "org-key", [9u8; 32]).await;
+    for (age, warns) in [(601, true), (720, false), (1202, true)] {
+        let warnings = warnings_at_age(&db, &concrete, &registry, id, age).await;
+        if warns {
+            assert!(warnings.iter().any(|l| l.contains("could not be decrypted")), "what failed, at {age} s: {warnings:#?}");
+            assert!(warnings.iter().any(|l| l.contains("skipping it")), "the skip, at {age} s: {warnings:#?}");
+        } else {
+            assert_eq!(warnings, Vec::<String>::new(), "between two marks, at {age} s");
+        }
+    }
+}
+
+#[tokio::test]
+async fn poll_once_flips_pending_to_completed() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_registry().await;
+
+    // Insert a pending generation
+    db.insert_generation(
+        "litegen-vid-poll-test-1",
+        None,
+        "mock/video-gen",
+        "mock",
+        "video",
+        Some("mock-video-job-1"),
+        0.0,
+        None,
+        None,
+    ).await.unwrap();
+
+    // Verify it's pending
+    let before = db.get_generation("litegen-vid-poll-test-1").await.unwrap().unwrap();
+    assert_eq!(before.status, crate::types::GenerationStatus::Pending);
+
+    // Run one poller iteration
+    let store = test_3d_store();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    // Should now be completed
+    let after = db.get_generation("litegen-vid-poll-test-1").await.unwrap().unwrap();
+    assert_eq!(after.status, crate::types::GenerationStatus::Completed);
+    assert!(after.result_url.is_some());
+    assert_eq!(after.progress, 100);
+}
+
+#[tokio::test]
+async fn poll_once_hands_out_the_vendor_link_for_a_row_that_keeps_nothing() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_registry().await;
+    let id = "litegen-vid-keep-nothing";
+    db.insert_generation(id, None, "mock/video-gen", "mock", "video", Some("mock-video-job-kn"), 0.0, None, None).await.unwrap();
+    db.merge_generation_metadata_if_active(id, &serde_json::json!({ "keep_outputs": false })).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn crate::proxy::storage::ImageStorage> =
+        Arc::new(crate::proxy::storage::LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()));
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+    let after = db.get_generation(id).await.unwrap().unwrap();
+    assert_eq!(after.status, crate::types::GenerationStatus::Completed);
+    assert_eq!(after.result_url.as_deref(), Some("https://example.com/mock-video.mp4"), "the vendor's link");
+    let metadata = after.metadata.expect("metadata");
+    assert_eq!(metadata["assets"][0]["kept"], false, "{metadata}");
+    assert_eq!(metadata["keep_outputs"], false, "the submit's decision stays: {metadata}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing written");
+}
+
+#[tokio::test]
+async fn poll_once_skips_unknown_provider() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = Arc::new(ProviderRegistry::new()); // no providers registered
+
+    db.insert_generation(
+        "litegen-vid-poll-skip-1",
+        None,
+        "unknown/model",
+        "nonexistent",
+        "video",
+        Some("job-x"),
+        0.0,
+        None,
+        None,
+    ).await.unwrap();
+
+    let store = test_3d_store();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    // Status should remain pending (provider not found, skipped)
+    let row = db.get_generation("litegen-vid-poll-skip-1").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Pending);
+}
+
+#[tokio::test]
+async fn poll_once_dispatches_webhook_on_terminal() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/wh"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+
+    // Create a key with a webhook_url
+    let key = db.create_api_key(
+        "wh-key",
+        "wh-hash-poll",
+        "lg-wh",
+        None, None,
+        "generate,read",
+        Some(&format!("{}/wh", server.uri())),
+    ).await.unwrap();
+
+    let registry = make_registry().await;
+
+    db.insert_generation(
+        "litegen-vid-wh-poll-1",
+        Some(&key.id),
+        "mock/video-gen",
+        "mock",
+        "video",
+        Some("mock-video-job-1"),
+        0.0,
+        None,
+        None,
+    ).await.unwrap();
+
+    let store = test_3d_store();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    // Give the spawned webhook task a moment
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    server.verify().await;
+}
+
+/// L17: the webhook is the row as decided — the caller's `metadata` with
+/// it — not the observer's patch, which held only the assets.
+#[tokio::test]
+async fn the_terminal_webhook_carries_the_callers_metadata() {
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/wh"))
+        .and(body_partial_json(serde_json::json!({
+            "status": "completed",
+            "metadata": { "request": { "metadata": { "project": "castle" } } },
+        })))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let key = db.create_api_key(
+        "wh-key", "wh-hash-meta", "lg-wh", None, None, "generate,read", Some(&format!("{}/wh", server.uri())),
+    ).await.unwrap();
+    let registry = make_registry().await;
+    db.insert_generation(
+        "litegen-vid-wh-meta-1", Some(&key.id), "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None,
+    ).await.unwrap();
+    db.merge_generation_metadata_if_active(
+        "litegen-vid-wh-meta-1",
+        &serde_json::json!({ "request": { "metadata": { "project": "castle" } } }),
+    ).await.unwrap();
+
+    let store = test_3d_store();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    server.verify().await;
+}
+
+/// L18: a reaped job gives back what it was billed — the key's quota, the
+/// row's cost and its log's — and settling it again gives back nothing.
+#[tokio::test]
+async fn a_reaped_job_is_refunded_once() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let key = db.create_api_key("refund", "refund-hash", "lg-rf", Some(5.0), None, "generate,read", None).await.unwrap();
+    db.atomic_charge_tokens(&key.id, 0.4).await.unwrap();
+    db.log_request("litegen-vid-refund-1", "mock/priced-video", "mock", "pending", "video", 0.4, 5, None, None, None, None).await.unwrap();
+    db.insert_generation(
+        "litegen-vid-refund-1", Some(&key.id), "mock/priced-video", "mock", "video", Some("job"), 0.4, None, None,
+    ).await.unwrap();
+
+    let client = crate::util::ssrf::no_redirect_client();
+    reap_generation(&db, "litegen-vid-refund-1", "timed out", &Notify { wh_client: &client, mode: crate::config::Mode::SingleTenant, presenting: None }).await;
+    assert_eq!(settle_terminal(&db, "litegen-vid-refund-1", "failed", None).await, 0.0, "a second settlement refunds nothing");
+
+    let key = db.get_api_key(&key.id).await.unwrap().unwrap();
+    assert_eq!(key.tokens_used, 0.0, "the quota is back, once");
+    let row = db.get_generation("litegen-vid-refund-1").await.unwrap().unwrap();
+    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Failed, 0.0));
+    let (logs, _) = db.get_request_logs(1, 10).await.unwrap();
+    assert_eq!(logs[0].cost_usd, 0.0, "spend reads what was kept");
+}
+
+// ─── Reaper: stuck rows must leave the active window ──────────────────────
+
+use crate::capabilities::ModelSchema;
+use crate::providers::{
+    HealthCheckResult, ProviderError, VideoExtras,
+    VideoGenerationHandle, VideoGenerationPollResult,
+};
+use crate::proxy::materializer::MaterializedRequest;
+use crate::types::{BaseGenerationRequest, CostEstimate, GenerationStatus, VideoGenerationRequest};
+
+enum PollBehavior {
+    /// Never reaches a terminal state — always reports "processing".
+    StuckProcessing,
+    /// Returns a non-retryable upstream error (e.g. HTTP 401 / job purged).
+    TerminalError,
+    /// Reports the video finished, with neither its bytes nor a URL.
+    CompletedWithNothing,
+}
+
+struct ScriptedVideoProvider {
+    behavior: PollBehavior,
+}
+
+#[async_trait::async_trait]
+impl VideoProvider for ScriptedVideoProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+
+    async fn generate(
+        &self,
+        _m: &ModelSchema,
+        _b: &BaseGenerationRequest,
+        _e: &VideoExtras,
+        _mat: &MaterializedRequest,
+    ) -> Result<VideoGenerationHandle, ProviderError> {
+        unimplemented!("poller tests never call generate")
+    }
+
+    async fn poll_status(
+        &self,
+        _h: &VideoGenerationHandle,
+    ) -> Result<VideoGenerationPollResult, ProviderError> {
+        match self.behavior {
+            PollBehavior::StuckProcessing => Ok(VideoGenerationPollResult {
+                status: GenerationStatus::Processing,
+                progress: 10,
+                video_url: None,
+                video_data: None,
+                content_type: None,
+                error: None,
+                metadata: Default::default(),
+            }),
+            PollBehavior::TerminalError => Err(ProviderError::RequestFailed {
+                message: "poll returned HTTP 401: invalid api key".into(),
+                status_code: Some(401),
+                provider_error: None,
+                retryable: false,
+            }),
+            PollBehavior::CompletedWithNothing => Ok(VideoGenerationPollResult {
+                status: GenerationStatus::Completed,
+                progress: 100,
+                video_url: None,
+                video_data: None,
+                content_type: None,
+                error: None,
+                metadata: Default::default(),
+            }),
+        }
+    }
+
+    async fn estimate_cost(
+        &self,
+        _m: &ModelSchema,
+        _r: &VideoGenerationRequest,
+    ) -> Result<CostEstimate, ProviderError> {
+        unimplemented!("poller tests never estimate cost")
+    }
+
+    async fn health_check(&self) -> HealthCheckResult {
+        unimplemented!("poller tests never health-check")
+    }
+}
+
+async fn registry_with(behavior: PollBehavior) -> Arc<ProviderRegistry> {
+    let reg = Arc::new(ProviderRegistry::new());
+    reg.register_mock_video(Arc::new(ScriptedVideoProvider { behavior })).await;
+    reg
+}
+
+#[tokio::test]
+async fn poll_once_fails_generation_on_non_retryable_error() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = registry_with(PollBehavior::TerminalError).await;
+    db.insert_generation(
+        "litegen-vid-dead", None, "mock/video-gen", "mock", "video",
+        Some("job-dead"), 0.0, None, None,
+    ).await.unwrap();
+
+    let store = test_3d_store();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    let row = db.get_generation("litegen-vid-dead").await.unwrap().unwrap();
+    assert_eq!(
+        row.status,
+        GenerationStatus::Failed,
+        "a non-retryable poll error must terminalise the row so it leaves the active window"
+    );
+}
+
+/// A vendor that reports a video finished but hands over nothing to keep
+/// has failed: the first tick that sees it says so (refunded), rather
+/// than retrying it for the reaper's 2 h.
+#[tokio::test]
+async fn the_poller_fails_a_video_with_nothing_to_keep_at_once() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = registry_with(PollBehavior::CompletedWithNothing).await;
+    db.insert_generation(
+        "litegen-vid-empty", None, "mock/video-gen", "mock", "video",
+        Some("job-empty"), 0.5, None, None,
+    ).await.unwrap();
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+
+    let row = db.get_generation("litegen-vid-empty").await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Failed, "a fresh row, failed in its first tick");
+    assert!(row.error_message.as_deref().unwrap_or("").contains("neither"), "{:?}", row.error_message);
+    assert_eq!(row.cost_usd, 0.0, "refunded");
+}
+
+/// A webhook receiver expecting `deliveries` POSTs, and a key that has it.
+async fn hooked_key(db: &Arc<dyn DatabaseStore>, deliveries: u64) -> (wiremock::MockServer, uuid::Uuid) {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).expect(deliveries).mount(&server).await;
+    let hash = format!("reap-hash-{}", uuid::Uuid::new_v4().simple());
+    let key = db.create_api_key("reap-key", &hash, "lg-reap", None, None, "generate,read", Some(&format!("{}/wh", server.uri()))).await.unwrap();
+    (server, key.id)
+}
+
+/// The failed generation's webhook: the reason, as the row records it.
+async fn delivered(server: &wiremock::MockServer) -> serde_json::Value {
+    for _ in 0..50 {
+        if let Some(req) = server.received_requests().await.unwrap_or_default().into_iter().next() {
+            return serde_json::from_slice(&req.body).unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("no webhook was delivered");
+}
+
+#[tokio::test]
+async fn a_non_retryable_poll_error_reaps_with_a_webhook() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (server, key) = hooked_key(&db, 1).await;
+    let registry = registry_with(PollBehavior::TerminalError).await;
+    db.insert_generation("litegen-vid-reap-1", Some(&key), "mock/video-gen", "mock", "video", Some("job-r1"), 0.0, None, None).await.unwrap();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let payload = delivered(&server).await;
+    assert_eq!(payload["status"], "failed", "{payload}");
+    assert!(payload["error_message"].as_str().unwrap_or("").contains("invalid api key"), "{payload}");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_row_past_max_age_is_reaped_with_a_webhook() {
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let (server, key) = hooked_key(&db, 1).await;
+    let registry = registry_with(PollBehavior::StuckProcessing).await;
+    db.insert_generation("litegen-vid-reap-2", Some(&key), "mock/video-gen", "mock", "video", Some("job-r2"), 0.0, None, None).await.unwrap();
+    sqlx::query("UPDATE generations SET created_at = datetime('now','-6 hours') WHERE id = ?")
+        .bind("litegen-vid-reap-2")
+        .execute(concrete.pool())
+        .await
+        .unwrap();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    assert_eq!(delivered(&server).await["status"], "failed");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_reap_that_loses_the_race_sends_nothing() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (server, key) = hooked_key(&db, 0).await;
+    db.insert_generation("litegen-vid-reap-3", Some(&key), "mock/video-gen", "mock", "video", Some("job-r3"), 0.0, None, None).await.unwrap();
+    // Another observer decided first.
+    db.update_generation_if_active("litegen-vid-reap-3", "completed", 100, Some("https://cdn.example/v.mp4"), None, Some(chrono::Utc::now()), None).await.unwrap();
+    let client = crate::util::ssrf::no_redirect_client();
+    let notify = Notify { wh_client: &client, mode: crate::config::Mode::SingleTenant, presenting: None };
+    reap_generation(&db, "litegen-vid-reap-3", "timed out awaiting provider", &notify).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let row = db.get_generation("litegen-vid-reap-3").await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Completed, "the decided row stands");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn poll_once_reaps_overage_stuck_generation() {
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let registry = registry_with(PollBehavior::StuckProcessing).await;
+    db.insert_generation(
+        "litegen-vid-stuck", None, "mock/video-gen", "mock", "video",
+        Some("job-stuck"), 0.0, None, None,
+    ).await.unwrap();
+    // Backdate the row well past the max active age.
+    sqlx::query("UPDATE generations SET created_at = datetime('now','-6 hours') WHERE id = ?")
+        .bind("litegen-vid-stuck")
+        .execute(concrete.pool())
+        .await
+        .unwrap();
+
+    let store = test_3d_store();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    let row = db.get_generation("litegen-vid-stuck").await.unwrap().unwrap();
+    assert_eq!(
+        row.status,
+        GenerationStatus::Failed,
+        "a generation stuck past the max active age must be reaped so it stops starving the poll window"
+    );
+}
+
+#[tokio::test]
+async fn poll_once_does_not_reap_fresh_processing_generation() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = registry_with(PollBehavior::StuckProcessing).await;
+    db.insert_generation(
+        "litegen-vid-fresh", None, "mock/video-gen", "mock", "video",
+        Some("job-fresh"), 0.0, None, None,
+    ).await.unwrap();
+
+    let store = test_3d_store();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    let row = db.get_generation("litegen-vid-fresh").await.unwrap().unwrap();
+    assert_eq!(
+        row.status,
+        GenerationStatus::Processing,
+        "a fresh in-flight generation must not be reaped by the age cap"
+    );
+}
+
+// ─── Supervision and the stop (P11) ──────────────────────────────────────
+
+/// A vendor whose polls go wrong on purpose (a fixture for the poller, not
+/// a change to it): polling `panics_for`'s job panics, and so do the first
+/// `panics_left` polls of any job. Every other poll waits for `gate`, when
+/// there is one, and answers processing at `progress`. `polls` counts the
+/// polls that started.
+struct FaultyVideoProvider {
+    panics_for: Option<&'static str>,
+    panics_left: std::sync::atomic::AtomicUsize,
+    progress: u8,
+    polls: Arc<std::sync::atomic::AtomicUsize>,
+    gate: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+impl FaultyVideoProvider {
+    fn answering(progress: u8) -> Self {
+        Self {
+            panics_for: None,
+            panics_left: std::sync::atomic::AtomicUsize::new(0),
+            progress,
+            polls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            gate: None,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl VideoProvider for FaultyVideoProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+
+    async fn generate(
+        &self,
+        _m: &ModelSchema,
+        _b: &BaseGenerationRequest,
+        _e: &VideoExtras,
+        _mat: &MaterializedRequest,
+    ) -> Result<VideoGenerationHandle, ProviderError> {
+        unimplemented!("poller tests never call generate")
+    }
+
+    async fn poll_status(&self, h: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
+        use std::sync::atomic::Ordering;
+        self.polls.fetch_add(1, Ordering::SeqCst);
+        if self.panics_for == Some(h.provider_job_id.as_str()) {
+            panic!("an answer for {} that litegen cannot handle", h.provider_job_id);
+        }
+        if self.panics_left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            panic!("an answer litegen cannot handle, this once");
+        }
+        if let Some(gate) = &self.gate {
+            let _ = gate.clone().wait_for(|open| *open).await;
+        }
+        Ok(VideoGenerationPollResult {
+            status: GenerationStatus::Processing,
+            progress: self.progress,
+            video_url: None,
+            video_data: None,
+            content_type: None,
+            error: None,
+            metadata: Default::default(),
+        })
+    }
+
+    async fn estimate_cost(&self, _m: &ModelSchema, _r: &VideoGenerationRequest) -> Result<CostEstimate, ProviderError> {
+        unimplemented!("poller tests never estimate cost")
+    }
+
+    async fn health_check(&self) -> HealthCheckResult {
+        unimplemented!("poller tests never health-check")
+    }
+}
+
+async fn registry_of(provider: FaultyVideoProvider) -> Arc<ProviderRegistry> {
+    let reg = Arc::new(ProviderRegistry::new());
+    reg.register_mock_video(Arc::new(provider)).await;
+    reg
+}
+
+async fn insert_video_row(db: &Arc<dyn DatabaseStore>, id: &str, job: &str) {
+    db.insert_generation(id, None, "mock/video-gen", "mock", "video", Some(job), 0.0, None, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_panic_while_polling_one_generation_does_not_stop_the_others() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = registry_of(FaultyVideoProvider { panics_for: Some("job-boom"), ..FaultyVideoProvider::answering(10) }).await;
+    insert_video_row(&db, "litegen-vid-boom", "job-boom").await;
+    insert_video_row(&db, "litegen-vid-fine", "job-fine").await;
+
+    let tick = {
+        let (db, registry, store) = (db.clone(), registry.clone(), test_3d_store());
+        tokio::spawn(async move { poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await })
+    };
+    assert!(tick.await.is_ok(), "a panic polling one generation escaped the tick");
+    let fine = db.get_generation("litegen-vid-fine").await.unwrap().unwrap();
+    assert_eq!((fine.status, fine.progress), (GenerationStatus::Processing, 10), "the other row was polled");
+}
+
+#[tokio::test]
+async fn a_generation_whose_poll_keeps_panicking_is_reaped_past_max_age() {
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let registry = registry_of(FaultyVideoProvider { panics_for: Some("job-poison"), ..FaultyVideoProvider::answering(10) }).await;
+    insert_video_row(&db, "litegen-vid-poison", "job-poison").await;
+    sqlx::query("UPDATE generations SET created_at = datetime('now','-6 hours') WHERE id = ?")
+        .bind("litegen-vid-poison")
+        .execute(concrete.pool())
+        .await
+        .unwrap();
+
+    let tick = {
+        let (db, registry, store) = (db.clone(), registry.clone(), test_3d_store());
+        tokio::spawn(async move { poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await })
+    };
+    let _ = tick.await;
+    let row = db.get_generation("litegen-vid-poison").await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Failed, "a row whose poll panics every time is reaped past the max age, as a stuck one is");
+    assert!(row.error_message.as_deref().unwrap_or("").contains("inside litegen"), "{:?}", row.error_message);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn once_stopping_the_poller_starts_no_new_rows() {
+    use std::sync::atomic::Ordering;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (open_gate, gate) = tokio::sync::watch::channel(false);
+    let vendor = FaultyVideoProvider { gate: Some(gate), ..FaultyVideoProvider::answering(10) };
+    let polls = vendor.polls.clone();
+    let registry = registry_of(vendor).await;
+    for i in 0..=POLL_CONCURRENCY {
+        insert_video_row(&db, &format!("litegen-vid-stop-{i}"), &format!("job-stop-{i}")).await;
+    }
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = spawn_poller(db.clone(), registry, None, crate::config::Mode::SingleTenant, test_3d_store(), None, async move {
+        let _ = stop_rx.await;
+    });
+    for _ in 0..200 {
+        if polls.load(Ordering::SeqCst) >= POLL_CONCURRENCY {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(polls.load(Ordering::SeqCst), POLL_CONCURRENCY, "a full tick's worth of polls is waiting at the gate");
+
+    stop_tx.send(()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    open_gate.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), handle)
+        .await
+        .expect("the poller ended after the stop")
+        .expect("the poller task did not panic");
+    assert_eq!(polls.load(Ordering::SeqCst), POLL_CONCURRENCY, "a row the tick had not started was polled after the stop");
+}
+
+/// Takes about 5 s: one real tick interval.
+#[tokio::test]
+async fn the_poller_keeps_polling_after_a_poll_panicked() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let vendor = FaultyVideoProvider { panics_left: std::sync::atomic::AtomicUsize::new(1), ..FaultyVideoProvider::answering(42) };
+    let registry = registry_of(vendor).await;
+    insert_video_row(&db, "litegen-vid-again", "job-again").await;
+    let handle = spawn_poller(db.clone(), registry, None, crate::config::Mode::SingleTenant, test_3d_store(), None, std::future::pending::<()>());
+    let mut progress = 0;
+    for _ in 0..150 {
+        progress = db.get_generation("litegen-vid-again").await.unwrap().unwrap().progress;
+        if progress == 42 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let finished = handle.is_finished();
+    handle.abort();
+    assert_eq!(progress, 42, "the poller stopped polling after one panic (task finished: {finished})");
+}
+
+// ─── media_type dispatch: model3d ──────────────────────────────────────
+
+use crate::providers::model3d::mock::MockModel3dProvider;
+use crate::providers::Model3dProvider;
+use crate::proxy::storage::{ImageStorage, LocalModel3dStorage};
+
+async fn make_3d_registry() -> Arc<ProviderRegistry> {
+    let reg = Arc::new(ProviderRegistry::new());
+    let mut p = MockModel3dProvider::new();
+    p.configure(ProviderInstanceConfig::default());
+    reg.register_mock_model3d(Arc::new(p)).await;
+    reg
+}
+
+fn test_3d_store() -> Arc<dyn ImageStorage> {
+    Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://assets.test".into()))
+}
+
+/// Submit through the mock provider so the row's provider_job_id refers to a
+/// job the provider actually knows about.
+/// A 3D provider stub that always reports `Completed` with a preview-only
+/// file list (no `Mesh` kind) — exercises the completed-without-mesh
+/// contract deterministically, unlike `MockModel3dProvider`, which never
+/// produces that shape. A preview-only (not merely empty) list also proves
+/// the guard checks for `kind: Mesh` specifically, not just non-emptiness.
+struct ScriptedModel3dProvider;
+
+#[async_trait::async_trait]
+impl Model3dProvider for ScriptedModel3dProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+
+    async fn generate(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::Model3dExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
+        unimplemented!("poller tests never call generate")
+    }
+
+    async fn poll_status(
+        &self,
+        _h: &crate::providers::Model3dGenerationHandle,
+    ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        Ok(crate::providers::Model3dGenerationPollResult {
+            stage_context: None,
+            next_stage: None,
+            status: crate::types::GenerationStatus::Completed,
+            progress: 100,
+            files: vec![crate::providers::Model3dFile {
+                kind: crate::types::Model3dAssetKind::Preview,
+                format: "png".into(),
+                content_type: "image/png".into(),
+                bytes: b"fake-preview-png".to_vec(),
+                polycount: None,
+                width: Some(256),
+                height: Some(256),
+                manifest: None,
+                source_url: None,
+                size_bytes: None,
+            }],
+            error: None,
+            metadata: Default::default(),
+        })
+    }
+
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::Model3dGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!("poller tests never estimate cost")
+    }
+
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!("poller tests never health-check")
+    }
+}
+
+async fn registry_with_3d_mesh_missing() -> Arc<ProviderRegistry> {
+    let reg = Arc::new(ProviderRegistry::new());
+    reg.register_mock_model3d(Arc::new(ScriptedModel3dProvider)).await;
+    reg
+}
+
+async fn submit_mock_3d(model: &str, prompt: &str) -> String {
+    let mut p = MockModel3dProvider::new();
+    p.configure(ProviderInstanceConfig::default());
+    p.generate(&mock_3d_schema(model), &mock_3d_base(model, prompt), &mock_3d_extras(), &Default::default()).await.unwrap().provider_job_id
+}
+
+/// A text-to-3D `mock` model, free.
+fn mock_3d_schema(model: &str) -> crate::capabilities::ModelSchema {
+    use crate::capabilities::{MediaType, ModelCapabilityFlags, ModelPricing, PromptSpec};
+    crate::capabilities::ModelSchema {
+        id: model.into(), provider: "mock".into(), media_type: MediaType::Model3d,
+        task: Default::default(),
+        native_orientation: None,
+        preserves_unmasked: None,
+        display_name: model.into(), description: String::new(), docs_url: None,
+        pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
+        capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
+        prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
+        params: Default::default(), ref_inputs: None, extra_allowlist: vec![], extra_params: Default::default(), litegen_params: Default::default(), tags: vec![],
+        deprecated_at: None, retires_at: None, replaced_by: None, status: Default::default(),
+    }
+}
+
+fn mock_3d_base(model: &str, prompt: &str) -> crate::types::BaseGenerationRequest {
+    crate::types::BaseGenerationRequest {
+        prompt: prompt.into(), model: model.into(), n: 1, negative_prompt: None, seed: None,
+        reference_images: vec![], strict: true, extra: None, metadata: None,
+    }
+}
+
+/// One GLB, nothing else asked for.
+fn mock_3d_extras() -> crate::providers::Model3dExtras {
+    crate::providers::Model3dExtras {
+        output_formats: vec![crate::types::DEFAULT_MODEL3D_FORMAT.to_string()],
+        texture: None, pbr: None, target_polycount: None,
+        symmetry: None, topology: None, rig: None, extra: None,
+        source: None,
+        animations: Vec::new(), fps: None,
+        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+        texture_resolution: None, keep_uvs: None,
+        ground: None, center: None,
+    }
+}
+
+// ─── stages after submit (3D doc §3G) ────────────────────────────────
+
+/// A vendor flow with a second billed stage: stage `one` finishes, then
+/// stage `two` must be started — once — before the mesh arrives. Counts
+/// every `start_stage` call, which is what a vendor would bill.
+struct StagedModel3dProvider {
+    starts: std::sync::atomic::AtomicU32,
+    /// How long starting stage two takes at the vendor.
+    start_delay: std::time::Duration,
+    /// A context the vendor hands back on stage one's poll.
+    poll_context: Option<serde_json::Value>,
+}
+
+fn staged_provider() -> StagedModel3dProvider {
+    StagedModel3dProvider { starts: Default::default(), start_delay: std::time::Duration::from_millis(30), poll_context: None }
+}
+
+#[async_trait::async_trait]
+impl Model3dProvider for StagedModel3dProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+
+    async fn generate(
+        &self,
+        m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::Model3dExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
+        Ok(crate::providers::Model3dGenerationHandle {
+            provider_job_id: "staged-job".into(),
+            provider: "mock".into(),
+            model: m.id.clone(),
+            stage_context: Some(serde_json::json!({ "stage": "one" })),
+        })
+    }
+
+    async fn poll_status(
+        &self,
+        h: &crate::providers::Model3dGenerationHandle,
+    ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        let stage = h.stage_context.as_ref().and_then(|c| c["stage"].as_str()).unwrap_or("");
+        Ok(match stage {
+            "one" => crate::providers::Model3dGenerationPollResult {
+                status: crate::types::GenerationStatus::Processing,
+                progress: 40,
+                files: vec![],
+                error: None,
+                metadata: Default::default(),
+                stage_context: self.poll_context.clone(),
+                next_stage: self.poll_context.is_none().then(|| "two".into()),
+            },
+            _ => crate::providers::Model3dGenerationPollResult {
+                status: crate::types::GenerationStatus::Completed,
+                progress: 100,
+                files: vec![crate::providers::Model3dFile {
+                    kind: crate::types::Model3dAssetKind::Mesh,
+                    format: "glb".into(),
+                    content_type: "model/gltf-binary".into(),
+                    bytes: crate::providers::model3d::glb::generate_cube_glb("staged"),
+                    polycount: None,
+                    width: None,
+                    height: None,
+                    manifest: None,
+                    source_url: None,
+                    size_bytes: None,
+                }],
+                error: None,
+                metadata: Default::default(),
+                stage_context: None,
+                next_stage: None,
+            },
+        })
+    }
+
+    async fn start_stage(
+        &self,
+        _h: &crate::providers::Model3dGenerationHandle,
+        stage: &str,
+    ) -> Result<serde_json::Value, crate::providers::ProviderError> {
+        // Widen the window in which a second observer could also start it.
+        tokio::time::sleep(self.start_delay).await;
+        self.starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(serde_json::json!({ "stage": stage, "task": "vendor-task-2" }))
+    }
+
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::Model3dGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+}
+
+fn staged_schema() -> crate::capabilities::ModelSchema {
+    use crate::capabilities::{MediaType, ModelCapabilityFlags, ModelPricing, PromptSpec};
+    crate::capabilities::ModelSchema {
+        id: "mock/staged-3d".into(), provider: "mock".into(), media_type: MediaType::Model3d,
+        task: Default::default(),
+        native_orientation: None,
+        preserves_unmasked: None,
+        display_name: "staged".into(), description: String::new(), docs_url: None,
+        pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
+        capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
+        prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
+        params: Default::default(), ref_inputs: None, extra_allowlist: vec![], extra_params: Default::default(), litegen_params: Default::default(), tags: vec![],
+        deprecated_at: None, retires_at: None, replaced_by: None, status: Default::default(),
+    }
+}
+
+/// A router over a registry whose mock 3D provider is `provider`, and a
+/// job submitted through it whose row exists, as the submit handler leaves it.
+async fn staged_job(
+    db: &Arc<dyn DatabaseStore>,
+    provider: Arc<dyn Model3dProvider>,
+) -> (Arc<ProviderRegistry>, crate::proxy::router::ProxyRouter, String) {
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(provider).await;
+    let router = crate::proxy::router::ProxyRouter::new(
+        registry.clone(),
+        Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
+        Arc::new(crate::config::AppConfig::default()),
+        Arc::new(crate::proxy::storage::LocalStore),
+    );
+    let base = crate::types::BaseGenerationRequest {
+        prompt: "a fox".into(), model: "mock/staged-3d".into(), n: 1, negative_prompt: None, seed: None,
+        reference_images: vec![], strict: true, extra: None, metadata: None,
+    };
+    let extras = crate::providers::Model3dExtras {
+        output_formats: vec!["glb".into()],
+        texture: None, pbr: None, target_polycount: None,
+        symmetry: None, topology: None, rig: None, extra: None,
+        source: None,
+        animations: Vec::new(), fps: None,
+        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+        texture_resolution: None, keep_uvs: None,
+        ground: None, center: None,
+    };
+    let resp = router.generate_model3d(&staged_schema(), &base, &extras, &Default::default(), None).await.unwrap();
+    db.insert_generation(&resp.id, None, "mock/staged-3d", "mock", "model3d", Some("staged-job"), 0.0, None, None).await.unwrap();
+    db.merge_generation_metadata_if_active(&resp.id, &serde_json::json!({
+        "requested_formats": ["glb"],
+        "stage_context": { "stage": "one" },
+    })).await.unwrap();
+    (registry, router, resp.id)
+}
+
+#[tokio::test]
+async fn two_observers_start_a_billed_stage_exactly_once() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let provider = Arc::new(staged_provider());
+    let (registry, router, id) = staged_job(&db, provider.clone()).await;
+    let store = test_3d_store();
+
+    // The client's poll and the poller both see stage one finish.
+    let (client, _) = tokio::join!(
+        router.get_model3d_status(&id, None, None, &db),
+        poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store),
+    );
+    client.expect("the client's poll answers");
+    assert_eq!(provider.starts.load(std::sync::atomic::Ordering::SeqCst), 1, "stage two is billed once");
+
+    // Both go on to completion without starting it again.
+    for _ in 0..3 {
+        let _ = router.get_model3d_status(&id, None, None, &db).await;
+        poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+    }
+    assert_eq!(provider.starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+}
+
+/// A client that hangs up while its poll starts a billed stage does not
+/// strand it half-started: the start and its record finish anyway, so
+/// the next observer polls stage two instead of failing the generation as
+/// interrupted after the vendor billed the stage.
+#[tokio::test]
+async fn a_stage_a_hung_up_poll_was_starting_is_recorded_all_the_same() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let provider = Arc::new(StagedModel3dProvider { start_delay: std::time::Duration::from_millis(400), ..staged_provider() });
+    let (_registry, router, id) = staged_job(&db, provider.clone()).await;
+    let hung_up = tokio::time::timeout(std::time::Duration::from_millis(150), router.get_model3d_status(&id, None, None, &db)).await;
+    assert!(hung_up.is_err(), "the client gave up while stage two was starting");
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let meta = db.get_generation(&id).await.unwrap().unwrap().metadata.unwrap();
+    assert_eq!(meta["stage_context"]["stage"], "two", "{meta}");
+    assert_eq!(provider.starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A context a vendor hands back on a poll (a new task id, a result URL)
+/// reaches the row, so an observer rebuilding the handle after a restart
+/// polls with it (3D skill: stage_context).
+#[tokio::test]
+async fn a_context_a_poll_hands_back_reaches_the_row() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let ctx = serde_json::json!({ "stage": "one", "result_url": "https://vendor.example/r/7" });
+    let provider = Arc::new(StagedModel3dProvider { poll_context: Some(ctx.clone()), ..staged_provider() });
+    let (_registry, router, id) = staged_job(&db, provider).await;
+    router.get_model3d_status(&id, None, None, &db).await.unwrap();
+    let meta = db.get_generation(&id).await.unwrap().unwrap().metadata.unwrap();
+    assert_eq!(meta["stage_context"], ctx, "{meta}");
+}
+
+#[tokio::test]
+async fn a_started_stage_reaches_the_row_for_the_next_observer() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let provider = Arc::new(staged_provider());
+    let (registry, router, id) = staged_job(&db, provider.clone()).await;
+
+    // The client's poll starts stage two…
+    let resp = router.get_model3d_status(&id, None, None, &db).await.unwrap();
+    assert_eq!(resp.status, crate::types::GenerationStatus::Processing);
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    let meta = row.metadata.unwrap();
+    assert_eq!(meta["stage_context"]["stage"], "two", "{meta}");
+    assert_eq!(meta["stage_context"]["task"], "vendor-task-2", "{meta}");
+
+    // …and a poller rebuilding the handle from the row (a restart) polls
+    // stage two, never stage one again.
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+    assert_eq!(provider.starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_interrupted_stage_start_fails_the_generation_instead_of_resending() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let provider = Arc::new(staged_provider());
+    let (registry, _router, id) = staged_job(&db, provider.clone()).await;
+    // A claim from a process that died before it could record stage two.
+    let at = (chrono::Utc::now() - chrono::Duration::minutes(11)).to_rfc3339();
+    db.merge_generation_metadata_if_active(&id, &serde_json::json!({
+        "stage_claims": { "two": { "by": "a-dead-process", "at": at } },
+    })).await.unwrap();
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Failed);
+    assert!(row.error_message.as_deref().unwrap_or("").contains("interrupted"), "{:?}", row.error_message);
+    assert_eq!(provider.starts.load(std::sync::atomic::Ordering::SeqCst), 0, "never re-sent");
+}
+
+#[tokio::test]
+async fn a_fresh_claim_by_another_observer_just_waits() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let provider = Arc::new(staged_provider());
+    let (registry, _router, id) = staged_job(&db, provider.clone()).await;
+    db.merge_generation_metadata_if_active(&id, &serde_json::json!({
+        "stage_claims": { "two": { "by": "the-client", "at": chrono::Utc::now().to_rfc3339() } },
+    })).await.unwrap();
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Processing);
+    assert_eq!(provider.starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// 3D doc §3D: whichever observer sees a job finish, the caller gets the
+/// same files — the client's poll and the poller run one delivery step
+/// from one plan.
+#[tokio::test]
+async fn the_client_and_the_poller_deliver_identical_assets() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_3d_registry().await;
+    let store = test_3d_store();
+    let router = crate::proxy::router::ProxyRouter::new(
+        registry.clone(),
+        Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
+        Arc::new(crate::config::AppConfig::default()),
+        Arc::new(crate::proxy::storage::LocalStore),
+    );
+    let mut schema = staged_schema();
+    schema.id = "mock/turned-3d".into();
+    schema.native_orientation = Some(crate::capabilities::NativeOrientation {
+        up: "+y".into(), front: "+x".into(), evidence: "the mock builds it so".into(),
+    });
+    let base = crate::types::BaseGenerationRequest {
+        prompt: "a knight".into(), model: schema.id.clone(), n: 1, negative_prompt: None, seed: None,
+        reference_images: vec![], strict: true, extra: None, metadata: None,
+    };
+    let extras = crate::providers::Model3dExtras {
+        output_formats: vec!["glb".into(), "obj".into()],
+        texture: None, pbr: None, target_polycount: None,
+        symmetry: None, topology: None, rig: None, extra: None,
+        source: None,
+        animations: Vec::new(), fps: None,
+        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+        texture_resolution: None, keep_uvs: None,
+        ground: None, center: None,
+    };
+    let plan = crate::proxy::model3d_deliver::DeliveryPlan::for_request(&schema, &extras);
+
+    let mut seen = Vec::new();
+    for observer in ["client", "poller"] {
+        let resp = router.generate_model3d(&schema, &base, &extras, &Default::default(), None).await.unwrap();
+        let job = router.get_model3d_provider_job_id(&resp.id).await;
+        db.insert_generation(&resp.id, None, &schema.id, "mock", "model3d", job.as_deref(), 0.0, None, None).await.unwrap();
+        db.merge_generation_metadata_if_active(&resp.id, &serde_json::json!({
+            "requested_formats": extras.output_formats, "delivery": plan,
+        })).await.unwrap();
+        let mut assets = Vec::new();
+        if observer == "client" {
+            for _ in 0..5 {
+                let r = router.get_model3d_status(&resp.id, None, None, &db).await.unwrap();
+                if r.status == crate::types::GenerationStatus::Completed {
+                    assets = r.assets;
+                    break;
+                }
+            }
+        } else {
+            router.forget_model3d_job(&resp.id).await;
+            for _ in 0..5 {
+                poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+                let row = db.get_generation(&resp.id).await.unwrap().unwrap();
+                if row.status == crate::types::GenerationStatus::Completed {
+                    assets = serde_json::from_value(row.metadata.unwrap()["assets"].clone()).unwrap();
+                    break;
+                }
+            }
+        }
+        assert!(!assets.is_empty(), "the {observer} saw the job finish");
+        seen.push(assets);
+    }
+    // Byte for byte, with the same manifests: only where they are stored differs.
+    let files = |a: &[crate::types::Model3dAsset]| {
+        a.iter().map(|a| (a.kind, a.format.clone(), a.sha256.clone(), a.scene.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(files(&seen[0]), files(&seen[1]));
+    assert!(seen[0].iter().any(|a| a.kind == crate::types::Model3dAssetKind::Original), "{:?}", files(&seen[0]));
+    assert!(seen[0].iter().filter(|a| a.kind == crate::types::Model3dAssetKind::Mesh)
+        .all(|a| a.scene.as_ref().is_some_and(|s| s.front == "+z" && s.oriented_by == "litegen")));
+}
+
+#[tokio::test]
+async fn poll_once_drives_a_model3d_row_to_completed_with_a_rehosted_mesh() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_3d_registry().await;
+    let store = test_3d_store();
+    let job_id = submit_mock_3d("mock/mesh-3d", "a fox").await;
+
+    db.insert_generation(
+        "litegen-3d-poll-1", None, "mock/mesh-3d", "mock", "model3d",
+        Some(&job_id), 0.0, None, None,
+    ).await.unwrap();
+
+    // The mock ramps over three polls, so drive several ticks.
+    for _ in 0..5 {
+        poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+        let row = db.get_generation("litegen-3d-poll-1").await.unwrap().unwrap();
+        if row.status == crate::types::GenerationStatus::Completed { break; }
+    }
+
+    let row = db.get_generation("litegen-3d-poll-1").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed);
+    assert_eq!(row.progress, 100);
+
+    // result_url is the primary mesh, absolute, .glb — so every existing
+    // cross-modal consumer keeps working without knowing about assets[].
+    let url = row.result_url.expect("mesh url");
+    assert!(url.starts_with("https://assets.test/"), "must be re-hosted, got {url}");
+    assert!(url.ends_with("/model.glb"), "got {url}");
+
+    let meta = row.metadata.expect("asset list persisted");
+    let assets = meta["assets"].as_array().unwrap();
+    assert_eq!(assets.iter().filter(|a| a["kind"] == "mesh").count(), 1);
+    assert!(assets.iter().any(|a| a["kind"] == "preview"));
+}
+
+#[tokio::test]
+async fn poll_once_hands_out_the_vendors_3d_files_for_a_row_that_keeps_nothing() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_3d_registry().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ImageStorage> = Arc::new(LocalModel3dStorage::new(dir.path(), "https://assets.test".into()));
+    let job_id = submit_mock_3d("mock/mesh-3d", "a fox").await;
+    let id = "litegen-3d-keep-nothing";
+    db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", Some(&job_id), 0.0, None, None).await.unwrap();
+    db.merge_generation_metadata_if_active(
+        id,
+        &serde_json::json!({ "keep_outputs": false, "delivery": { "requested_formats": ["glb"], "keep_nothing": true } }),
+    )
+    .await
+    .unwrap();
+    for _ in 0..5 {
+        poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+        if db.get_generation(id).await.unwrap().unwrap().status.is_terminal() {
+            break;
+        }
+    }
+    let row = db.get_generation(id).await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+    let url = row.result_url.expect("the vendor's mesh");
+    assert!(url.starts_with("https://example.com/mock-3d/"), "the vendor's own link: {url}");
+    let meta = row.metadata.expect("metadata");
+    assert!(meta["assets"].as_array().unwrap().iter().all(|a| a["kept"] == false), "{meta}");
+    let written = walk_files(dir.path());
+    assert!(written.is_empty(), "nothing written: {written:?}");
+}
+
+fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if e.path().is_dir() { dirs.push(e.path()) } else { found.push(e.path()) }
+        }
+    }
+    found
+}
+
+/// L3: a finished video is kept on litegen storage in the tick that saw
+/// it finish — the vendor's URL may expire within the hour.
+#[tokio::test]
+async fn poll_once_keeps_a_finished_video_on_litegen_storage() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_registry().await; // video mock
+    let store = test_3d_store();
+    db.insert_generation(
+        "litegen-vid-kept", None, "mock/video-gen", "mock", "video",
+        Some("mock-video-job-1"), 0.0, None, None,
+    ).await.unwrap();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+    let row = db.get_generation("litegen-vid-kept").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed);
+    let url = row.result_url.expect("a result url");
+    assert!(url.starts_with("https://assets.test/"), "litegen's copy, not the vendor's: {url}");
+    let asset = &row.metadata.expect("metadata")["assets"][0];
+    assert_eq!(asset["kind"], "video", "{asset}");
+    let key = store.key_of(&url).expect("our own url");
+    let (bytes, _) = store.get(&key).await.unwrap().expect("stored");
+    assert_eq!(asset["sha256"], crate::proxy::router::sha256_hex(&bytes));
+}
+
+#[tokio::test]
+async fn poll_once_still_drives_video_rows_through_the_video_provider() {
+    // Regression guard for the media_type branch: adding 3D must not send
+    // video rows down the `_ => skip` arm.
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_registry().await; // video mock
+    let store = test_3d_store();
+
+    db.insert_generation(
+        "litegen-vid-branch-1", None, "mock/video-gen", "mock", "video",
+        Some("mock-video-job-1"), 0.0, None, None,
+    ).await.unwrap();
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    let row = db.get_generation("litegen-vid-branch-1").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed);
+    assert!(row.result_url.is_some());
+}
+
+#[tokio::test]
+async fn poll_once_marks_a_failed_3d_row_without_assets() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_3d_registry().await;
+    let store = test_3d_store();
+    let job_id = submit_mock_3d("mock/fail-3d", "anything").await;
+
+    db.insert_generation(
+        "litegen-3d-fail-1", None, "mock/fail-3d", "mock", "model3d",
+        Some(&job_id), 0.0, None, None,
+    ).await.unwrap();
+
+    for _ in 0..5 {
+        poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+        let row = db.get_generation("litegen-3d-fail-1").await.unwrap().unwrap();
+        if row.status == crate::types::GenerationStatus::Failed { break; }
+    }
+
+    let row = db.get_generation("litegen-3d-fail-1").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Failed);
+    assert!(row.error_message.is_some_and(|e| !e.is_empty()));
+    assert!(row.result_url.is_none(), "a failed generation must not carry a mesh url");
+}
+
+#[tokio::test]
+async fn poll_once_fails_a_completed_3d_row_that_has_no_mesh_asset() {
+    // Finding 1 coverage: `mock/fail-3d` reports `Failed` directly and never
+    // exercises the completed-without-mesh guard. This drives a genuine
+    // `Completed` poll whose only file is a `Preview`, so the guard's
+    // `poll.status == Completed && no Mesh asset` condition is actually hit.
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = registry_with_3d_mesh_missing().await;
+    let store = test_3d_store();
+
+    db.insert_generation(
+        "litegen-3d-no-mesh-1", None, "mock/mesh-3d", "mock", "model3d",
+        Some("job-no-mesh"), 0.0, None, None,
+    ).await.unwrap();
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    let row = db.get_generation("litegen-3d-no-mesh-1").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Failed);
+    assert_eq!(
+        row.error_message.as_deref(),
+        Some("provider reported success without a mesh asset"),
+        "must match get_3d_status's wording exactly so the two paths never disagree"
+    );
+    assert!(row.result_url.is_none(), "a mesh-less completion must not carry a result url");
+}
+
+#[tokio::test]
+async fn poll_once_dispatches_webhook_when_3d_completes_without_a_mesh() {
+    // Finding 2 coverage: the mesh guard must route through the normal
+    // terminal `PollOutcome` tail (which dispatches webhooks), not bypass it
+    // via `reap_generation`.
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/wh-3d-no-mesh"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+
+    let key = db.create_api_key(
+        "wh-3d-no-mesh-key",
+        "wh-3d-no-mesh-hash",
+        "lg-wh3dnm",
+        None, None,
+        "generate,read",
+        Some(&format!("{}/wh-3d-no-mesh", server.uri())),
+    ).await.unwrap();
+
+    let registry = registry_with_3d_mesh_missing().await;
+    let store = test_3d_store();
+
+    db.insert_generation(
+        "litegen-3d-no-mesh-wh-1", Some(&key.id), "mock/mesh-3d", "mock", "model3d",
+        Some("job-no-mesh-wh"), 0.0, None, None,
+    ).await.unwrap();
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    // Give the spawned webhook task a moment
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn poll_once_skips_a_row_whose_media_type_has_no_async_provider() {
+    // `image` rows are synchronous and never land in the active window; if
+    // one ever does, it must be skipped, not crash the tick.
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_3d_registry().await;
+    let store = test_3d_store();
+
+    db.insert_generation(
+        "litegen-img-stray-1", None, "mock/image-gen", "mock", "image",
+        Some("job-x"), 0.0, None, None,
+    ).await.unwrap();
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    let row = db.get_generation("litegen-img-stray-1").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Pending, "skipped, not failed");
+}
+
+// ─── Request-log lifecycle ────────────────────────────────────────────
+//
+// The submit handlers log an async request `pending` under the generation's
+// id. Every terminal transition the poller makes must reach that row too,
+// or `/v1/logs` shows the request `pending` forever.
+
+/// Seed what a video/3D submit writes: a `pending` request-log row and the
+/// generation row, sharing one id.
+async fn seed_submitted(db: &Arc<dyn DatabaseStore>, id: &str, model: &str, media_type: &str, job_id: &str) {
+    db.log_request(id, model, "mock", "pending", media_type, 0.0, 5, None, None, None, None)
+        .await
+        .unwrap();
+    db.insert_generation(id, None, model, "mock", media_type, Some(job_id), 0.0, None, None)
+        .await
+        .unwrap();
+}
+
+async fn request_log(db: &Arc<dyn DatabaseStore>, id: &str) -> crate::types::RequestLog {
+    let (logs, _) = db.get_request_logs(1, 100).await.unwrap();
+    logs.into_iter().find(|l| l.id == id).expect("request log row")
+}
+
+#[tokio::test]
+async fn poll_once_marks_the_request_log_completed_when_a_video_completes() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_registry().await;
+    seed_submitted(&db, "litegen-vid-log-1", "mock/video-gen", "video", "mock-video-job-1").await;
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+
+    let log = request_log(&db, "litegen-vid-log-1").await;
+    assert_eq!(log.status, GenerationStatus::Completed);
+    assert_eq!(log.error, None);
+}
+
+#[tokio::test]
+async fn poll_once_marks_the_request_log_failed_with_the_error_when_a_3d_job_fails() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_3d_registry().await;
+    let store = test_3d_store();
+    let job_id = submit_mock_3d("mock/fail-3d", "anything").await;
+    seed_submitted(&db, "litegen-3d-log-fail", "mock/fail-3d", "model3d", &job_id).await;
+
+    for _ in 0..5 {
+        poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+        let row = db.get_generation("litegen-3d-log-fail").await.unwrap().unwrap();
+        if row.status == GenerationStatus::Failed { break; }
+    }
+
+    let gen = db.get_generation("litegen-3d-log-fail").await.unwrap().unwrap();
+    assert_eq!(gen.status, GenerationStatus::Failed);
+    let log = request_log(&db, "litegen-3d-log-fail").await;
+    assert_eq!(log.status, GenerationStatus::Failed);
+    assert!(log.error.as_deref().is_some_and(|e| !e.is_empty()), "{:?}", log.error);
+    assert_eq!(log.error, gen.error_message, "the log carries the provider's error");
+}
+
+#[tokio::test]
+async fn poll_once_marks_the_request_log_failed_when_a_3d_completion_has_no_mesh() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = registry_with_3d_mesh_missing().await;
+    seed_submitted(&db, "litegen-3d-log-no-mesh", "mock/mesh-3d", "model3d", "job-no-mesh").await;
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+
+    let log = request_log(&db, "litegen-3d-log-no-mesh").await;
+    assert_eq!(log.status, GenerationStatus::Failed);
+    assert_eq!(log.error.as_deref(), Some("provider reported success without a mesh asset"));
+}
+
+#[tokio::test]
+async fn reaping_a_generation_marks_its_request_log_failed() {
+    // A non-retryable poll error terminalises through `reap_generation`,
+    // the poller's other terminal path (next to the shared tail).
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = registry_with(PollBehavior::TerminalError).await;
+    seed_submitted(&db, "litegen-vid-log-dead", "mock/video-gen", "video", "job-dead").await;
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+
+    let gen = db.get_generation("litegen-vid-log-dead").await.unwrap().unwrap();
+    assert_eq!(gen.status, GenerationStatus::Failed);
+    let log = request_log(&db, "litegen-vid-log-dead").await;
+    assert_eq!(log.status, GenerationStatus::Failed);
+    assert!(log.error.as_deref().is_some_and(|e| e.contains("401")), "{:?}", log.error);
+}
+
+// ─── A store that never accepts the assets ────────────────────────────
+
+/// Every upload fails, the way a BYO bucket with a revoked key does.
+struct RejectingStore;
+
+#[async_trait::async_trait]
+impl ImageStorage for RejectingStore {
+    async fn put(&self, _k: &str, _b: &bytes::Bytes, _ct: &str) -> Result<String, crate::proxy::storage::ImageStoreError> {
+        Err(crate::proxy::storage::ImageStoreError::UploadFailed("S3 returned HTTP 403".into()))
+    }
+    async fn delete(&self, _k: &str) -> Result<(), crate::proxy::storage::ImageStoreError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_3d_row_whose_assets_never_store_is_reaped_past_max_age() {
+    let concrete = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = concrete.clone();
+    let registry = registry_with_3d_mesh_missing().await; // reports Completed with a file
+    db.insert_generation(
+        "litegen-3d-no-store", None, "mock/mesh-3d", "mock", "model3d",
+        Some("job-no-store"), 0.0, None, None,
+    ).await.unwrap();
+    sqlx::query("UPDATE generations SET created_at = datetime('now','-6 hours') WHERE id = ?")
+        .bind("litegen-3d-no-store")
+        .execute(concrete.pool())
+        .await
+        .unwrap();
+
+    let store: Arc<dyn ImageStorage> = Arc::new(RejectingStore);
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    let row = db.get_generation("litegen-3d-no-store").await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Failed, "a permanent storage failure must not keep the row active forever");
+    assert!(
+        row.error_message.as_deref().is_some_and(|e| e.contains("could not store the 3d assets")),
+        "{:?}", row.error_message
+    );
+}
+
+#[tokio::test]
+async fn a_fresh_3d_row_whose_assets_fail_to_store_is_retried() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = registry_with_3d_mesh_missing().await;
+    db.insert_generation(
+        "litegen-3d-store-retry", None, "mock/mesh-3d", "mock", "model3d",
+        Some("job-store-retry"), 0.0, None, None,
+    ).await.unwrap();
+
+    let store: Arc<dyn ImageStorage> = Arc::new(RejectingStore);
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+
+    let row = db.get_generation("litegen-3d-store-retry").await.unwrap().unwrap();
+    assert!(!row.status.is_terminal(), "within max age a storage failure is retried, got {:?}", row.status);
+}
+
+// ─── one delivery per finished job (2026-10-12 review #30) ───────────
+
+/// A vendor job that is already done: every poll is `Completed` with one
+/// GLB, so whichever observer polls first may deliver it.
+struct DoneModel3dProvider;
+
+#[async_trait::async_trait]
+impl Model3dProvider for DoneModel3dProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+    async fn generate(
+        &self,
+        m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::Model3dExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
+        Ok(crate::providers::Model3dGenerationHandle {
+            provider_job_id: "done-job".into(),
+            provider: "mock".into(),
+            model: m.id.clone(),
+            stage_context: None,
+        })
+    }
+    async fn poll_status(
+        &self,
+        _h: &crate::providers::Model3dGenerationHandle,
+    ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        Ok(crate::providers::Model3dGenerationPollResult {
+            status: crate::types::GenerationStatus::Completed,
+            progress: 100,
+            files: vec![crate::providers::Model3dFile {
+                kind: crate::types::Model3dAssetKind::Mesh,
+                format: "glb".into(),
+                content_type: "model/gltf-binary".into(),
+                bytes: crate::providers::model3d::glb::generate_cube_glb("done"),
+                polycount: None,
+                width: None,
+                height: None,
+                manifest: None,
+                source_url: None,
+                size_bytes: None,
+            }],
+            error: None,
+            metadata: Default::default(),
+            stage_context: None,
+            next_stage: None,
+        })
+    }
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::Model3dGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+}
+
+/// A 3D store that counts what it is asked to keep. Delivering a one-mesh
+/// job stores one file, so the count is the number of deliveries.
+struct CountingStore {
+    inner: Arc<dyn ImageStorage>,
+    puts: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl ImageStorage for CountingStore {
+    async fn put(&self, key: &str, bytes: &bytes::Bytes, content_type: &str) -> Result<String, crate::proxy::storage::ImageStoreError> {
+        self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.put(key, bytes, content_type).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), crate::proxy::storage::ImageStoreError> {
+        self.inner.delete(key).await
+    }
+}
+
+fn counting_store() -> (Arc<CountingStore>, Arc<dyn ImageStorage>) {
+    let counting = Arc::new(CountingStore { inner: test_3d_store(), puts: Default::default() });
+    let store: Arc<dyn ImageStorage> = counting.clone();
+    (counting, store)
+}
+
+fn puts(c: &CountingStore) -> usize {
+    c.puts.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn the_poller_stands_aside_while_another_observer_delivers() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (registry, _router, id) = staged_job(&db, Arc::new(DoneModel3dProvider)).await;
+    let (counting, store) = counting_store();
+    assert!(db.lease_generation_work(&id, "delivery", "elsewhere", chrono::Duration::minutes(5)).await.unwrap());
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+    assert_eq!(puts(&counting), 0, "nothing converted or stored while the delivery is another's");
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert!(!row.status.is_terminal(), "{:?}", row.status);
+
+    db.release_generation_work(&id, "delivery", "elsewhere").await.unwrap();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+    assert_eq!(puts(&counting), 1);
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+}
+
+#[tokio::test]
+async fn a_client_poll_stands_aside_while_another_observer_delivers() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (_registry, router, id) = staged_job(&db, Arc::new(DoneModel3dProvider)).await;
+    let (counting, store) = counting_store();
+    assert!(db.lease_generation_work(&id, "delivery", "elsewhere", chrono::Duration::minutes(5)).await.unwrap());
+
+    let resp = router.get_model3d_status(&id, Some(store.clone()), None, &db).await.unwrap();
+    assert_eq!(resp.status, crate::types::GenerationStatus::Processing, "the holder's outcome is still to come");
+    assert!(resp.assets.is_empty() && resp.error.is_none(), "{resp:?}");
+    assert!(resp.progress < 100);
+    assert_eq!(puts(&counting), 0);
+}
+
+/// Review 2026-11-11 P4: a finished video is kept by one observer. While
+/// another holds its delivery, the poller keeps nothing and leaves the
+/// row in flight.
+#[tokio::test]
+async fn the_poller_stands_aside_while_another_observer_keeps_the_video() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_registry().await;
+    db.insert_generation("g-vid-held", None, "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None).await.unwrap();
+    assert!(db.lease_generation_work("g-vid-held", "delivery", "elsewhere", chrono::Duration::minutes(5)).await.unwrap());
+    let (counting, store) = counting_store();
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+    assert_eq!(puts(&counting), 0, "the video was kept while another observer held its delivery");
+    let row = db.get_generation("g-vid-held").await.unwrap().unwrap();
+    assert!(!row.status.is_terminal(), "{:?}", row.status);
+
+    db.release_generation_work("g-vid-held", "delivery", "elsewhere").await.unwrap();
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+    assert_eq!(puts(&counting), 1, "kept once the delivery is free");
+    let row = db.get_generation("g-vid-held").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+}
+
+/// Review 2026-11-11 P4 (Step D): Veo hands its video over as bytes it
+/// downloads in the poll; the poller downloads none while another
+/// observer keeps it.
+#[tokio::test]
+async fn the_poller_downloads_no_veo_video_while_another_observer_keeps_it() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    let uri = format!("{}/v1beta/files/abc:download?alt=media", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/v1beta/files/abc:download"))
+        .respond_with(ResponseTemplate::new(200).insert_header("content-type", "video/mp4").set_body_bytes(b"MP4BYTES".to_vec()))
+        .mount(&server)
+        .await;
+    let op = serde_json::json!({ "name": "models/veo-3.0-generate-001/operations/op1", "done": true,
+        "response": { "generateVideoResponse": { "generatedSamples": [{ "video": { "uri": uri } }] } } });
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(op)).mount(&server).await;
+    let mut veo = crate::providers::video::google::GoogleVideoProvider::new();
+    let mut cfg = ProviderInstanceConfig { api_key: "test-key".into(), api_base: Some(server.uri()), ..Default::default() };
+    cfg.credentials.api_key = Some("test-key".into());
+    veo.configure(cfg);
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_video(Arc::new(veo)).await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let id = "g-veo-held";
+    db.insert_generation(id, None, "google/veo-3.0-generate-001", "mock", "video", Some("models/veo-3.0-generate-001/operations/op1"), 0.0, None, None)
+        .await
+        .unwrap();
+    assert!(db.lease_generation_work(id, "delivery", "elsewhere", chrono::Duration::minutes(5)).await.unwrap());
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let n = server.received_requests().await.unwrap().iter().filter(|r| r.url.path() == "/v1beta/files/abc:download").count();
+    assert_eq!(n, 0, "the video was downloaded {n} time(s) while another observer kept it");
+    assert!(!db.get_generation(id).await.unwrap().unwrap().status.is_terminal());
+}
+
+/// Review 2026-11-11 P5: an observer that does not hold the delivery
+/// downloads nothing. A real adapter (Tripo, on wiremock) downloads a
+/// finished job's files inside its poll, so the claim must come first.
+#[tokio::test]
+async fn the_poller_downloads_nothing_while_another_observer_delivers() {
+    use crate::providers::model3d::tripo::TripoModel3dProvider;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (server, tripo) = TripoModel3dProvider::finished_rig_for_tests().await;
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(Arc::new(tripo)).await;
+    db.insert_generation("g-tripo", None, "tripo/rig", "mock", "model3d", Some("rig-1"), 0.0, None, None).await.unwrap();
+    assert!(db.lease_generation_work("g-tripo", "delivery", "elsewhere", chrono::Duration::minutes(5)).await.unwrap());
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let n = TripoModel3dProvider::rig_downloads_for_tests(&server).await;
+    assert_eq!(n, 0, "the mesh was downloaded {n} time(s) while another observer held the delivery");
+    let row = db.get_generation("g-tripo").await.unwrap().unwrap();
+    assert!(!row.status.is_terminal(), "{:?}", row.status);
+}
+
+/// The poller completes a finished job that keeps nothing with the
+/// vendor's own link and the file's size, and downloads nothing: the gate
+/// it builds from the row's plan says links only, so Tripo's adapter
+/// checks the link with a one-byte GET.
+#[tokio::test]
+async fn the_poller_checks_the_links_of_a_job_that_keeps_nothing_and_downloads_nothing() {
+    use crate::providers::model3d::tripo::TripoModel3dProvider;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (server, tripo) = TripoModel3dProvider::finished_rig_for_tests().await;
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(Arc::new(tripo)).await;
+    db.insert_generation("g-tripo-kn", None, "tripo/rig", "mock", "model3d", Some("rig-1"), 0.0, None, None).await.unwrap();
+    db.merge_generation_metadata_if_active(
+        "g-tripo-kn",
+        &serde_json::json!({ "keep_outputs": false, "delivery": { "requested_formats": ["glb"], "keep_nothing": true } }),
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ImageStorage> = Arc::new(LocalModel3dStorage::new(dir.path(), "https://assets.test".into()));
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
+    let row = db.get_generation("g-tripo-kn").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+    let link = format!("{}/files/rigged.glb", server.uri());
+    assert_eq!(row.result_url.as_deref(), Some(link.as_str()), "Tripo's own link");
+    let meta = row.metadata.expect("metadata");
+    let size = crate::providers::model3d::glb::generate_cube_glb("a rig").len() as u64;
+    assert_eq!((&meta["assets"][0]["size_bytes"], &meta["assets"][0]["kept"]), (&serde_json::json!(size), &serde_json::json!(false)), "{meta}");
+    let ranges = TripoModel3dProvider::rig_ranges_for_tests(&server).await;
+    assert_eq!(ranges, [Some("bytes=0-0".to_string())], "one one-byte GET, and no download");
+    assert!(walk_files(dir.path()).is_empty(), "nothing written");
+}
+
+/// The client's poll and the poller both see the job finish. One of them
+/// converts and stores it; the other stands aside, and the row completes.
+#[tokio::test]
+async fn two_observers_deliver_a_finished_job_exactly_once() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (registry, router, id) = staged_job(&db, Arc::new(DoneModel3dProvider)).await;
+    let (counting, store) = counting_store();
+
+    let (client, _) = tokio::join!(
+        router.get_model3d_status_claimed(&id, Some(store.clone()), None, &db),
+        poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store),
+    );
+    let (client, claim) = client.expect("the client's poll answers");
+    assert_eq!(puts(&counting), 1, "one observer delivered the job");
+    if client.status == crate::types::GenerationStatus::Completed {
+        // The client won: its handler persists the outcome, holding the
+        // claim until it has, as here.
+        assert!(claim.is_some());
+        let url = client.mesh().map(|m| m.url.clone());
+        db.update_generation_if_active(&id, "completed", 100, url.as_deref(), None, Some(chrono::Utc::now()), None)
+            .await
+            .unwrap();
+        drop(claim);
+    } else {
+        assert_eq!(client.status, crate::types::GenerationStatus::Processing, "{client:?}");
+        assert!(client.assets.is_empty());
+    }
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+}
+
+// ─── rows are polled side by side (2026-10-12 review #30) ────────────
+
+/// One vendor job hangs until `release` is notified; any other job is
+/// already done.
+struct GatedModel3dProvider {
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl Model3dProvider for GatedModel3dProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+    async fn generate(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::Model3dExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn poll_status(
+        &self,
+        h: &crate::providers::Model3dGenerationHandle,
+    ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        if h.provider_job_id == "slow-job" {
+            self.release.notified().await;
+        }
+        DoneModel3dProvider.poll_status(h).await
+    }
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::Model3dGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+}
+
+/// A row that is slow to poll (a vendor that hangs, a large delivery)
+/// must not hold every row behind it until the next tick.
+#[tokio::test]
+async fn one_slow_row_does_not_hold_up_the_rest_of_the_tick() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(Arc::new(GatedModel3dProvider { release: release.clone() })).await;
+    // Oldest first: the slow row is polled first.
+    db.insert_generation("g-slow", None, "mock/mesh-3d", "mock", "model3d", Some("slow-job"), 0.0, None, None).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    db.insert_generation("g-quick", None, "mock/mesh-3d", "mock", "model3d", Some("quick-job"), 0.0, None, None).await.unwrap();
+    let store = test_3d_store();
+
+    let tick = {
+        let (db, registry, store) = (db.clone(), registry.clone(), store.clone());
+        tokio::spawn(async move { poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await })
+    };
+    let quick_done = async {
+        loop {
+            let row = db.get_generation("g-quick").await.unwrap().unwrap();
+            if row.status.is_terminal() {
+                return row.status;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let quick = tokio::time::timeout(std::time::Duration::from_secs(10), quick_done).await;
+    release.notify_one();
+    tick.await.unwrap();
+    assert_eq!(quick.expect("the quick row finished while the slow one was still polling"), crate::types::GenerationStatus::Completed);
+    let slow = db.get_generation("g-slow").await.unwrap().unwrap();
+    assert_eq!(slow.status, crate::types::GenerationStatus::Completed, "and the slow row still finishes");
+}
+
+// ─── a vendor has a budget to answer each status check (p12-stall) ────
+
+/// The status answer budget the tests below give a vendor: short, so one
+/// that never answers is given up on quickly.
+const TEST_ANSWER_BUDGET: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// One tick with [`TEST_ANSWER_BUDGET`]; whether it ended within 10 s.
+/// Without the budget, a vendor that never answers holds a tick forever
+/// (a real one, for as long as its client waits: up to 600 s).
+async fn tick_ends(db: &Arc<dyn DatabaseStore>, registry: &Arc<ProviderRegistry>, store: &Arc<dyn ImageStorage>) -> bool {
+    let tick = poll_once_with_answer_budget(TEST_ANSWER_BUDGET, db, registry, store);
+    tokio::time::timeout(std::time::Duration::from_secs(10), tick).await.is_ok()
+}
+
+/// A video vendor that never answers a status check, and the sender that
+/// keeps it so: once that is dropped, its checks answer.
+fn hung_video_vendor() -> (FaultyVideoProvider, tokio::sync::watch::Sender<bool>) {
+    let (keeps_it_hung, gate) = tokio::sync::watch::channel(false);
+    (FaultyVideoProvider { gate: Some(gate), ..FaultyVideoProvider::answering(10) }, keeps_it_hung)
+}
+
+/// p12-stall: eight jobs of a vendor that never answers take every slot
+/// of a tick. Each has the status answer budget, then its slot goes to
+/// the next row, so another vendor's job behind them finishes in the same
+/// tick, not once the hung vendor's client gives up (up to 600 s later).
+#[tokio::test]
+async fn a_hung_vendor_holds_the_ticks_slots_only_for_the_answer_budget() {
+    let sqlite = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = sqlite.clone();
+    let (hung, _keeps_it_hung) = hung_video_vendor();
+    let registry = registry_of(hung).await;
+    registry.register_mock_model3d(Arc::new(DoneModel3dProvider)).await;
+    for i in 0..POLL_CONCURRENCY {
+        insert_video_row(&db, &format!("g-hung-{i}"), &format!("job-hung-{i}")).await;
+    }
+    // Older than the other vendor's job, so the hung ones take every slot first.
+    sqlx::query("UPDATE generations SET created_at = datetime('now', '-1 minutes')").execute(sqlite.pool()).await.unwrap();
+    db.insert_generation("g-other-vendor", None, "mock/mesh-3d", "mock", "model3d", Some("done-job"), 0.0, None, None).await.unwrap();
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick still waited on the hung vendor after 10 s");
+    let other = db.get_generation("g-other-vendor").await.unwrap().unwrap();
+    assert_eq!(other.status, crate::types::GenerationStatus::Completed, "{:?}", other.error_message);
+}
+
+/// Follow-ups 2026-11-15: a tick's rows take turns by provider, each
+/// provider's in the order they were claimed; one provider's rows (the
+/// usual tick) don't move at all.
+#[test]
+fn rows_take_turns_by_provider_in_claim_order() {
+    let rows = vec![("a", 1), ("a", 2), ("a", 3), ("b", 1), ("a", 4), ("c", 1), ("b", 2)];
+    assert_eq!(
+        take_turns_by(rows, |r| r.0),
+        vec![("a", 1), ("b", 1), ("c", 1), ("a", 2), ("b", 2), ("a", 3), ("a", 4)]
+    );
+    let one = vec![("a", 3), ("a", 1), ("a", 2)];
+    assert_eq!(take_turns_by(one.clone(), |r| r.0), one, "one provider's rows moved");
+}
+
+/// Follow-ups 2026-11-15: a tick's rows take turns by provider. Rows of a
+/// hung vendor claimed ahead of another vendor's job took every slot,
+/// eight at a time, while that job waited: an answer budget (30 s) for
+/// each eight of them ahead of it, up to about 6.5 minutes a tick.
+#[tokio::test]
+async fn another_vendors_job_does_not_wait_behind_a_hung_vendors_rows() {
+    let sqlite = in_memory_db().await;
+    let db: Arc<dyn DatabaseStore> = sqlite.clone();
+    let (hung, keeps_it_hung) = hung_video_vendor();
+    let registry = registry_of(hung).await;
+    registry.register_image_provider_named("other", Arc::new(SlowImageProvider { answers_after: std::time::Duration::ZERO })).await;
+    for i in 0..2 * POLL_CONCURRENCY {
+        insert_video_row(&db, &format!("g-hung-{i}"), &format!("job-hung-{i}")).await;
+    }
+    // Older than the other vendor's job: claimed ahead of it.
+    sqlx::query("UPDATE generations SET created_at = datetime('now', '-1 minutes')").execute(sqlite.pool()).await.unwrap();
+    db.insert_generation("g-other-vendor", None, "other/image", "other", "image", Some("job-other"), 0.0, None, None).await.unwrap();
+
+    // The hung vendor's checks keep their slots for as long as this
+    // tick's budget lets them: a minute.
+    let tick = {
+        let (db, registry, store) = (db.clone(), registry.clone(), test_3d_store());
+        tokio::spawn(async move { poll_once_with_answer_budget(std::time::Duration::from_secs(60), &db, &registry, &store).await })
+    };
+    let other_done = async {
+        loop {
+            let row = db.get_generation("g-other-vendor").await.unwrap().unwrap();
+            if row.status.is_terminal() {
+                return row;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let other = tokio::time::timeout(std::time::Duration::from_secs(10), other_done).await;
+    drop(keeps_it_hung);
+    tick.await.unwrap();
+    let other = other.expect("the other vendor's job waited behind the hung vendor's rows");
+    assert_eq!(other.status, crate::types::GenerationStatus::Completed, "{:?}", other.error_message);
+}
+
+/// p12-stall: a check over the budget is no verdict of the vendor's. The
+/// job stays in flight, billed and with no error, and is asked about
+/// again next tick; past MAX_ACTIVE_AGE it is reaped, as any job that
+/// cannot be polled is.
+#[tokio::test]
+async fn a_check_over_the_answer_budget_leaves_the_job_in_flight_for_the_next_tick() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (hung, _keeps_it_hung) = hung_video_vendor();
+    let polls = hung.polls.clone();
+    let registry = registry_of(hung).await;
+    db.insert_generation("g-hung", None, "mock/video-gen", "mock", "video", Some("job-hung"), 0.25, None, None).await.unwrap();
+    let store = test_3d_store();
+
+    for tick in 1..=2 {
+        assert!(tick_ends(&db, &registry, &store).await, "tick {tick} still waited on the hung vendor after 10 s");
+    }
+    let row = db.get_generation("g-hung").await.unwrap().unwrap();
+    assert!(!row.status.is_terminal(), "{:?}: {:?}", row.status, row.error_message);
+    assert_eq!((row.cost_usd, row.error_message), (0.25, None), "refunded, or marked with an error");
+    assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 2, "not asked about again on the next tick");
+}
+
+/// p12-stall: a video that keeps nothing is asked about without a
+/// delivery gate; its check has the budget too.
+#[tokio::test]
+async fn a_hung_check_of_a_video_that_keeps_nothing_ends_at_the_answer_budget() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let (hung, _keeps_it_hung) = hung_video_vendor();
+    let registry = registry_of(hung).await;
+    insert_video_row(&db, "g-hung-kn", "job-hung-kn").await;
+    db.merge_generation_metadata_if_active("g-hung-kn", &serde_json::json!({ "keep_outputs": false })).await.unwrap();
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick still waited on the hung vendor after 10 s");
+    assert!(!db.get_generation("g-hung-kn").await.unwrap().unwrap().status.is_terminal());
+}
+
+/// p12-stall: and so does a 3D vendor's.
+#[tokio::test]
+async fn a_hung_3d_check_ends_at_the_answer_budget() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = Arc::new(ProviderRegistry::new());
+    // Never released: the check of `slow-job` never answers.
+    registry.register_mock_model3d(Arc::new(GatedModel3dProvider { release: Arc::new(tokio::sync::Notify::new()) })).await;
+    db.insert_generation("g-hung-3d", None, "mock/mesh-3d", "mock", "model3d", Some("slow-job"), 0.0, None, None).await.unwrap();
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick still waited on the hung vendor after 10 s");
+    assert!(!db.get_generation("g-hung-3d").await.unwrap().unwrap().status.is_terminal());
+}
+
+/// A vendor flow whose billed stage `two` is slow to start: the start
+/// waits for `release`. Otherwise [`StagedModel3dProvider`].
+struct HeldStartModel3dProvider {
+    staged: StagedModel3dProvider,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl Model3dProvider for HeldStartModel3dProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+    async fn generate(
+        &self,
+        m: &crate::capabilities::ModelSchema,
+        b: &crate::types::BaseGenerationRequest,
+        e: &crate::providers::Model3dExtras,
+        mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
+        self.staged.generate(m, b, e, mat).await
+    }
+    async fn poll_status(
+        &self,
+        h: &crate::providers::Model3dGenerationHandle,
+    ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        self.staged.poll_status(h).await
+    }
+    async fn start_stage(
+        &self,
+        h: &crate::providers::Model3dGenerationHandle,
+        stage: &str,
+    ) -> Result<serde_json::Value, crate::providers::ProviderError> {
+        self.release.notified().await;
+        self.staged.start_stage(h, stage).await
+    }
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::Model3dGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+}
+
+/// p12-stall: a billed stage start the vendor is slow to answer leaves
+/// the poll at the budget too. It goes on at the vendor, on a task of its
+/// own (`model3d_stages::advance`), and is recorded on the row when it
+/// lands, so it is never sent twice.
+#[tokio::test]
+async fn a_slow_stage_start_frees_the_slot_at_the_answer_budget_and_is_still_recorded() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let provider = Arc::new(HeldStartModel3dProvider { staged: staged_provider(), release: release.clone() });
+    let (registry, _router, id) = staged_job(&db, provider.clone()).await;
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick still waited on the stage's start after 10 s");
+    release.notify_one();
+    let recorded = async {
+        loop {
+            let row = db.get_generation(&id).await.unwrap().unwrap();
+            if row.metadata.as_ref().and_then(|m| m.pointer("/stage_context/stage")).and_then(|s| s.as_str()) == Some("two") {
+                return row;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let row = tokio::time::timeout(std::time::Duration::from_secs(10), recorded).await.expect("the stage's start was never recorded on the row");
+    assert!(!row.status.is_terminal(), "{:?}: {:?}", row.status, row.error_message);
+    assert_eq!(provider.staged.starts.load(std::sync::atomic::Ordering::SeqCst), 1, "the stage was not started once");
+}
+
+/// An image vendor whose job checks never answer.
+struct HungImageProvider;
+
+#[async_trait::async_trait]
+impl crate::providers::ImageProvider for HungImageProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+    async fn generate(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::ImageExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::GenerationOutput, crate::providers::ProviderError> {
+        unimplemented!("poller tests never call generate")
+    }
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::ImageGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+    async fn poll_job(
+        &self,
+        _model: &str,
+        _job: &str,
+        _resume: Option<&serde_json::Value>,
+    ) -> Result<crate::providers::ImageJobPoll, crate::providers::ProviderError> {
+        std::future::pending().await
+    }
+}
+
+/// p12-stall: a late image's check has the budget too
+/// (docs/async-images.md). Its vendor hands the image over in the same
+/// call; the budget is for the vendor's answer, and stops counting once
+/// the image's download starts (see the test after the next).
+#[tokio::test]
+async fn a_hung_check_of_a_late_image_ends_at_the_answer_budget() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_image(Arc::new(HungImageProvider)).await;
+    db.insert_generation("g-hung-image", None, "mock/priced-image", "mock", "image", Some("job-hung"), 0.0, None, None).await.unwrap();
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick still waited on the hung vendor after 10 s");
+    assert!(!db.get_generation("g-hung-image").await.unwrap().unwrap().status.is_terminal());
+}
+
+/// An image vendor whose check answers after `answers_after` that the job
+/// is done, with its image already in hand (no download to note).
+struct SlowImageProvider {
+    answers_after: std::time::Duration,
+}
+
+#[async_trait::async_trait]
+impl crate::providers::ImageProvider for SlowImageProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+    async fn generate(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::ImageExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::GenerationOutput, crate::providers::ProviderError> {
+        unimplemented!("poller tests never call generate")
+    }
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::ImageGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+    async fn poll_job(
+        &self,
+        _model: &str,
+        _job: &str,
+        _resume: Option<&serde_json::Value>,
+    ) -> Result<crate::providers::ImageJobPoll, crate::providers::ProviderError> {
+        tokio::time::sleep(self.answers_after).await;
+        Ok(crate::providers::ImageJobPoll::Done(crate::providers::GenerationOutput {
+            data: crate::providers::image::mock::MockProvider::placeholder_png(),
+            content_type: "image/png".into(),
+            metadata: Default::default(),
+            more: Vec::new(),
+        }))
+    }
+}
+
+/// Review 2026-11-15 #5: with the download no longer counted, a late
+/// image's check has a status check's budget, not one of its own (the
+/// 120 s copied from the image download clients). A vendor slow to say
+/// whether the image is done is asked again next tick, as any other.
+#[tokio::test]
+async fn a_late_image_whose_vendor_is_slow_to_answer_is_cut_at_the_status_budget() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_image(Arc::new(SlowImageProvider { answers_after: 3 * TEST_ANSWER_BUDGET })).await;
+    db.insert_generation("g-late-slow", None, "mock/priced-image", "mock", "image", Some("job-late-slow"), 0.0, None, None).await.unwrap();
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick did not end within 10 s");
+    let row = db.get_generation("g-late-slow").await.unwrap().unwrap();
+    assert!(!row.status.is_terminal(), "an answer slower than a status check's budget was waited for: {:?}", row.status);
+}
+
+/// An image vendor whose job is done, its image at `url`: its check
+/// answers at once, then downloads the image through the shared download
+/// of a finished job's result (`image::fetch_result`), as every image
+/// adapter that can resume does.
+struct DownloadingImageProvider {
+    url: String,
+}
+
+#[async_trait::async_trait]
+impl crate::providers::ImageProvider for DownloadingImageProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+    async fn generate(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::ImageExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::GenerationOutput, crate::providers::ProviderError> {
+        unimplemented!("poller tests never call generate")
+    }
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::ImageGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+    async fn poll_job(
+        &self,
+        _model: &str,
+        _job: &str,
+        _resume: Option<&serde_json::Value>,
+    ) -> Result<crate::providers::ImageJobPoll, crate::providers::ProviderError> {
+        // The tests' image host is on loopback: no public-address check.
+        let data = crate::providers::image::fetch_result(&reqwest::Client::new(), &self.url, false, "test image").await?;
+        Ok(crate::providers::ImageJobPoll::Done(crate::providers::GenerationOutput {
+            data,
+            content_type: "image/png".into(),
+            metadata: Default::default(),
+            more: Vec::new(),
+        }))
+    }
+}
+
+/// Review 2026-11-15 #1: a late image's check is its vendor's answer and
+/// then the image's download. The download is no part of the answer:
+/// once it starts, the check runs to its end, which the download client's
+/// own limit bounds. Cut at the budget, a slow but valid download started
+/// over every tick until the job was reaped and refunded, though its
+/// vendor billed it.
+#[tokio::test]
+async fn a_late_image_whose_download_outlasts_the_status_budget_completes() {
+    let host = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_bytes(crate::providers::image::mock::MockProvider::placeholder_png())
+                .set_delay(3 * TEST_ANSWER_BUDGET),
+        )
+        .mount(&host)
+        .await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_image(Arc::new(DownloadingImageProvider { url: format!("{}/image.png", host.uri()) })).await;
+    db.insert_generation("g-late-download", None, "mock/priced-image", "mock", "image", Some("job-late-download"), 0.0, None, None).await.unwrap();
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick did not end within 10 s");
+    let row = db.get_generation("g-late-download").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+}
+
+/// A 3D vendor whose job is done (as [`DoneModel3dProvider`]) and that
+/// downloads the mesh in its poll, as Tripo, Meshy and fal do: once the
+/// gate says go, the download takes `download`.
+struct SlowDownloadModel3dProvider {
+    download: std::time::Duration,
+}
+
+#[async_trait::async_trait]
+impl Model3dProvider for SlowDownloadModel3dProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+    async fn generate(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::Model3dExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn poll_status(
+        &self,
+        h: &crate::providers::Model3dGenerationHandle,
+    ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        self.poll_status_gated(h, &crate::providers::AlwaysFetch).await
+    }
+    async fn poll_status_gated(
+        &self,
+        h: &crate::providers::Model3dGenerationHandle,
+        gate: &dyn crate::providers::FetchGate,
+    ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        let mut done = DoneModel3dProvider.poll_status(h).await?;
+        if gate.ask().await == crate::providers::Fetch::StandAside {
+            crate::proxy::model3d_deliver::stand_aside(&mut done);
+        } else {
+            tokio::time::sleep(self.download).await;
+        }
+        Ok(done)
+    }
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::Model3dGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+}
+
+/// p12-stall: the budget is for the vendor's answer, not for a finished
+/// job's download. Once the adapter asks its delivery gate, the poll runs
+/// to its end, however long the download takes (downloads have limits of
+/// their own).
+#[tokio::test]
+async fn a_3d_download_that_outlasts_the_answer_budget_still_completes() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(Arc::new(SlowDownloadModel3dProvider { download: 10 * TEST_ANSWER_BUDGET })).await;
+    db.insert_generation("g-slow-3d-download", None, "mock/mesh-3d", "mock", "model3d", Some("done-job"), 0.0, None, None).await.unwrap();
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick did not end within 10 s");
+    let row = db.get_generation("g-slow-3d-download").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+}
+
+/// A video vendor whose job is done (as [`MockVideoProvider`]) and that
+/// downloads the video in its poll, as Veo, Bedrock and Sora do: once the
+/// gate says go, the download takes `download`.
+struct SlowDownloadVideoProvider {
+    download: std::time::Duration,
+    done: MockVideoProvider,
+}
+
+#[async_trait::async_trait]
+impl VideoProvider for SlowDownloadVideoProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+
+    async fn generate(
+        &self,
+        _m: &ModelSchema,
+        _b: &BaseGenerationRequest,
+        _e: &VideoExtras,
+        _mat: &MaterializedRequest,
+    ) -> Result<VideoGenerationHandle, ProviderError> {
+        unimplemented!("poller tests never call generate")
+    }
+
+    async fn poll_status(&self, h: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
+        self.poll_status_gated(h, &crate::providers::AlwaysFetch).await
+    }
+
+    async fn poll_status_gated(
+        &self,
+        h: &VideoGenerationHandle,
+        gate: &dyn crate::providers::FetchGate,
+    ) -> Result<VideoGenerationPollResult, ProviderError> {
+        if gate.ask().await == crate::providers::Fetch::StandAside {
+            return Ok(crate::providers::video::standing_aside());
+        }
+        tokio::time::sleep(self.download).await;
+        self.done.poll_status(h).await
+    }
+
+    async fn estimate_cost(&self, _m: &ModelSchema, _r: &VideoGenerationRequest) -> Result<CostEstimate, ProviderError> {
+        unimplemented!("poller tests never estimate cost")
+    }
+
+    async fn health_check(&self) -> HealthCheckResult {
+        unimplemented!("poller tests never health-check")
+    }
+}
+
+async fn slow_video_download_registry() -> Arc<ProviderRegistry> {
+    let registry = Arc::new(ProviderRegistry::new());
+    let vendor = SlowDownloadVideoProvider { download: 10 * TEST_ANSWER_BUDGET, done: MockVideoProvider::new() };
+    registry.register_mock_video(Arc::new(vendor)).await;
+    registry
+}
+
+/// p12-stall: the same for a video it keeps, handed over as bytes.
+#[tokio::test]
+async fn a_video_download_that_outlasts_the_answer_budget_still_completes() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = slow_video_download_registry().await;
+    insert_video_row(&db, "g-slow-video-download", "job-slow-video").await;
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick did not end within 10 s");
+    let row = db.get_generation("g-slow-video-download").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+}
+
+/// p12-stall: and for a video that keeps nothing, whose adapter asks a
+/// gate that always says go.
+#[tokio::test]
+async fn a_video_that_keeps_nothing_completes_when_its_download_outlasts_the_answer_budget() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = slow_video_download_registry().await;
+    insert_video_row(&db, "g-slow-video-kn", "job-slow-video-kn").await;
+    db.merge_generation_metadata_if_active("g-slow-video-kn", &serde_json::json!({ "keep_outputs": false })).await.unwrap();
+
+    assert!(tick_ends(&db, &registry, &test_3d_store()).await, "the tick did not end within 10 s");
+    let row = db.get_generation("g-slow-video-kn").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "{:?}", row.error_message);
+    assert_eq!(row.result_url.as_deref(), Some("https://example.com/mock-video.mp4"), "the vendor's link");
+}
+
+// ─── replicas claim the rows they poll (horizontal scaling) ───────────
+
+/// One generation per entry of `statuses`, in that status, oldest first.
+async fn sqlite_with_rows(statuses: &[&str]) -> Arc<SqliteDatabase> {
+    let db = in_memory_db().await;
+    for (i, status) in statuses.iter().enumerate() {
+        let id = format!("g-claim-{i}");
+        db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some(&format!("job-{i}")), 0.0, None, None)
+            .await
+            .unwrap();
+        if *status != "pending" {
+            let done = matches!(*status, "completed" | "failed" | "cancelled");
+            db.update_generation_status(&id, status, 50, None, None, done.then(chrono::Utc::now)).await.unwrap();
+        }
+    }
+    db
+}
+
+/// `n` active rows, half `pending` and half `processing`.
+async fn sqlite_with_active_rows(n: usize) -> Arc<SqliteDatabase> {
+    let statuses: Vec<&str> = (0..n).map(|i| if i % 2 == 0 { "pending" } else { "processing" }).collect();
+    sqlite_with_rows(&statuses).await
+}
+
+fn ids(rows: Vec<crate::types::Generation>) -> Vec<String> {
+    let mut ids: Vec<String> = rows.into_iter().map(|g| g.id).collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn two_claimants_take_disjoint_rows() {
+    let db = sqlite_with_active_rows(6).await;
+    let a = db.claim_active_generations(3, "a", POLL_CLAIM_HOLD).await.unwrap();
+    let b = db.claim_active_generations(10, "b", POLL_CLAIM_HOLD).await.unwrap();
+    assert_eq!((a.len(), b.len()), (3, 3));
+    assert!(a.iter().all(|r| b.iter().all(|s| s.id != r.id)));
+}
+
+#[tokio::test]
+async fn a_claimant_keeps_its_rows_tick_after_tick() {
+    let db = sqlite_with_active_rows(2).await;
+    let first = ids(db.claim_active_generations(10, "a", POLL_CLAIM_HOLD).await.unwrap());
+    assert_eq!(first.len(), 2);
+    assert_eq!(ids(db.claim_active_generations(10, "a", POLL_CLAIM_HOLD).await.unwrap()), first);
+    assert!(db.claim_active_generations(10, "b", POLL_CLAIM_HOLD).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_lapsed_claim_passes_to_another_claimant() {
+    let db = sqlite_with_active_rows(1).await;
+    assert_eq!(db.claim_active_generations(10, "a", chrono::Duration::seconds(1)).await.unwrap().len(), 1);
+    assert!(
+        db.claim_active_generations(10, "b", POLL_CLAIM_HOLD).await.unwrap().is_empty(),
+        "while the hold lasts the row is a's"
+    );
+    // 1.2 s on a 1 s hold: a slow machine can't make b's first claim fall
+    // after the hold, and the lapse itself is kept to the millisecond
+    // (SQLite's CURRENT_TIMESTAMP only has 1 s resolution).
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert_eq!(db.claim_active_generations(10, "b", POLL_CLAIM_HOLD).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_claim_takes_the_oldest_rows_first() {
+    let db = sqlite_with_active_rows(6).await;
+    // Row i is the (6 - i)th oldest: the newest row was inserted first.
+    for i in 0..6 {
+        sqlx::query("UPDATE generations SET created_at = ? WHERE id = ?")
+            .bind(format!("2020-01-01 00:00:0{}", 9 - i))
+            .bind(format!("g-claim-{i}"))
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    let oldest = db.claim_active_generations(3, "a", POLL_CLAIM_HOLD).await.unwrap();
+    assert_eq!(ids(oldest), ["g-claim-3", "g-claim-4", "g-claim-5"]);
+    let rest = db.claim_active_generations(10, "b", POLL_CLAIM_HOLD).await.unwrap();
+    assert_eq!(ids(rest), ["g-claim-0", "g-claim-1", "g-claim-2"]);
+}
+
+/// A replica with more active rows than one claim takes must not re-take
+/// the same oldest ones every tick (P2): its claims go round all of them.
+#[tokio::test]
+async fn a_claimant_with_more_active_rows_than_its_limit_takes_them_in_turn() {
+    let db = sqlite_with_active_rows(5).await;
+    // Distinct old creation times, row 0 the oldest.
+    for i in 0..5 {
+        sqlx::query("UPDATE generations SET created_at = ? WHERE id = ?")
+            .bind(format!("2020-01-01 00:00:0{i}"))
+            .bind(format!("g-claim-{i}"))
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..3 {
+        seen.extend(ids(db.claim_active_generations(2, "a", POLL_CLAIM_HOLD).await.unwrap()));
+    }
+    assert_eq!(seen.len(), 5, "three claims of two take all five active rows in turn: {seen:?}");
+}
+
+/// A replica that stops gracefully hands its rows back, so the others take
+/// them at their next tick and not 30 s later. What it never held, and what
+/// another replica holds, stays as it was.
+#[tokio::test]
+async fn releasing_a_claimants_claims_frees_its_rows_at_once_and_only_its_rows() {
+    let db = sqlite_with_active_rows(6).await;
+    let a = ids(db.claim_active_generations(2, "a", POLL_CLAIM_HOLD).await.unwrap());
+    let c = ids(db.claim_active_generations(2, "c", POLL_CLAIM_HOLD).await.unwrap());
+    assert_eq!((a.len(), c.len()), (2, 2));
+
+    // A claim is never cleared when its row turns terminal. So one of a's
+    // rows finishes first: the release must neither rewrite nor count it
+    // (on Postgres that would also be a scan of every finished row ever
+    // polled).
+    let finished = a[0].clone();
+    db.update_generation_status(&finished, "completed", 100, None, None, Some(chrono::Utc::now())).await.unwrap();
+    let claimed_by = |id: String| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>("SELECT poll_claimed_by FROM generations WHERE id = ?")
+                .bind(id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(claimed_by(finished.clone()).await.as_deref(), Some("a"), "the finished row still names a");
+
+    assert_eq!(db.release_poll_claims("a").await.unwrap(), 1, "a held one active row (the finished one isn't counted)");
+    assert_eq!(claimed_by(finished.clone()).await.as_deref(), Some("a"), "and the finished row was left as it was");
+    let b = ids(db.claim_active_generations(10, "b", POLL_CLAIM_HOLD).await.unwrap());
+    assert_eq!(b.len(), 3, "a's active row and the two nobody held: {b:?}");
+    assert!(b.contains(&a[1]), "b took a's active row at once: a={a:?} b={b:?}");
+    assert!(!b.contains(&finished), "a finished row is never claimed: {b:?}");
+    assert!(c.iter().all(|id| !b.contains(id)), "and none of c's: c={c:?} b={b:?}");
+
+    assert_eq!(db.release_poll_claims("a").await.unwrap(), 0, "a has nothing left to release");
+    assert_eq!(db.release_poll_claims("nobody").await.unwrap(), 0);
+    assert_eq!(ids(db.claim_active_generations(10, "c", POLL_CLAIM_HOLD).await.unwrap()), c, "c still holds its own");
+}
+
+#[tokio::test]
+async fn terminal_rows_are_never_claimed() {
+    let db = sqlite_with_rows(&["completed", "failed", "cancelled"]).await;
+    assert!(db.claim_active_generations(10, "a", POLL_CLAIM_HOLD).await.unwrap().is_empty());
+}
+
+/// A 3D vendor whose jobs never finish, counting every poll of each job.
+#[derive(Default)]
+struct CountingModel3dProvider {
+    polls: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+}
+
+impl CountingModel3dProvider {
+    fn polls_per_job(&self) -> std::collections::HashMap<String, usize> {
+        self.polls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl Model3dProvider for CountingModel3dProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+    async fn generate(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::Model3dExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn poll_status(
+        &self,
+        h: &crate::providers::Model3dGenerationHandle,
+    ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        *self.polls.lock().unwrap().entry(h.provider_job_id.clone()).or_default() += 1;
+        // Still running, so the row stays active for the next replica's tick.
+        Ok(crate::providers::Model3dGenerationPollResult {
+            status: crate::types::GenerationStatus::Processing,
+            progress: 50,
+            files: vec![],
+            error: None,
+            metadata: Default::default(),
+            stage_context: None,
+            next_stage: None,
+        })
+    }
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::Model3dGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+}
+
+/// Two replicas ticking one after the other: the second finds every row
+/// the first claimed taken, so no vendor job is polled twice.
+#[tokio::test]
+async fn two_pollers_poll_each_job_once_per_tick() {
+    let db: Arc<dyn DatabaseStore> = sqlite_with_active_rows(4).await;
+    let provider = Arc::new(CountingModel3dProvider::default());
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(provider.clone()).await;
+    let store = test_3d_store();
+
+    poll_once_as("a", &db, &registry, None, crate::config::Mode::SingleTenant, &store, None).await;
+    poll_once_as("b", &db, &registry, None, crate::config::Mode::SingleTenant, &store, None).await;
+
+    let polls = provider.polls_per_job();
+    assert_eq!(polls.len(), 4, "every job was polled: {polls:?}");
+    assert!(polls.values().all(|n| *n == 1), "and none twice: {polls:?}");
+}
+
+/// More active rows than one tick claims (P2): the rows a tick could not
+/// take are polled in the next one, not starved behind the oldest 100.
+#[tokio::test]
+async fn every_active_job_is_polled_when_one_tick_cannot_claim_them_all() {
+    let sqlite = sqlite_with_active_rows(105).await;
+    // Row i made 30 min ago plus i seconds: well inside the maximum age,
+    // so no row is reaped, and distinct times keep the order fixed.
+    for i in 0..105 {
+        sqlx::query("UPDATE generations SET created_at = datetime('now', '-30 minutes', '+' || ? || ' seconds') WHERE id = ?")
+            .bind(i as i64)
+            .bind(format!("g-claim-{i}"))
+            .execute(sqlite.pool())
+            .await
+            .unwrap();
+    }
+    let db: Arc<dyn DatabaseStore> = sqlite;
+    let provider = Arc::new(CountingModel3dProvider::default());
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(provider.clone()).await;
+    let store = test_3d_store();
+
+    for _ in 0..2 {
+        poll_once_as("a", &db, &registry, None, crate::config::Mode::SingleTenant, &store, None).await;
+    }
+
+    // Guard: no row was reaped, so what follows comes from the claims.
+    assert_eq!(db.list_active_generations(1000).await.unwrap().len(), 105, "every row is still active");
+    let polls = provider.polls_per_job();
+    let never: Vec<String> = (0..105).map(|i| format!("job-{i}")).filter(|j| !polls.contains_key(j)).collect();
+    assert!(never.is_empty(), "{} of 105 jobs were never polled in two ticks: {never:?}", never.len());
+}
+
+// ─── a long tick keeps the rows it is polling (R7) ────────────────────
+
+/// Renewing extends only the claimant's own active rows: past its first
+/// hold the renewed row is still its own, and nothing is free for another.
+#[tokio::test]
+async fn renewing_poll_claims_extends_only_the_claimants_active_rows() {
+    let db = sqlite_with_active_rows(3).await;
+    let a = ids(db.claim_active_generations(2, "a", chrono::Duration::seconds(1)).await.unwrap());
+    let b = ids(db.claim_active_generations(10, "b", POLL_CLAIM_HOLD).await.unwrap());
+    assert_eq!((a.len(), b.len()), (2, 1));
+    db.update_generation_status(&a[0], "completed", 100, None, None, Some(chrono::Utc::now())).await.unwrap();
+    let all: Vec<String> = a.iter().chain(&b).cloned().collect();
+    assert_eq!(
+        db.renew_poll_claims("a", &all, POLL_CLAIM_HOLD).await.unwrap(),
+        1,
+        "only a's active row is a's to renew (not its finished one, not b's)"
+    );
+    // 1.2 s on a 1 s hold, as in `a_lapsed_claim_passes_to_another_claimant`.
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let c = ids(db.claim_active_generations(10, "c", POLL_CLAIM_HOLD).await.unwrap());
+    assert!(c.is_empty(), "a's renewed row is still a's and the third is b's: {c:?}");
+}
+
+/// A 3D vendor counting every poll of each job. A `slow-*` job's poll
+/// waits at the gate until [`Self::open`]; then every job answers as
+/// [`DoneModel3dProvider`] does.
+struct GatedCountingModel3dProvider {
+    polls: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    gate: tokio::sync::Semaphore,
+}
+
+impl GatedCountingModel3dProvider {
+    fn new() -> Self {
+        Self { polls: Default::default(), gate: tokio::sync::Semaphore::new(0) }
+    }
+    fn polls_per_job(&self) -> std::collections::HashMap<String, usize> {
+        self.polls.lock().unwrap().clone()
+    }
+    fn total(&self) -> usize {
+        self.polls.lock().unwrap().values().sum()
+    }
+    /// One permit, which each waiting poll takes and hands back in turn.
+    fn open(&self) {
+        self.gate.add_permits(1);
+    }
+}
+
+#[async_trait::async_trait]
+impl Model3dProvider for GatedCountingModel3dProvider {
+    fn name(&self) -> &str { "mock" }
+    fn configure(&mut self, _c: ProviderInstanceConfig) {}
+    fn is_configured(&self) -> bool { true }
+    async fn generate(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _b: &crate::types::BaseGenerationRequest,
+        _e: &crate::providers::Model3dExtras,
+        _mat: &crate::proxy::materializer::MaterializedRequest,
+    ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn poll_status(
+        &self,
+        h: &crate::providers::Model3dGenerationHandle,
+    ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        *self.polls.lock().unwrap().entry(h.provider_job_id.clone()).or_default() += 1;
+        if h.provider_job_id.starts_with("slow-") {
+            drop(self.gate.acquire().await.unwrap());
+        }
+        DoneModel3dProvider.poll_status(h).await
+    }
+    async fn estimate_cost(
+        &self,
+        _m: &crate::capabilities::ModelSchema,
+        _r: &crate::types::Model3dGenerationRequest,
+    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
+        unimplemented!()
+    }
+    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        unimplemented!()
+    }
+}
+
+/// Waits (10 s at most) until `done` holds.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let wait = async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait).await.unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+}
+
+/// `claimant`'s tick with a `hold` claim, run on its own task.
+fn spawn_tick(
+    claimant: &'static str,
+    hold: chrono::Duration,
+    db: &Arc<dyn DatabaseStore>,
+    registry: &Arc<ProviderRegistry>,
+    store: &Arc<dyn ImageStorage>,
+) -> tokio::task::JoinHandle<()> {
+    let (db, registry, store) = (db.clone(), registry.clone(), store.clone());
+    tokio::spawn(async move {
+        poll_once_with_hold(claimant, hold, &db, &registry, None, crate::config::Mode::SingleTenant, &store, None).await
+    })
+}
+
+/// A tick still polling a row past the claim's hold keeps it (R7): another
+/// replica's tick must not poll the same vendor job meanwhile. Wall-clock
+/// times: the claim's clock is the database's.
+#[tokio::test]
+async fn a_row_a_replica_is_still_polling_is_not_polled_by_another() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    db.insert_generation("g-slow", None, "mock/mesh-3d", "mock", "model3d", Some("slow-job"), 0.0, None, None).await.unwrap();
+    let provider = Arc::new(GatedCountingModel3dProvider::new());
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(provider.clone()).await;
+    let store = test_3d_store();
+    let hold = chrono::Duration::seconds(3);
+
+    let a = spawn_tick("a", hold, &db, &registry, &store);
+    until("a polls the slow job", || provider.total() == 1).await;
+    // Past a's 3 s hold, with a still polling the job.
+    tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+    let b = spawn_tick("b", hold, &db, &registry, &store);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let polls = provider.polls_per_job().get("slow-job").copied().unwrap_or(0);
+    provider.open();
+    a.await.unwrap();
+    b.await.unwrap();
+    assert_eq!(polls, 1, "b polled the job a was still polling");
+    let row = db.get_generation("g-slow").await.unwrap().unwrap();
+    assert_eq!(row.status, crate::types::GenerationStatus::Completed, "and a finished it");
+}
+
+/// A row that waited for a slot past the hold, and that another replica
+/// took meanwhile, is skipped when the slot frees (R7): each vendor job is
+/// polled once. The rows already being polled stay this replica's.
+#[tokio::test]
+async fn a_row_another_replica_took_while_it_waited_is_skipped() {
+    let sqlite = in_memory_db().await;
+    for i in 0..=POLL_CONCURRENCY {
+        sqlite
+            .insert_generation(&format!("g-slow-{i}"), None, "mock/mesh-3d", "mock", "model3d", Some(&format!("slow-{i}")), 0.0, None, None)
+            .await
+            .unwrap();
+    }
+    let db: Arc<dyn DatabaseStore> = sqlite.clone();
+    let provider = Arc::new(GatedCountingModel3dProvider::new());
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(provider.clone()).await;
+    let store = test_3d_store();
+    let hold = chrono::Duration::seconds(3);
+
+    // a claims every row; all its slots fill and one row waits.
+    let a = spawn_tick("a", hold, &db, &registry, &store);
+    until("a fills its slots", || provider.total() == POLL_CONCURRENCY).await;
+    tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+    let b = spawn_tick("b", hold, &db, &registry, &store);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let held_by_b: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM generations WHERE poll_claimed_by = 'b'")
+        .fetch_one(sqlite.pool())
+        .await
+        .unwrap();
+    provider.open();
+    a.await.unwrap();
+    b.await.unwrap();
+    let polls = provider.polls_per_job();
+    assert_eq!(held_by_b, 1, "b took only the row a had not started: {polls:?}");
+    assert_eq!(polls.len(), POLL_CONCURRENCY + 1, "every job was polled: {polls:?}");
+    assert!(polls.values().all(|n| *n == 1), "and none twice: {polls:?}");
+}
+
+// ─── the router lets go of the jobs the poller ends (P3) ──────────────
+
+fn a_router(registry: &Arc<ProviderRegistry>) -> Arc<crate::proxy::router::ProxyRouter> {
+    Arc::new(crate::proxy::router::ProxyRouter::new(
+        registry.clone(),
+        Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
+        Arc::new(crate::config::AppConfig::default()),
+        Arc::new(crate::proxy::storage::LocalStore),
+    ))
+}
+
+fn presenting_of(router: &Arc<crate::proxy::router::ProxyRouter>, db: &Arc<dyn DatabaseStore>) -> crate::access::present::Presenting {
+    crate::access::present::Presenting { router: router.clone(), db: db.clone(), secrets_key: None, mode: crate::config::Mode::SingleTenant }
+}
+
+/// The poller delivers with the server's `mesh.draco` settings, read from
+/// its router's config: with Draco off, `mock/draco-3d`'s vendor GLB
+/// can't be read, so its delivery fails, and the row's error names the
+/// setting.
+#[tokio::test]
+async fn the_poller_delivers_with_the_servers_draco_settings() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_3d_registry().await;
+    let store = test_3d_store();
+    let mut config = crate::config::AppConfig::default();
+    config.mesh.draco.enabled = false;
+    let router = Arc::new(crate::proxy::router::ProxyRouter::new(
+        registry.clone(),
+        Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
+        Arc::new(config),
+        Arc::new(crate::proxy::storage::LocalStore),
+    ));
+    let presenting = presenting_of(&router, &db);
+    let job_id = submit_mock_3d("mock/draco-3d", "a skinned leg").await;
+    let id = "litegen-3d-draco-off";
+    db.insert_generation(id, None, "mock/draco-3d", "mock", "model3d", Some(&job_id), 0.0, None, None).await.unwrap();
+    // The mock ramps over three polls, so drive several ticks.
+    for _ in 0..5 {
+        poll_once_presenting(&db, &registry, None, crate::config::Mode::SingleTenant, &store, Some(&presenting)).await;
+        let row = db.get_generation(id).await.unwrap().unwrap();
+        if matches!(row.status, GenerationStatus::Completed | GenerationStatus::Failed) {
+            break;
+        }
+    }
+    let row = db.get_generation(id).await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Failed, "{:?}", row.error_message);
+    let error = row.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Draco-compressed (KHR_draco_mesh_compression)") && error.contains("mesh.draco.enabled") && error.contains("LITEGEN__MESH__DRACO__ENABLED"),
+        "{error}"
+    );
+}
+
+/// `mock/video-gen` submitted through `router`, with its row written as
+/// the submit handler writes it. Returns the generation id.
+async fn submit_video_through(router: &crate::proxy::router::ProxyRouter, db: &Arc<dyn DatabaseStore>) -> String {
+    let schema = {
+        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.push("models");
+        crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load shipped models").get("mock/video-gen").expect("mock/video-gen ships").clone()
+    };
+    let base = BaseGenerationRequest {
+        prompt: "a video".into(), model: "mock/video-gen".into(), n: 1, negative_prompt: None, seed: None,
+        reference_images: vec![], strict: true, extra: None, metadata: None,
+    };
+    let extras = VideoExtras {
+        duration_seconds: 5.0,
+        aspect_ratio: None,
+        resolution: None,
+        fps: None,
+        extra: None,
+        camera: None, audio: None, r#loop: None,
+        source: None, direction: None, time_range: None, replace: None,
+    };
+    let submitted = router.generate_video(&schema, &base, &extras, &Default::default(), Default::default()).await.expect("submitted");
+    let job = router.get_provider_job_id(&submitted.id).await.expect("the router tracks the job");
+    db.insert_generation(&submitted.id, None, "mock/video-gen", "mock", "video", Some(&job), 0.0, None, None).await.unwrap();
+    submitted.id
+}
+
+/// The replica whose router took a video lets it go when its poller
+/// finishes it, instead of keeping it, provider instance and all, until
+/// the job's age passes the reap age or the process restarts.
+#[tokio::test]
+async fn the_poller_lets_the_router_go_of_a_video_it_finished() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = make_registry().await;
+    let router = a_router(&registry);
+    let id = submit_video_through(&router, &db).await;
+
+    poll_once_presenting(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store(), Some(&presenting_of(&router, &db))).await;
+
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Completed, "{:?}", row.error_message);
+    assert_eq!(router.get_provider_job_id(&id).await, None, "the router let go of the video the poller finished");
+}
+
+/// The same for a video the poller fails by a reap (a vendor that no
+/// longer knows the job).
+#[tokio::test]
+async fn the_poller_lets_the_router_go_of_a_video_it_reaped() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let router = a_router(&make_registry().await);
+    let id = submit_video_through(&router, &db).await;
+
+    let failing = registry_with(PollBehavior::TerminalError).await;
+    poll_once_presenting(&db, &failing, None, crate::config::Mode::SingleTenant, &test_3d_store(), Some(&presenting_of(&router, &db))).await;
+
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Failed, "the poller reaped it");
+    assert_eq!(router.get_provider_job_id(&id).await, None, "the router let go of the video the poller reaped");
+}
+
+/// And for a 3D job: its map was bounded by age only.
+#[tokio::test]
+async fn the_poller_lets_the_router_go_of_a_3d_job_it_finished() {
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let registry = Arc::new(ProviderRegistry::new());
+    registry.register_mock_model3d(Arc::new(DoneModel3dProvider)).await;
+    let router = a_router(&registry);
+    let model = "mock/mesh-3d";
+    let submitted = router
+        .generate_model3d(&mock_3d_schema(model), &mock_3d_base(model, "a mesh"), &mock_3d_extras(), &Default::default(), None)
+        .await
+        .expect("submitted");
+    let job = router.get_model3d_provider_job_id(&submitted.id).await.expect("the router tracks the job");
+    db.insert_generation(&submitted.id, None, model, "mock", "model3d", Some(&job), 0.0, None, None).await.unwrap();
+
+    poll_once_presenting(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store(), Some(&presenting_of(&router, &db))).await;
+
+    let row = db.get_generation(&submitted.id).await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Completed, "{:?}", row.error_message);
+    assert_eq!(router.get_model3d_provider_job_id(&submitted.id).await, None, "the router let go of the 3d job the poller finished");
+}
+
+// ─── terminal webhooks go through the process's dispatcher (P13) ──────
+
+/// A terminal webhook is a delivery a stop waits for: draining the
+/// process's deliveries returns once it has been answered and recorded.
+/// Timing-sensitive: the drain also waits for every other test's
+/// deliveries in this process (it is on the load list; run it alone).
+#[tokio::test]
+async fn a_terminal_webhook_goes_through_the_process_dispatcher() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(500)))
+        .mount(&server)
+        .await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    let hash = format!("drain-hash-{}", uuid::Uuid::new_v4().simple());
+    let key = db.create_api_key("drain-key", &hash, "lg-drain", None, None, "generate,read", Some(&format!("{}/wh", server.uri()))).await.unwrap();
+    let id = "litegen-vid-wh-drain";
+    db.insert_generation(id, Some(&key.id), "mock/video-gen", "mock", "video", Some("job"), 0.0, None, None).await.unwrap();
+    db.update_generation_status(id, "completed", 100, None, None, Some(chrono::Utc::now())).await.unwrap();
+    let row = db.get_generation(id).await.unwrap().unwrap();
+
+    dispatch_terminal_webhook(&db, &crate::util::ssrf::no_redirect_client(), crate::config::Mode::SingleTenant, row, None).await;
+    let left = crate::proxy::webhook::deliveries()
+        .drain(tokio::time::Instant::now() + std::time::Duration::from_secs(10))
+        .await;
+
+    let (sent, total) = db.list_webhook_deliveries(&key.id.to_string(), 1, 50).await.unwrap();
+    assert_eq!(total, 1, "the drain returned before the webhook was answered (still running: {left:?})");
+    assert!(sent[0].success, "{:?}", sent[0]);
+}
+
+// ─── terminal webhooks go out as their outbox delivery (migration 029) ──
+
+/// A key with a webhook at `url`, and a mock video job of it, `id`,
+/// whose first poll completes it.
+async fn hooked_video(db: &Arc<dyn DatabaseStore>, id: &str, url: &str) {
+    let hash = format!("outbox-hash-{}", uuid::Uuid::new_v4().simple());
+    let key = db.create_api_key("outbox-key", &hash, "lg-ob", None, None, "generate,read", Some(url)).await.unwrap();
+    db.insert_generation(id, Some(&key.id), "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None).await.unwrap();
+}
+
+/// Waits (10 s at most) until `server` has had a request.
+async fn until_a_request(server: &wiremock::MockServer) -> Vec<wiremock::Request> {
+    let wait = async {
+        loop {
+            let got = server.received_requests().await.unwrap_or_default();
+            if !got.is_empty() {
+                return got;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait).await.expect("no webhook arrived within 10 s")
+}
+
+/// The webhook of a job the poller ends goes out at once, as before,
+/// as its outbox delivery: under the id the terminal write recorded, and
+/// the delivery ends `delivered`.
+#[tokio::test]
+async fn a_terminal_webhook_goes_out_at_once_as_its_outbox_delivery() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+    let db: Arc<dyn DatabaseStore> = in_memory_db().await;
+    hooked_video(&db, "litegen-vid-wh-outbox", &format!("{}/wh", server.uri())).await;
+
+    poll_once(&db, &make_registry().await, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+
+    let received = until_a_request(&server).await;
+    let delivery = db.webhook_outbox_of("litegen-vid-wh-outbox").await.unwrap().expect("the terminal write recorded it");
+    let sent_as = received[0].headers.get("x-litegen-delivery-id").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert_eq!(sent_as, delivery.id, "sent as the outbox's delivery");
+    let wait = async {
+        while db.webhook_outbox_of("litegen-vid-wh-outbox").await.unwrap().is_some_and(|d| d.status == "pending") {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait).await.expect("the delivery stayed pending");
+    let done = db.webhook_outbox_of("litegen-vid-wh-outbox").await.unwrap().unwrap();
+    assert_eq!((done.status.as_str(), done.attempts), ("delivered", 1), "{done:?}");
+}
+
+/// A database restored without migration 029's trigger records no
+/// delivery: the job's webhook still goes out, from memory as before
+/// 029, and a warning says so.
+#[tokio::test]
+async fn a_terminal_webhook_with_no_outbox_delivery_goes_out_from_memory_and_says_so() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+    let sqlite = in_memory_db().await;
+    sqlx::query("DROP TRIGGER webhook_outbox_on_terminal").execute(sqlite.pool()).await.unwrap();
+    let db: Arc<dyn DatabaseStore> = sqlite.clone();
+    hooked_video(&db, "litegen-vid-wh-no-outbox", &format!("{}/wh", server.uri())).await;
+
+    let warned = warnings_of(async {
+        poll_once(&db, &make_registry().await, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+        until_a_request(&server).await;
+    })
+    .await;
+    assert_eq!(db.webhook_outbox_of("litegen-vid-wh-no-outbox").await.unwrap(), None, "no delivery was recorded");
+    assert_eq!(server.received_requests().await.unwrap_or_default().len(), 1, "the webhook went out");
+    assert!(
+        warned.iter().any(|l| l.contains("no outbox delivery was recorded") && l.contains("litegen-vid-wh-no-outbox")),
+        "a warning names the generation: {warned:#?}"
+    );
+}
+
+// ─── ages and stage claims on the database's clock (R8) ───────────────
+// `with_clock_offset` sets "the database's clock" apart from this
+// process's, which is how a replica whose own clock is off looks.
+
+/// Another observer's stage claim, made just now on the database's clock,
+/// is waited for by a replica whose clock runs 11 min ahead, not failed
+/// as interrupted (10 min) while the vendor bills the stage.
+#[tokio::test]
+async fn a_stage_claim_is_judged_on_the_databases_clock() {
+    let skewed = SqliteDatabase::connect("sqlite::memory:").await.unwrap().with_clock_offset(-chrono::Duration::minutes(11));
+    let db: Arc<dyn DatabaseStore> = Arc::new(skewed);
+    let provider = Arc::new(staged_provider());
+    let (registry, _router, id) = staged_job(&db, provider.clone()).await;
+    let just_now_on_the_database = (chrono::Utc::now() - chrono::Duration::minutes(11)).to_rfc3339();
+    db.merge_generation_metadata_if_active(&id, &serde_json::json!({
+        "stage_claims": { "two": { "by": "elsewhere", "at": just_now_on_the_database } },
+    })).await.unwrap();
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let row = db.get_generation(&id).await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Processing, "a fresh claim is waited for: {:?}", row.error_message);
+    assert_eq!(provider.starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// The reaper ages a row on the database's clock: a replica whose clock
+/// runs 3 h ahead must not reap (fail and refund) a row the database
+/// made just now.
+#[tokio::test]
+async fn a_row_is_aged_on_the_databases_clock() {
+    let skewed = SqliteDatabase::connect("sqlite::memory:").await.unwrap().with_clock_offset(-chrono::Duration::hours(3));
+    skewed.insert_generation("g-fresh", None, "mock/video-gen", "mock", "video", Some("job"), 0.0, None, None).await.unwrap();
+    // Made just now on the database's clock.
+    sqlx::query("UPDATE generations SET created_at = datetime('now', '-3 hours') WHERE id = 'g-fresh'")
+        .execute(skewed.pool())
+        .await
+        .unwrap();
+    let db: Arc<dyn DatabaseStore> = Arc::new(skewed);
+    let registry = registry_with(PollBehavior::StuckProcessing).await;
+
+    poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+    let row = db.get_generation("g-fresh").await.unwrap().unwrap();
+    assert_eq!(row.status, GenerationStatus::Processing, "a row made just now is not past the maximum age: {:?}", row.error_message);
+}
