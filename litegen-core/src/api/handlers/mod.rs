@@ -19,6 +19,11 @@ pub use account::{
     get_account, list_sessions, patch_account, revoke_session,
 };
 
+mod extract;
+pub use extract::*;
+mod respond;
+use respond::*;
+
 use crate::access::present::FileOwner;
 use axum::{
     extract::{Extension, Json, Path, Query, State},
@@ -93,24 +98,6 @@ use super::middleware::{AppState, KeyContext};
 use super::middleware::validator::{ValidatedImage, ValidatedModel3d, ValidatedVideo, dropped_header};
 
 // ─── Key context extractor ───────────────────────────────────────────────────
-
-/// Extracts KeyContext from request extensions. None if auth is not configured.
-pub struct OptionalKeyContext(pub Option<KeyContext>);
-
-impl<S> axum::extract::FromRequestParts<S> for OptionalKeyContext
-where
-    S: Send + Sync,
-{
-    type Rejection = std::convert::Infallible;
-
-    fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
-        let ctx = parts.extensions.get::<KeyContext>().cloned();
-        async move { Ok(OptionalKeyContext(ctx)) }
-    }
-}
 
 /// What a generation request that names a stored generation as an input
 /// hands the operator's `file_access` hooks (SEC-FILEHOOK): the hooks the
@@ -636,15 +623,6 @@ pub async fn segment_image(
             generation_error_response(&e)
         }
     }
-}
-
-/// `resp` with `X-Litegen-Dropped-Params` naming `dropped`, when anything
-/// was (a quote drops what its generation would, N1).
-fn with_dropped(mut resp: axum::response::Response, dropped: &[String]) -> axum::response::Response {
-    if let Some((k, v)) = dropped_header(dropped) {
-        resp.headers_mut().insert(k, v);
-    }
-    resp
 }
 
 /// POST /v1/images/cost — Estimate cost for image generation.
@@ -3341,16 +3319,6 @@ pub async fn get_stats(
     }
 }
 
-#[derive(Deserialize)]
-pub struct PaginationParams {
-    #[serde(default = "default_page")]
-    pub page: u32,
-    #[serde(default = "default_per_page")]
-    pub per_page: u32,
-}
-fn default_page() -> u32 { 1 }
-fn default_per_page() -> u32 { 50 }
-
 // ─── API Key Management ─────────────────────────────────────────────────────
 
 /// An `rpm_limit` must be at least 1, a key's as a budget's (sweep of
@@ -5997,15 +5965,6 @@ fn log_audit(
     });
 }
 
-/// 403 used by tenant-data routes when the caller has no active organization
-/// (e.g. a hosted master/platform context where `ctx.org_id == None`).
-fn forbidden_no_org() -> axum::response::Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(error_response("no active organization", 403)),
-    ).into_response()
-}
-
 /// 402 returned when a pre-dispatch quota reservation would exceed the key's cap.
 fn quota_exceeded_response() -> axum::response::Response {
     (
@@ -6158,13 +6117,6 @@ mod quota_hold_tests {
         let left = tokens_used(&db, &key.id).await;
         assert!((left - 1.0).abs() < 1e-9, "the dead request's reservation: {left} used, 1.0 before it (1.5: never given back, 0.5: given back twice)");
     }
-}
-
-fn forbidden_perm_resp(perm: &str) -> axum::response::Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(error_response(&format!("Permission '{perm}' required"), 403)),
-    ).into_response()
 }
 
 /// Enforce a key-scoped permission boundary for SESSION (cookie) users on a
@@ -6435,34 +6387,6 @@ pub(crate) fn keep_header_rejection(message: &str) -> axum::response::Response {
         "code": "invalid_keep_outputs_header",
     }});
     (StatusCode::BAD_REQUEST, Json(body)).into_response()
-}
-
-/// A 500 that tells the caller nothing about its cause (SEC-DBERR): the
-/// error goes to the server log at error level, with `context`, and the body
-/// says "internal server error" (`internal_error`). A database error's own
-/// text names tables, columns and constraints, and can echo the caller's
-/// input.
-fn internal_error_response(context: &str, e: &dyn std::fmt::Display) -> axum::response::Response {
-    error!(error = %e, "{context}");
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response("internal server error", 500))).into_response()
-}
-
-/// An error body; its `code` is the error's type, a string like every `code`
-/// litegen sends (PixelGenie L15).
-fn error_response(message: &str, code: u16) -> serde_json::Value {
-    let kind = match code {
-        400 => "invalid_request_error",
-        401 => "authentication_error",
-        403 => "forbidden",
-        404 => "not_found_error",
-        424 => "provider_not_configured",
-        429 => "rate_limit_error",
-        502 => "provider_error",
-        503 => "service_unavailable",
-        504 => "vendor_timeout",
-        _ => "internal_error",
-    };
-    serde_json::json!({ "error": { "message": message, "type": kind, "code": kind } })
 }
 
 /// What a caller's `Prefer` header (RFC 7240) asks of an image call: how
