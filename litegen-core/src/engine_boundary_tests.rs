@@ -61,7 +61,7 @@ const SERVER_PROXY_FILES: &[&str] = &[
     "delivery_lease.rs",
     "config_conformance.rs",
     "webhook.rs",
-    "poller.rs",
+    "poller/",
     "retention.rs",
     "tenant_files.rs",
     "aws_sts.rs",
