@@ -2,7 +2,7 @@
 mod tests {
     use uuid::Uuid;
     use crate::db::sqlite::SqliteDatabase;
-    use crate::db::trait_def::DatabaseStore;
+    use crate::db::traits::DatabaseStore;
     use crate::types::{AuditLogEntry, AuditLogFilter, GenerationStatus, Invitation, PasswordReset, RequestArtifact, Role, Session, UpdateApiKeyRequest, User};
     use crate::db::sqlite::compute_percentiles;
     use crate::auth::tokens::{generate_csrf_token, generate_session_token, token_hash};
@@ -85,7 +85,7 @@ mod tests {
     async fn a_key_lookup_reports_its_owners_standing_as_the_three_lookups_did() {
         let db = in_memory_db().await;
         let pool = db.pool().clone();
-        crate::db::trait_def::one_statement_reads_answer_as_the_lookups(&db, "sqlite", async |key_id: &str| {
+        crate::db::traits::one_statement_reads_answer_as_the_lookups(&db, "sqlite", async |key_id: &str| {
             sqlx::query("UPDATE api_keys SET org_id = NULL WHERE id = ?").bind(key_id).execute(&pool).await.unwrap();
         })
         .await;
@@ -96,7 +96,7 @@ mod tests {
     async fn sessions_are_kept_by_their_tokens_hash() {
         let db = in_memory_db().await;
         let pool = db.pool().clone();
-        crate::db::trait_def::sessions_are_kept_by_their_tokens_hash(&db, "sqlite", async |user_id: &str| {
+        crate::db::traits::sessions_are_kept_by_their_tokens_hash(&db, "sqlite", async |user_id: &str| {
             let mut ids: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = ?").bind(user_id).fetch_all(&pool).await.unwrap();
             ids.sort();
             ids
