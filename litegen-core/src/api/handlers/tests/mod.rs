@@ -1,0 +1,3 @@
+mod new_endpoint_tests;
+mod permission_scoping_tests;
+pub(in crate::api::handlers) mod tenant_scoping_tests;
