@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::types::*;
 
-use super::sqlite::{
+use crate::db::rows::{
     api_key_from_row, application_from_row, audit_log_from_row, build_proxy_stats,
     generation_from_row, invitation_from_row, org_with_role_from_row, organization_from_row,
     org_member_from_row,
@@ -17,7 +17,7 @@ use super::sqlite::{
     PasswordResetRow, ProviderCredentialRow, ProviderUsageRow, RequestLogRow, SessionRow, UserRow,
     WebhookDeliveryRow,
 };
-use super::sqlite::{
+use crate::db::rows::{
     api_key_owner_from_row, generation_access_from_row, key_cols_of_k, session_user_from_row, ApiKeyOwnerRow,
     GenerationAccessRow, SessionUserRow, GENERATION_ACCESS_COLS, SESSION_USER_COLS,
 };
@@ -118,7 +118,7 @@ async fn record_tenant_files(tx: &mut sqlx::PgConnection, scope: &str, id: &str)
 /// Insert `files` (generation, URL) as file deletions of `scope` `tenant`,
 /// due now, as SQLite's does.
 async fn insert_tenant_files(conn: &mut sqlx::PgConnection, scope: &str, tenant: &str, files: &[(String, String)]) -> Result<(), sqlx::Error> {
-    for chunk in files.chunks(super::sqlite::TENANT_FILES_PER_INSERT) {
+    for chunk in files.chunks(crate::db::rows::TENANT_FILES_PER_INSERT) {
         let mut insert = QueryBuilder::new("INSERT INTO tenant_file_deletions (scope, tenant_id, generation_id, url) ");
         insert.push_values(chunk, |mut row, (generation, url)| {
             row.push_bind(scope).push_bind(tenant).push_bind(generation.as_str()).push_bind(url.as_str());
@@ -1845,9 +1845,9 @@ impl DatabaseStore for PostgresDatabase {
     }
 
     async fn webhook_outbox_of(&self, generation_id: &str) -> Result<Option<crate::db::OutboxRecord>, sqlx::Error> {
-        let sql = format!("SELECT {} FROM webhook_outbox WHERE generation_id = $1", super::sqlite::WEBHOOK_OUTBOX_COLS);
-        let row = sqlx::query_as::<_, super::sqlite::WebhookOutboxRow>(&sql).bind(generation_id).fetch_optional(&self.pool).await?;
-        Ok(row.map(super::sqlite::webhook_outbox_from_row))
+        let sql = format!("SELECT {} FROM webhook_outbox WHERE generation_id = $1", crate::db::rows::WEBHOOK_OUTBOX_COLS);
+        let row = sqlx::query_as::<_, crate::db::rows::WebhookOutboxRow>(&sql).bind(generation_id).fetch_optional(&self.pool).await?;
+        Ok(row.map(crate::db::rows::webhook_outbox_from_row))
     }
 
     async fn claim_webhook_delivery_of(
@@ -1856,7 +1856,7 @@ impl DatabaseStore for PostgresDatabase {
         claimant: &str,
         hold: chrono::Duration,
     ) -> Result<Option<crate::db::OutboxDelivery>, sqlx::Error> {
-        let row = sqlx::query_as::<_, super::sqlite::OutboxClaimRow>(
+        let row = sqlx::query_as::<_, crate::db::rows::OutboxClaimRow>(
             "UPDATE webhook_outbox \
              SET claimed_by = $2, claimed_until = now() + make_interval(secs => $3) \
              WHERE generation_id = $1 AND status = 'pending' AND attempts = 0 \
@@ -1884,7 +1884,7 @@ impl DatabaseStore for PostgresDatabase {
         // row another claimer is taking right now goes to nobody here, and
         // re-checked, so one another claimer took since this statement began
         // is left out. Concurrent claims never wait on or share a delivery.
-        let rows = sqlx::query_as::<_, super::sqlite::OutboxClaimRow>(
+        let rows = sqlx::query_as::<_, crate::db::rows::OutboxClaimRow>(
             "WITH held AS ( \
                  SELECT COALESCE(org_id, '') AS org, COUNT(*) AS n FROM webhook_outbox \
                  WHERE claimed_by = $1 AND status = 'pending' AND claimed_until >= now() \
@@ -1996,20 +1996,20 @@ impl DatabaseStore for PostgresDatabase {
              WHERE id = $1 AND key_id = $2 AND status IN ('delivered', 'failed') \
                AND (redelivered_at IS NULL OR redelivered_at <= now() - make_interval(secs => $3)) \
              RETURNING {}",
-            super::sqlite::WEBHOOK_OUTBOX_COLS
+            crate::db::rows::WEBHOOK_OUTBOX_COLS
         );
-        let redelivered = sqlx::query_as::<_, super::sqlite::WebhookOutboxRow>(&sql)
+        let redelivered = sqlx::query_as::<_, crate::db::rows::WebhookOutboxRow>(&sql)
             .bind(delivery_id)
             .bind(key_id)
             .bind(cooldown.num_milliseconds() as f64 / 1000.0)
             .fetch_optional(&self.pool)
             .await?;
         if let Some(row) = redelivered {
-            return Ok(crate::db::Redelivery::Redelivered(super::sqlite::webhook_outbox_from_row(row)));
+            return Ok(crate::db::Redelivery::Redelivered(crate::db::rows::webhook_outbox_from_row(row)));
         }
-        let sql = format!("SELECT {} FROM webhook_outbox WHERE id = $1 AND key_id = $2", super::sqlite::WEBHOOK_OUTBOX_COLS);
-        let row = sqlx::query_as::<_, super::sqlite::WebhookOutboxRow>(&sql).bind(delivery_id).bind(key_id).fetch_optional(&self.pool).await?;
-        Ok(crate::db::traits::redelivery_refused(row.map(super::sqlite::webhook_outbox_from_row), cooldown))
+        let sql = format!("SELECT {} FROM webhook_outbox WHERE id = $1 AND key_id = $2", crate::db::rows::WEBHOOK_OUTBOX_COLS);
+        let row = sqlx::query_as::<_, crate::db::rows::WebhookOutboxRow>(&sql).bind(delivery_id).bind(key_id).fetch_optional(&self.pool).await?;
+        Ok(crate::db::traits::redelivery_refused(row.map(crate::db::rows::webhook_outbox_from_row), cooldown))
     }
 
     async fn purge_webhook_log(&self, days: u32, limit: u32) -> Result<crate::db::WebhookLogPurged, sqlx::Error> {
@@ -2074,7 +2074,7 @@ impl DatabaseStore for PostgresDatabase {
         // each is still due, so one another claim took since this statement
         // began is left out. Concurrent claims never wait on or share a row.
         let (scope, tenant) = of.unzip();
-        let rows = sqlx::query_as::<_, super::sqlite::TenantFileDeletionRow>(
+        let rows = sqlx::query_as::<_, crate::db::rows::TenantFileDeletionRow>(
             "WITH due AS MATERIALIZED ( \
                  SELECT id FROM tenant_file_deletions \
                  WHERE next_attempt_at <= now() \
@@ -2194,7 +2194,7 @@ impl DatabaseStore for PostgresDatabase {
     }
 
     async fn get_request_artifact(&self, request_id: &str) -> Result<Option<RequestArtifact>, sqlx::Error> {
-        use super::sqlite::{RequestArtifactRow, artifact_from_row};
+        use crate::db::rows::{RequestArtifactRow, artifact_from_row};
         let row = sqlx::query_as::<_, RequestArtifactRow>(
             "SELECT request_id, media_type, prompt, negative_prompt, params_json, refs_meta_json, \
              output_kind, output_value, output_mime, output_truncated, \

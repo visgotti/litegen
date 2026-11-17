@@ -1,3 +1,4 @@
+mod rows;
 mod postgres;
 pub mod sqlite;
 mod traits;
