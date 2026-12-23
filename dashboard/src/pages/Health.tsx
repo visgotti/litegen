@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { client, readGatewayHealth } from '../sdk-client';
 import type { HealthResponse } from '@litegen/sdk';
+import { providerBadge } from '../health-read';
 
 type ProbeStatus = 'unknown' | 'alive' | 'ready' | 'not_ready' | 'error';
 
@@ -130,9 +131,7 @@ export default function Health() {
               <tr key={`${p.provider}-${idx}`}>
                 <td><strong>{p.provider}</strong></td>
                 <td>
-                  <span className={`badge ${p.healthy ? 'healthy' : 'unhealthy'}`}>
-                    {p.healthy ? 'healthy' : 'unhealthy'}
-                  </span>
+                  <span className={`badge ${providerBadge(p).tone}`}>{providerBadge(p).text}</span>
                 </td>
                 <td>{p.message || '—'}</td>
                 <td>{p.latency_ms ? `${p.latency_ms}ms` : '—'}</td>

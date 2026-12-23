@@ -143,6 +143,7 @@ from litegen._generated.api.generations import (
     list_generations,
     revoke_generation_links,
 )
+from litegen._generated.api.uploads import create_upload, put_upload
 from litegen._generated.api.images import estimate_image_cost, generate_image, segment_image
 from litegen._generated.api.models import get_model_schema, list_models
 from litegen._generated.api.models_3d import (
@@ -413,6 +414,35 @@ def test_videos(owner):
 
     _ok(get_video_status.sync_detailed(client=owner.bearer, id=video_id), 200)
     EXERCISED.add("get_video_status")
+
+
+def test_uploads(owner, base_url):
+    """A file from this machine, through a link of its own, as an image to edit."""
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    link = _ok(create_upload.sync_detailed(client=owner.bearer), 201).parsed
+    EXERCISED.add("create_upload")
+    query = {k: v[0] for k, v in parse_qs(urlsplit(link.upload_url).query).items()}
+
+    # The link is the permission: a client with no credentials sends the file.
+    def put():
+        return put_upload.sync_detailed(
+            link.id, client=Client(base_url=base_url), body=File(payload=io.BytesIO(png)), **query
+        )
+
+    sent = _ok(put(), 201).parsed
+    EXERCISED.add("put_upload")
+    assert (sent.kind.value, sent.width, sent.height, sent.reference.value) == ("image", 1, 1, link.id)
+    assert put().status_code == 409, "a link takes one file"
+
+    # The facade's one call, and the reference used as it stands.
+    facade = LiteGenClient(api_key=owner.api_key, base_url=base_url)
+    photo = facade.uploads.send(png)
+    made = facade.images.generate(
+        model="mock/base64-refs-image", prompt="make it blue", reference_images=[{**photo["reference"], "role": "init"}]
+    )
+    assert made["data"]
 
 
 def test_generations(owner):
@@ -1415,19 +1445,19 @@ def test_gateway_admin(master_client, owner, base_url):
     # A key copied from the file the server is allowed to read: a dry run says
     # what it would do and stores nothing, and no answer ever holds the key.
     imports = LiteGenClient(api_key=MASTER_KEY, base_url=base_url).admin.providers
-    planned = imports.import_keys(dry_run=True)
+    planned = imports.import_keys(dry_run=True, check=False)
     assert planned["dry_run"] is True and planned["other_variables"] == 1
     assert [(p["provider"], p["status"]) for p in planned["data"]] == [("meshy", "imported")]
     r = _ok(admin_get_provider.sync_detailed("meshy", client=master_client), 200)
     assert r.parsed.source == "none"
-    r = _ok(admin_import_provider_keys.sync_detailed(client=master_client, body=ImportProviderKeysRequest()), 200)
+    r = _ok(admin_import_provider_keys.sync_detailed(client=master_client, body=ImportProviderKeysRequest(check=False)), 200)
     assert FILE_KEY not in r.content.decode()
     meshy = r.parsed.data[0]
     assert (meshy.provider, meshy.variables, meshy.key_hint) == ("meshy", ["MESHY_API_KEY"], "…9876")
     EXERCISED.add("admin_import_provider_keys")
     stored = _ok(admin_get_provider.sync_detailed("meshy", client=master_client), 200)
     assert stored.parsed.source == "runtime" and stored.parsed.key_hint == "…9876"
-    assert imports.import_keys(file="keys.env", providers=["meshy"])["data"][0]["status"] == "unchanged"
+    assert imports.import_keys(file="keys.env", providers=["meshy"], check=False)["data"][0]["status"] == "unchanged"
     _ok(admin_delete_provider.sync_detailed("meshy", client=master_client), 200)
 
     r = _ok(admin_put_routes.sync_detailed(client=master_client, body=RoutesDocument.from_dict(
@@ -1567,9 +1597,9 @@ def test_every_generated_endpoint_is_covered(base_url):
 
     Compares EXERCISED (populated by every other test) against the discovered
     universe of endpoint module names, and independently asserts the raw module
-    file count is 150. Both `transfer_owner` modules are exercised
+    file count is 152. Both `transfer_owner` modules are exercised
     (organizations + users); they share a bare name, so the deduped name set has
-    149 entries while the file count is 150.
+    151 entries while the file count is 152.
 
     Takes `base_url` only so it skips with the rest of the suite when the binary
     isn't built: without the binary nothing populates EXERCISED, and this would
@@ -1583,6 +1613,6 @@ def test_every_generated_endpoint_is_covered(base_url):
     unexpected = EXERCISED - discovered
     assert not missing, f"{len(missing)} endpoint(s) never exercised: {sorted(missing)}"
     assert not unexpected, f"recorded names not found in generated API: {sorted(unexpected)}"
-    # 150 endpoint module files in total (149 unique names + duplicate transfer_owner).
-    assert file_count == 150, f"expected 150 endpoint module files, found {file_count}"
-    assert len(discovered) == 149, f"expected 149 unique names, found {len(discovered)}"
+    # 152 endpoint module files in total (151 unique names + duplicate transfer_owner).
+    assert file_count == 152, f"expected 152 endpoint module files, found {file_count}"
+    assert len(discovered) == 151, f"expected 151 unique names, found {len(discovered)}"

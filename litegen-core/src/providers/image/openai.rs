@@ -1,3 +1,4 @@
+use crate::providers::key_check::Question;
 use crate::providers::auth::Authorize;
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -8,10 +9,22 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::{CostEstimate, CostSource, ImageGenerationRequest};
+
+/// OpenAI's free question about a key: the models it may use. A restricted
+/// key can lack the permission to list them, which isn't a bad key.
+/// @see <https://developers.openai.com/api/reference/resources/models/methods/list.md> (2026-12-23)
+/// @see <https://developers.openai.com/api/docs/guides/error-codes.md> (2026-12-23) — "401 - Incorrect API key provided";
+///   a made-up key got 401 `invalid_api_key` (2026-12-23)
+/// @see <https://developers.openai.com/api/docs/guides/rbac.md> (2026-12-23) — Verbatim: "if requesting /v1/models, the
+///   API key must have api.model.read assigned to it". Its users quote the refusal as "Missing scopes: …", as a 401
+///   and as a 403 (<https://community.openai.com/t/1378804>, <https://community.openai.com/t/1426885>)
+pub(crate) const KEY_QUESTION: Question = Question::get("OpenAI", "/models", |a| {
+    a.words().is_some_and(|w| w.contains("Missing scopes")).then(|| a.not_permitted("list models (api.model.read)"))
+});
 
 /// What litegen itself sends in an Images API body; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] = &[
@@ -584,51 +597,8 @@ impl ImageProvider for OpenAiProvider {
         ))
     }
 
-    /// Validate the API key with a lightweight `GET https://api.openai.com/v1/models`.
-    ///
-    /// @see <https://developers.openai.com/api/reference/resources/models/methods/list> — Models: list
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "OpenAI provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-
-        let start = std::time::Instant::now();
-        let api_key = match self.api_key() {
-            Ok(k) => k,
-            Err(e) => {
-                return HealthCheckResult {
-                    healthy: false,
-                    message: format!("Failed to get API key: {e}"),
-                    latency_ms: None,
-                }
-            }
-        };
-
-        let request = match self.client.get(format!("{}/models", self.api_root())).authorized(&self.auth, &api_key) {
-            Ok(request) => request,
-            Err(e) => return HealthCheckResult { healthy: false, message: format!("OpenAI health check failed: {e}"), latency_ms: None },
-        };
-        match request.timeout(std::time::Duration::from_secs(10)).send().await {
-            Ok(resp) if resp.status().is_success() => HealthCheckResult {
-                healthy: true,
-                message: "OpenAI API key valid".into(),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Ok(resp) => HealthCheckResult {
-                healthy: false,
-                message: format!("OpenAI returned HTTP {}", resp.status()),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Err(e) => HealthCheckResult {
-                healthy: false,
-                message: format!("OpenAI health check failed: {e}"),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, &self.api_root(), &self.auth, self.api_key()).await
     }
 }
 
@@ -1212,7 +1182,7 @@ mod tests {
     }
 
     /// W13: `api_base` names the API root (`https://api.openai.com/v1`), from
-    /// which generations, edits and the health check's `/models` are built;
+    /// which generations, edits and the key check's `/models` are built;
     /// a base set to the generations URL itself still works.
     #[tokio::test]
     async fn every_url_is_built_from_the_configured_root() {
@@ -1226,7 +1196,7 @@ mod tests {
             let extras = make_extras(Some("1024x1024"), None, None);
             p.generate(&schema, &make_base("x", "openai/gpt-image-2"), &extras, &empty_materialized()).await.unwrap();
             p.generate(&schema, &make_base("x", "openai/gpt-image-2"), &extras, &edit_refs()).await.unwrap();
-            assert!(p.health_check().await.healthy, "{base}");
+            assert_eq!(p.check_key().await.verdict, crate::providers::KeyVerdict::Accepted, "{base}");
         }
     }
 
@@ -1304,5 +1274,33 @@ mod tests {
                 .await
                 .unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { retryable: true, status_code: Some(503), .. }), "{err:?}");
+    }
+
+    /// Both OpenAI adapters check a key by listing the models it may use. A
+    /// restricted key can lack `api.model.read`, which isn't a bad key: "if
+    /// requesting /v1/models, the API key must have api.model.read assigned
+    /// to it".
+    /// @see <https://developers.openai.com/api/reference/resources/models/methods/list.md> (2026-12-23)
+    /// @see <https://developers.openai.com/api/docs/guides/rbac.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_listing_models() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let incorrect = "Incorrect API key provided: sk-proj-*******************************************0000. You can find your API key at https://platform.openai.com/account/api-keys.";
+        let scoped = "You have insufficient permissions for this operation. Missing scopes: api.model.read. Check that you have the correct role in your organization (Reader, Writer, Owner) and project (Member, Owner), and if you're using a restricted API key, that it has the necessary scopes.";
+        reads(
+            &[image::<OpenAiProvider>(), video::<crate::providers::video::openai::OpenAiVideoProvider>()],
+            "GET /models",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, json!({ "object": "list", "data": [{ "id": "gpt-image-2", "object": "model" }] })), Accepted, ""),
+                // What a made-up key got on 2026-12-23.
+                (answer(401, json!({ "error": { "message": incorrect, "type": "invalid_request_error", "param": null, "code": "invalid_api_key" } })), Refused, "Incorrect API key provided"),
+                (answer(403, json!({ "error": { "message": scoped, "type": "invalid_request_error", "param": null, "code": null } })), Accepted, "api.model.read"),
+                (answer(401, json!({ "error": { "message": scoped, "type": "invalid_request_error", "param": null, "code": null } })), Accepted, "api.model.read"),
+                (answer(403, json!({ "error": { "message": "Country, region, or territory not supported" } })), Refused, "Country, region, or territory not supported"),
+            ],
+        )
+        .await;
     }
 }

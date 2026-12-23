@@ -101,6 +101,7 @@ pub(in crate::api::handlers) fn build_refs_meta(refs: &[crate::types::ReferenceI
             crate::types::RefImageKind::Base64 => format!("blob {}KB", r.value.len() / 1024),
             crate::types::RefImageKind::Blob => format!("field {}", r.value.chars().take(40).collect::<String>()),
             crate::types::RefImageKind::Generation => format!("generation {}", r.value.chars().take(80).collect::<String>()),
+            crate::types::RefImageKind::Upload => format!("upload {}", r.value.chars().take(80).collect::<String>()),
         };
         serde_json::json!({
             "role": r.role,
@@ -112,9 +113,10 @@ pub(in crate::api::handlers) fn build_refs_meta(refs: &[crate::types::ReferenceI
 }
 
 /// Read every `reference_images` entry that names a stored image generation
-/// back into bytes (3D doc §2 rule 2), after the same access check
-/// `GET /v1/generations/{id}` makes. The entry becomes an inline `base64`
-/// reference, so every vendor form (`url`, `base64`, `multipart`) takes it.
+/// or an upload back into bytes (3D doc §2 rule 2): a generation after the
+/// same access check `GET /v1/generations/{id}` makes, an upload from the
+/// caller's own app. The entry becomes an inline `base64` reference, so every
+/// vendor form (`url`, `base64`, `multipart`) takes it.
 pub(in crate::api::handlers) async fn resolve_generation_refs(
     state: &Arc<AppState>,
     key_ctx: Option<&crate::api::middleware::KeyContext>,
@@ -125,6 +127,19 @@ pub(in crate::api::handlers) async fn resolve_generation_refs(
     use base64::Engine;
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
+        if r.kind == crate::types::RefImageKind::Upload {
+            let bytes = crate::api::handlers::uploads::read(state, key_ctx, &r.value).await?;
+            let Some(content_type) = crate::util::content::image_content_type(&bytes) else {
+                return Err(SourceError::FormatUnsupported(format!("upload {} is not a PNG, JPEG, WebP or GIF image", r.value)).into());
+            };
+            out.push(crate::types::ReferenceImage {
+                kind: crate::types::RefImageKind::Base64,
+                value: format!("data:{content_type};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)),
+                role: r.role.clone(),
+                time_s: r.time_s,
+            });
+            continue;
+        }
         if r.kind != crate::types::RefImageKind::Generation {
             out.push(r.clone());
             continue;

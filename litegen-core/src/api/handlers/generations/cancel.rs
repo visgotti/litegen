@@ -294,7 +294,7 @@ mod model3d_vendor_cancel_tests {
     //! here: a queued fal job nobody cancels still runs, and bills.
     use super::*;
     use crate::providers::{
-        CancelOutcome, HealthCheckResult, Model3dExtras, Model3dGenerationHandle,
+        CancelOutcome, KeyCheck, Model3dExtras, Model3dGenerationHandle,
         Model3dGenerationPollResult, Model3dProvider, ProviderError, ProviderInstanceConfig,
     };
     use std::sync::Mutex;
@@ -329,8 +329,8 @@ mod model3d_vendor_cancel_tests {
         ) -> Result<CostEstimate, ProviderError> {
             Ok(crate::providers::build_cost_estimate(m.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: None }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
         }
         async fn cancel(&self, handle: &Model3dGenerationHandle) -> Result<CancelOutcome, ProviderError> {
             self.cancelled.lock().unwrap().push(handle.clone());
@@ -459,8 +459,8 @@ mod model3d_vendor_cancel_tests {
         ) -> Result<CostEstimate, ProviderError> {
             Ok(crate::providers::build_cost_estimate(m.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: None }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
         }
         async fn cancel(&self, handle: &crate::providers::VideoGenerationHandle) -> Result<CancelOutcome, ProviderError> {
             self.cancelled.lock().unwrap().push(handle.clone());

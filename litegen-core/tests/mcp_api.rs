@@ -139,7 +139,7 @@ async fn unknown_toolset_is_400() {
 
 /// Every AI-endpoint tool a non-user key can see: the 19 AI tools, the
 /// endpoint-shared `get_my_limits`, and `wait_for_generation`.
-const AI_TOOLS_FOR_KEYS: usize = 23;
+const AI_TOOLS_FOR_KEYS: usize = 24;
 
 #[tokio::test]
 async fn ai_key_is_exactly_ai() {
@@ -244,6 +244,16 @@ fn text_of(result: &serde_json::Value) -> String {
         .join("\n")
 }
 
+/// What a result says beside its data. It is in the data: a client that shows
+/// the model the structured copy alone (Claude Code) drops any other text.
+fn notes_of(result: &serde_json::Value) -> String {
+    let notes = &result["structuredContent"]["_notes"];
+    let said = notes.as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect::<Vec<_>>().join("\n");
+    let as_text: serde_json::Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap_or("null")).unwrap_or_default();
+    assert_eq!(&as_text["_notes"], notes, "the text copy says the same");
+    said
+}
+
 fn is_error(result: &serde_json::Value) -> bool {
     result["isError"].as_bool().unwrap_or(false)
 }
@@ -332,14 +342,36 @@ async fn budget_is_enforced_through_mcp() {
     assert!(text_of(&result).contains("budget_exceeded"), "{result}");
 }
 
+/// Claude Code saves a result over 50,000 characters to a file instead of
+/// showing it, and a hub alone has hundreds of models. The list stays under
+/// that by saying less about each model, never by leaving one out.
 #[tokio::test]
 async fn list_models_fits() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
-    let result = Mcp::new(&app, "/mcp").call("list_models", json!({})).await;
-    assert!(!is_error(&result), "{result}");
-    let text = text_of(&result);
-    assert!(text.len() <= 100_000, "list_models text is {} characters", text.len());
-    assert!(!result["structuredContent"]["data"].as_array().unwrap().is_empty());
+    let mcp = Mcp::new(&app, "/mcp");
+    let listed = async |args: serde_json::Value| {
+        let result = mcp.call("list_models", args).await;
+        assert!(!is_error(&result), "{result}");
+        (text_of(&result).len(), result["structuredContent"].clone())
+    };
+    let every = |list: &serde_json::Value, field: &str| list["data"].as_array().unwrap().iter().all(|m| !m[field].is_null());
+
+    let (chars, fal) = listed(json!({ "all": true, "provider": "fal" })).await;
+    let models = fal["data"].as_array().unwrap();
+    assert!(models.len() > 200 && models.iter().all(|m| m["id"].as_str().unwrap().starts_with("fal/")), "{} models", models.len());
+    assert!(chars <= 45_000, "{chars} characters");
+    assert!(every(&fal, "name") && every(&fal, "base_cost_usd") && every(&fal, "media_type"), "{}", fal["data"][0]);
+    assert!(fal["_compact"].as_str().unwrap().contains("media_type"), "how to see the descriptions: {}", fal["_compact"]);
+
+    // One medium of one provider has room for the descriptions.
+    let (chars, videos) = listed(json!({ "all": true, "provider": "fal", "media_type": "video" })).await;
+    assert!(chars <= 45_000 && every(&videos, "description"), "{chars} characters: {}", videos["data"][0]);
+
+    // The whole catalog goes over it, and is all there.
+    let (chars, all) = listed(json!({ "all": true })).await;
+    let registry = litegen::capabilities::CapabilityRegistry::from_dir(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../models"))).unwrap();
+    assert_eq!(all["data"].as_array().unwrap().len(), registry.served().len());
+    assert!(all["_truncated"].is_null() && chars <= 100_000, "{chars} characters");
 }
 
 fn model_ids(result: &serde_json::Value) -> Vec<String> {
@@ -382,8 +414,11 @@ async fn list_models_is_a_short_list_to_choose_from() {
     let models = result["structuredContent"]["data"].as_array().unwrap();
     assert!(models.len() > 20, "{}", models.len());
     let kept = ["id", "name", "description", "provider", "media_type", "task", "status", "replaced_by", "is_available", "base_cost_usd", "tags"];
+    // What nearly every model says is said once, for all of them.
+    assert!(result["structuredContent"]["_compact"].as_str().unwrap().contains("unless it says otherwise"), "{result}");
+    assert!(models.iter().any(|m| m["task"] == "segment") && models.iter().all(|m| m["task"] != "generate" && m["status"] != "active" && m["is_available"] != true));
     for m in models {
-        assert!(m["base_cost_usd"].is_number() && m["task"].is_string() && m["name"].is_string(), "{m}");
+        assert!(m["base_cost_usd"].is_number() && m["name"].is_string(), "{m}");
         let extra: Vec<&String> = m.as_object().unwrap().keys().filter(|k| !kept.contains(&k.as_str())).collect();
         assert!(extra.is_empty(), "{extra:?} belongs to get_model");
     }
@@ -404,8 +439,8 @@ async fn an_empty_model_list_says_why() {
     let result = Mcp::new(&app, "/mcp").bearer(&key).call("list_models", json!({})).await;
     assert!(!is_error(&result), "{result}");
     assert!(model_ids(&result).is_empty(), "{result}");
-    let text = text_of(&result);
-    assert!(text.contains("all: true") && text.contains("provider"), "{text}");
+    let said = notes_of(&result);
+    assert!(said.contains("all: true") && said.contains("provider"), "{said}");
 }
 
 /// The two refusals an agent can answer by choosing another model name the
@@ -599,6 +634,58 @@ async fn an_agent_edits_the_image_it_just_made_by_its_id() {
 }
 
 /// Masks are files, not text: their base64 never reaches the model's context.
+/// What a result has to say beside its data, the parameters LiteGen dropped
+/// and a replay, reaches the model whichever copy of the result it is shown.
+#[tokio::test]
+async fn a_result_says_what_it_has_to_in_its_data() {
+    let (app, _db, _dir) = mcp_support::app(|_| {}).await;
+    let mcp = Mcp::new(&app, "/mcp");
+    let ask = json!({ "model": "mock/base64-refs-image", "prompt": "x", "strict": false, "seed_typo": 3, "idempotency_key": "say-1", "preview": false });
+    let first = mcp.call("generate_image", ask.clone()).await;
+    assert!(!is_error(&first), "{first}");
+    assert!(notes_of(&first).contains("seed_typo"), "{first}");
+    let again = mcp.call("generate_image", ask).await;
+    assert!(notes_of(&again).contains("replayed"), "{again}");
+    let plain = mcp.call("generate_image", json!({ "model": "mock/base64-refs-image", "prompt": "y", "preview": false })).await;
+    assert!(plain["structuredContent"].get("_notes").is_none(), "nothing to say: {plain}");
+}
+
+/// A picture on the user's machine never passes through the agent:
+/// `create_upload` gives it the whole command that sends the file, and the
+/// upload's id is then a reference, or the image to segment.
+#[tokio::test]
+async fn an_agent_uses_a_picture_from_its_users_machine() {
+    let (app, _db, _dir) = mcp_support::app(|_| {}).await;
+    let mcp = Mcp::new(&app, "/mcp");
+    let up = mcp.call("create_upload", json!({})).await;
+    assert!(!is_error(&up), "{up}");
+    let link = &up["structuredContent"];
+    let (id, url) = (link["id"].as_str().unwrap(), link["upload_url"].as_str().unwrap());
+    assert_eq!(link["command"], format!("curl --fail-with-body -T 'FILE' '{url}'"), "the whole command, but for the file");
+    assert_eq!(link["reference"], json!({ "type": "upload", "value": id }), "what to pass after");
+    let said = notes_of(&up);
+    assert!(said.contains("command") && said.contains("reference_images") && said.contains("image_upload_id"), "{said}");
+    let edit = json!({ "model": "mock/base64-refs-image", "prompt": "make it blue", "reference_images": [{ "type": "upload", "value": id, "role": "init" }] });
+
+    let early = mcp.call("generate_image", edit.clone()).await;
+    assert!(is_error(&early) && text_of(&early).contains("source_not_found"), "the file isn't there yet: {early}");
+
+    // What the agent's shell then does.
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(96, 64, image::Rgb([200, 30, 30])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let sent = Request::put(&url[url.find("/v1/").unwrap()..]).body(Body::from(png)).unwrap();
+    let (status, _, answer) = raw(&app, sent).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+
+    let edited = mcp.call("generate_image", edit).await;
+    assert!(!is_error(&edited), "{edited}");
+    let ask = json!({ "model": "mock/segment-image", "image_upload_id": id, "prompts": [{ "type": "box", "x": 0, "y": 0, "w": 9, "h": 9 }] });
+    let cut = mcp.call("segment_image", ask).await;
+    assert!(!is_error(&cut), "{cut}");
+    let mask = image::load_from_memory(&embedded(&cut)[0].2).unwrap();
+    assert_eq!((mask.width(), mask.height()), (96, 64), "the mask of the picture sent");
+}
+
 #[tokio::test]
 async fn segmentation_masks_come_back_as_files() {
     use base64::Engine;
@@ -736,7 +823,7 @@ async fn wait_times_out_politely() {
     let pending = mcp.call("wait_for_generation", json!({ "id": id, "timeout_seconds": 1 })).await;
     assert!(started.elapsed() < std::time::Duration::from_secs(3), "the timeout is honored");
     assert!(!is_error(&pending), "{pending}");
-    assert!(text_of(&pending).contains("Call wait_for_generation again"), "{pending}");
+    assert!(notes_of(&pending).contains("Call wait_for_generation again"), "{pending}");
 }
 
 #[tokio::test]
@@ -968,7 +1055,7 @@ async fn wait_works_for_a_read_only_key() {
     // Nothing has polled the vendor yet, so the stored record is still running.
     let running = reader.call("wait_for_generation", json!({ "id": id, "timeout_seconds": 1 })).await;
     assert!(!is_error(&running), "a read-only key may wait: {running}");
-    assert!(text_of(&running).contains("Call wait_for_generation again"), "{running}");
+    assert!(notes_of(&running).contains("Call wait_for_generation again"), "{running}");
 
     let done = maker.call("wait_for_generation", json!({ "id": id })).await;
     assert_eq!(done["structuredContent"]["status"], "completed", "{done}");
@@ -998,7 +1085,7 @@ async fn wait_rides_out_the_rate_limit() {
     // Spend the rest of the key's minute.
     let mut limited = false;
     for _ in 0..200 {
-        let req = Request::builder().uri("/v1/models").header("authorization", format!("Bearer {key}")).body(Body::empty()).unwrap();
+        let req = Request::builder().uri("/v1/limits/me").header("authorization", format!("Bearer {key}")).body(Body::empty()).unwrap();
         if raw(&app, req).await.0 == StatusCode::TOO_MANY_REQUESTS {
             limited = true;
             break;
@@ -1020,5 +1107,5 @@ async fn wait_leaves_room_in_the_rate_limit() {
     let result = Mcp::new(&app, "/mcp").bearer(&key).call("wait_for_generation", json!({ "id": id, "timeout_seconds": 5 })).await;
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "the next read is 20 s off, past the timeout, so it returns at once");
     assert!(!is_error(&result), "{result}");
-    assert!(text_of(&result).contains("Call wait_for_generation again"), "one read, still running: {result}");
+    assert!(notes_of(&result).contains("Call wait_for_generation again"), "one read, still running: {result}");
 }

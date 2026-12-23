@@ -27,6 +27,9 @@ class ImportProviderKeysRequest:
     """Request body for `POST /v1/admin/providers/import-keys`.
 
     Attributes:
+        check (Union[Unset, bool]): Show each key to its vendor first, on a dry run too, with a request
+            that costs nothing, and don't store one the vendor refuses. A vendor
+            that can't be asked stops nothing. Default: true.
         dry_run (Union[Unset, bool]): Say what an import would do, and store nothing.
         file (Union[None, Unset, str]): The file to read, on the server's own disk: one the operator listed in
             `provider_key_files`, or one in a directory listed there. Leave it out
@@ -41,6 +44,7 @@ class ImportProviderKeysRequest:
             `"bedrock.key_secret"` for a key pair.
     """
 
+    check: Union[Unset, bool] = UNSET
     dry_run: Union[Unset, bool] = UNSET
     file: Union[None, Unset, str] = UNSET
     overwrite: Union[Unset, bool] = UNSET
@@ -48,6 +52,8 @@ class ImportProviderKeysRequest:
     variables: Union[Unset, "ImportProviderKeysRequestVariables"] = UNSET
 
     def to_dict(self) -> Dict[str, Any]:
+        check = self.check
+
         dry_run = self.dry_run
 
         file: Union[None, Unset, str]
@@ -73,6 +79,8 @@ class ImportProviderKeysRequest:
 
         field_dict: Dict[str, Any] = {}
         field_dict.update({})
+        if check is not UNSET:
+            field_dict["check"] = check
         if dry_run is not UNSET:
             field_dict["dry_run"] = dry_run
         if file is not UNSET:
@@ -93,6 +101,8 @@ class ImportProviderKeysRequest:
         )
 
         d = src_dict.copy()
+        check = d.pop("check", UNSET)
+
         dry_run = d.pop("dry_run", UNSET)
 
         def _parse_file(data: object) -> Union[None, Unset, str]:
@@ -131,6 +141,7 @@ class ImportProviderKeysRequest:
             variables = ImportProviderKeysRequestVariables.from_dict(_variables)
 
         import_provider_keys_request = cls(
+            check=check,
             dry_run=dry_run,
             file=file,
             overwrite=overwrite,

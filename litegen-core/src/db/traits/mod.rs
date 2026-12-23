@@ -1608,6 +1608,36 @@ pub trait FileStore: GenerationStore + Send + Sync {
         Ok(())
     }
 
+    // ─── Uploads (migration 045, docs/uploads.md) ───────────────────────
+
+    /// Before the first byte of upload `upload_id`: record the file it will be
+    /// at `url` as one to delete `keep` from now, holding `size` of the `cap`
+    /// bytes that `scope` `tenant_id`'s uploads may take at once. One row is
+    /// the reservation, the mark that the link was used and the clean-up, so
+    /// a crash at any point leaves no file behind and no room taken for good.
+    /// [`Self::finish_tenant_file_deletion`] gives it back.
+    #[allow(clippy::too_many_arguments)]
+    async fn reserve_upload(
+        &self,
+        _scope: &str,
+        _tenant_id: &str,
+        _upload_id: &str,
+        _url: &str,
+        _size: i64,
+        _keep: chrono::Duration,
+        _cap: i64,
+    ) -> Result<UploadReservation, sqlx::Error> {
+        Ok(UploadReservation::Full)
+    }
+
+    /// The file of reservation `id` is stored, and is `size` bytes. False when
+    /// the row is gone or its delete is due or claimed (the owner was deleted
+    /// while the file arrived): nothing would delete the file any more, so the
+    /// caller does.
+    async fn settle_upload(&self, _id: i64, _size: i64) -> Result<bool, sqlx::Error> {
+        Ok(false)
+    }
+
     /// Remove what one request of a deleted org or app wrote after the delete
     /// (it ran while the tenant was deleted): its request-log row, tags and
     /// artifact (`request_id`), and its generation row (`generation_id`), in

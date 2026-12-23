@@ -5,12 +5,35 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras, ImageProvider,
-    ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider,
+    KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Kling's free question about a key: the account's resource packages of the
+/// last day. Kling answers 429 for an account that can't pay as well as for
+/// one request too many, so its own code is read.
+/// @see <https://kling.ai/document-api/api/assets/account-usage.md> (2026-12-23) — `GET /account/costs`: "This API is free to
+///   call and allows you to query the list and balance of resource packages under your account. Please note to control the
+///   request rate (QPS<=1)"
+/// @see <https://kling.ai/document-api/api/get-started/error-codes.md> (2026-12-23) — 401: 1000 to 1004 "Authentication
+///   failed"; 429: 1100 "Abnormal account status", 1101 "Account in arrears", 1102 "Resource pack exhausted or expired",
+///   1304 "IP whitelist policy"; 403: 1103 "Unauthorized access to requested resource". A made-up key got 401, code 1002
+///   (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("Kling", "/account/costs", |a| match a.body["code"].as_i64() {
+    Some(0) => Some(a.accepted()),
+    Some(1100 | 1304) => Some(a.refused()),
+    Some(1101 | 1102) => Some(a.no_credit()),
+    Some(1103) => Some(a.not_permitted("read the account's usage")),
+    _ => (a.status == 200).then(|| a.unclear()),
+})
+.with(|request| {
+    let now = chrono::Utc::now().timestamp_millis();
+    request.query(&[("start_time", now - 86_400_000), ("end_time", now)])
+});
 
 /// Kling (Kuaishou) image generation provider, on the two designs Kling
 /// serves side by side. Both are async and take the account's API key,
@@ -425,15 +448,8 @@ impl ImageProvider for KlingImageProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Kling provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "Kling provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -816,5 +832,41 @@ mod tests {
         let _ = make_provider(&server.uri()).generate(&ref_schema("kling/kling-v3"), &make_base("x", "kling/kling-v3"), &extras, &materialized).await;
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert_eq!(body["resolution"], "2k", "{body}");
+    }
+
+    /// Both Kling adapters check a key by asking for the account's resource
+    /// packages of the last day: "This API is free to call". Kling answers 429
+    /// for an account that can't pay as well as for a request too many, so
+    /// its own code is read.
+    /// @see <https://kling.ai/document-api/api/assets/account-usage.md> (2026-12-23)
+    /// @see <https://kling.ai/document-api/api/get-started/error-codes.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_the_accounts_packages() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let coded = |code: i64, message: &str| json!({ "code": code, "message": message, "request_id": "r" });
+        let sent = reads(
+            &[image::<KlingImageProvider>(), video::<crate::providers::video::kling::KlingVideoProvider>()],
+            "GET /account/costs?start_time=…",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, json!({ "code": 0, "message": "SUCCEED", "request_id": "r", "data": { "code": 0, "msg": "SUCCEED", "resource_pack_subscribe_infos": [] } })), Accepted, ""),
+                // What a made-up key got on 2026-12-23.
+                (answer(401, coded(1002, "The token was expected to have 3 parts, but got 0.")), Refused, "The token was expected to have 3 parts"),
+                (answer(429, coded(1101, "Account in arrears")), Accepted, "no credit: Account in arrears"),
+                (answer(429, coded(1102, "Resource pack exhausted or expired")), Accepted, "no credit"),
+                (answer(429, coded(1100, "Abnormal account status")), Refused, "Abnormal account status"),
+                (answer(429, coded(1302, "Too many requests")), Unknown, "HTTP 429"),
+                (answer(429, coded(1304, "Trigger the platform's IP whitelist policy")), Refused, "IP whitelist"),
+                (answer(403, coded(1103, "Unauthorized access to requested resource")), Accepted, "may not read the account's usage"),
+                (answer(403, coded(1305, "The request IP address is not in the whitelist")), Refused, "not in the whitelist"),
+                (answer(200, coded(1201, "Invalid parameter: start_time")), Unknown, "Invalid parameter"),
+            ],
+        )
+        .await;
+        let asked: std::collections::HashMap<_, _> = sent[0].url.query_pairs().into_owned().collect();
+        let at = |k: &str| asked[k].parse::<i64>().unwrap();
+        assert_eq!(at("end_time") - at("start_time"), 86_400_000, "one day, in ms: {asked:?}");
+        assert!((chrono::Utc::now().timestamp_millis() - at("end_time")).abs() < 60_000, "{asked:?}");
     }
 }

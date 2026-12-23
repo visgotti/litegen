@@ -8,7 +8,7 @@ use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::image::tokenhub::{vendor_reason, TOKENHUB_API_BASE};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
+    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
     VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
@@ -929,11 +929,8 @@ impl VideoProvider for TokenHubVideoProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult { healthy: false, message: "TokenHub provider not configured".into(), latency_ms: None };
-        }
-        HealthCheckResult { healthy: true, message: "TokenHub provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::tokenhub::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 

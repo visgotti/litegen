@@ -7,7 +7,7 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
+    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
     VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
@@ -383,48 +383,8 @@ impl VideoProvider for GoogleVideoProvider {
         false
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Google video provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        let start = std::time::Instant::now();
-        let creds = match self.creds() {
-            Ok(c) => c,
-            Err(_) => {
-                return HealthCheckResult { healthy: false, message: "No API key".into(), latency_ms: None }
-            }
-        };
-        let builder = match crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.get(format!("{}/models", self.api_base())).timeout(std::time::Duration::from_secs(10)),
-        ) {
-            Ok(b) => b,
-            Err(e) => {
-                return HealthCheckResult { healthy: false, message: e.to_string(), latency_ms: None }
-            }
-        };
-        match builder.send().await {
-            Ok(resp) if resp.status().is_success() => HealthCheckResult {
-                healthy: true,
-                message: "Google API key valid".into(),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Ok(resp) => HealthCheckResult {
-                healthy: false,
-                message: format!("Google returned HTTP {}", resp.status()),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Err(e) => HealthCheckResult {
-                healthy: false,
-                message: format!("Google health check failed: {e}"),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-        }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::google::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 

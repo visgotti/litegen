@@ -103,7 +103,7 @@ the wiring.
 | 7 | Landing | Run `npm run sync-models && npm run sync-capabilities && npm run test:scripts` in `apps/landing`. Both snapshots are derived from `models/*.yaml` (mock skipped), and the site's Image / Video / 3D tags follow `capabilities.generated.ts`, so a new family shows up by itself. The test fails while the committed snapshot differs from the catalog's derivation. |
 | 8 | `README.md` | Update the "Supported Providers" table and the roadmap. |
 | 9 | Live test and matrix | Add one live test for the new family, and its param-matrix cells. |
-| 10 | `/health` | Nothing to change. `ProviderRegistry::health_check_all` covers image, video and 3D providers, so the new family shows up once it's registered. |
+| 10 | The key check, and `/health` | Ask the vendor's existing `KEY_QUESTION` in the new adapter's `check_key()`, and add the adapter to that question's test. `/health` then needs nothing: `ProviderRegistry::health_check_all` lists every registered family, and asks each vendor once for all of them. |
 
 ## E. New vendor
 
@@ -118,7 +118,8 @@ A new vendor needs everything in section D, plus:
 | 5 | `litegen-core/.env.example` | Add the env vars the live tests read. |
 | 6 | `scripts/model-drift/providers/<p>.mjs` | Write a new definition (see drift-and-pricing.md) and run its two-pass check. |
 | 7 | Landing (paths under `apps/landing/`) | Add the vendor to `PROVIDER_DOCS` in `scripts/derive-models.mjs` and to `src/config/providers.json` (its catalog id, brand name and, once the user has picked one, a logo in `public/logos/`). Run `npm run sync-models && npm run sync-capabilities && npm run test:scripts`; the test fails until the site lists every catalogued provider and only those. A node in the diagram (`PROVIDER_NODES_RAW` in `src/components/infra-flow/nodes.ts`, focus-wire rules in `src/components/InfraFlow.module.css`) is optional and needs a position: ask the user before you invent diagram positions or pick a logo. A diagram node must serve catalog models (the test checks). |
-| 8 | `apps/price-api` | Run `npm run coverage:fix` there. It scaffolds `src/providers/<p>/` (fill in the config's display name and pricing URL) and regenerates every seed from the catalog. Register the provider in `src/providers/registry.ts`, then `npm run coverage:check` must pass. |
+| 8 | The key check | Write the vendor's `KEY_QUESTION` in one adapter, with a `check_key()` in each and a test that lists them all (auth-and-credentials.md, "The key check"). Add the vendor's row to the table in `docs/provider-config.md`, "Checking a key". |
+| 9 | `apps/price-api` | Run `npm run coverage:fix` there. It scaffolds `src/providers/<p>/` (fill in the config's display name and pricing URL) and regenerates every seed from the catalog. Register the provider in `src/providers/registry.ts`, then `npm run coverage:check` must pass. |
 
 ## Consistency sweep
 

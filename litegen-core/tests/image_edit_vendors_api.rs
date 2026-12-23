@@ -1,8 +1,8 @@
 //! Partial image edits reaching real vendors' wire formats (PixelGenie 3D doc
 //! §4): one white-edits mask, converted to each vendor's own convention, and a
 //! region sent as each vendor's own box. The app runs with OpenAI, BFL,
-//! Google, Ideogram and Stability pointed at a local stand-in that records
-//! what arrives.
+//! Google, Ideogram and fal pointed at a local stand-in that records what
+//! arrives.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -59,8 +59,8 @@ async fn app_with_vendors(server: &MockServer) -> axum::Router {
             ("openai", format!("{uri}/v1/images/generations")),
             ("bfl", uri.clone()),
             ("google", uri.clone()),
-            ("stability", uri.clone()),
             ("ideogram", uri.clone()),
+            ("fal", uri.clone()),
         ] {
             cfg.providers.insert(
                 name.to_string(),
@@ -203,61 +203,48 @@ async fn google_receives_a_white_mask_as_sent_and_a_region_drawn_as_one() {
     }
 }
 
-/// `stability/inpaint`'s last catalog row, added as a runtime model. Stability
-/// AI retired its image API (2026-12-10), so no catalog row grows a mask
-/// itself (`native_grow`) any more; its adapter still does.
-async fn add_retired_stability_inpaint(app: &axum::Router) {
-    let yaml = include_str!("fixtures/retired-models.yaml");
-    let retired = litegen::capabilities::CapabilityRegistry::from_yaml_strs(&[("retired-models.yaml", yaml)]).expect("the fixture loads");
-    let row = serde_json::to_string(retired.get("stability/inpaint").expect("the row")).unwrap();
-    let resp = app
-        .clone()
-        .oneshot(Request::post("/v1/admin/models").header("content-type", "application/json").body(Body::from(row)).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::CREATED);
+/// FLUX erase on fal, answering with the image inline. It grows masks itself:
+/// `dilate_pixels`, "Number of pixels to expand the mask edges by" (0 to 100,
+/// "default": 10), beside a mask where "white (255) marks pixels to erase".
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-pro/v1/erase> (2026-12-23)
+async fn mount_fal_erase(server: &MockServer) {
+    let made = format!("data:image/png;base64,{}", b64(&init_png(32, 32)));
+    Mock::given(method("POST"))
+        .and(path("/fal-ai/flux-pro/v1/erase"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": made, "content_type": "image/png" }] })))
+        .mount(server)
+        .await;
 }
 
 #[tokio::test]
-async fn stability_receives_the_white_mask_as_sent_and_an_explicit_grow_mask() {
+async fn fal_erase_receives_the_white_mask_as_sent_and_an_explicit_growth() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v2beta/stable-image/edit/inpaint"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(init_png(32, 32)).insert_header("content-type", "image/png"))
-        .mount(&server)
-        .await;
+    mount_fal_erase(&server).await;
     let app = app_with_vendors(&server).await;
-    add_retired_stability_inpaint(&app).await;
     let sent_mask = mask_png(32, 32, (4, 4, 8, 8));
-    let (s, resp) = post(&app, edit_body("stability/inpaint", &init_png(32, 32), Some(&sent_mask), json!({}))).await;
+    // Erase takes no prompt.
+    let (s, resp) = post(&app, edit_body("fal/flux-pro-erase", &init_png(32, 32), Some(&sent_mask), json!({ "prompt": "" }))).await;
     assert_eq!(s, StatusCode::OK, "{resp}");
-    let body = sent_to(&server, "/v2beta/stable-image/edit/inpaint").await;
-    assert_eq!(text_part(&body, "grow_mask").as_deref(), Some("0"), "explicit: Stability's default is 5");
-    let mask = image::load_from_memory(&part(&body, "mask").unwrap()).unwrap().to_luma8();
-    for (x, y, p) in mask.enumerate_pixels() {
+    let body: Value = serde_json::from_slice(&sent_to(&server, "/fal-ai/flux-pro/v1/erase").await).unwrap();
+    assert_eq!(body["dilate_pixels"], 0, "explicit: fal's default is 10");
+    for (x, y, p) in json_image(&body["mask_url"]).enumerate_pixels() {
         let inside = (4..12).contains(&x) && (4..12).contains(&y);
         assert_eq!(p[0] >= 128, inside, "white edits at {x},{y}");
     }
-    assert!(part(&body, "image").is_some());
-    assert_eq!(text_part(&body, "prompt").as_deref(), Some("make the visor glow cyan"));
+    assert_eq!(json_image(&body["image_url"]).dimensions(), (32, 32));
+    assert!(body.get("prompt").is_none(), "{body}");
 }
 
 #[tokio::test]
-async fn stability_grows_its_own_mask_when_asked() {
+async fn fal_erase_grows_its_own_mask_when_asked() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v2beta/stable-image/edit/inpaint"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(init_png(32, 32)).insert_header("content-type", "image/png"))
-        .mount(&server)
-        .await;
+    mount_fal_erase(&server).await;
     let app = app_with_vendors(&server).await;
-    add_retired_stability_inpaint(&app).await;
-    let (s, _) = post(&app, edit_body("stability/inpaint", &init_png(32, 32), Some(&mask_png(32, 32, (4, 4, 8, 8))), json!({ "mask_grow_px": 6 }))).await;
-    assert_eq!(s, StatusCode::OK);
-    let body = sent_to(&server, "/v2beta/stable-image/edit/inpaint").await;
-    assert_eq!(text_part(&body, "grow_mask").as_deref(), Some("6"));
-    let mask = image::load_from_memory(&part(&body, "mask").unwrap()).unwrap().to_luma8();
-    assert!(mask.get_pixel(2, 4)[0] < 128, "litegen did not grow it too");
+    let (s, resp) = post(&app, edit_body("fal/flux-pro-erase", &init_png(32, 32), Some(&mask_png(32, 32, (4, 4, 8, 8))), json!({ "prompt": "", "mask_grow_px": 6 }))).await;
+    assert_eq!(s, StatusCode::OK, "{resp}");
+    let body: Value = serde_json::from_slice(&sent_to(&server, "/fal-ai/flux-pro/v1/erase").await).unwrap();
+    assert_eq!(body["dilate_pixels"], 6);
+    assert!(json_image(&body["mask_url"]).get_pixel(2, 4)[0] < 128, "litegen did not grow it too");
 }
 
 async fn mount_ideogram(server: &MockServer) {

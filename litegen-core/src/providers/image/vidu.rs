@@ -8,7 +8,7 @@ use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::video::vidu::{ref_image, token_auth, API_BASE};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras, ImageProvider, ProviderError,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError,
     ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
@@ -282,11 +282,8 @@ impl ImageProvider for ViduImageProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult { healthy: false, message: "Vidu image provider not configured".into(), latency_ms: None };
-        }
-        HealthCheckResult { healthy: true, message: "Vidu image provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::video::vidu::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 

@@ -257,7 +257,23 @@ fn known_or_404(name: &str) -> Result<(), Response> {
     }
 }
 
+/// [`known_or_404`], also letting through a provider litegen has dropped that
+/// an older version left a stored config for: it can be read and deleted, so
+/// its key is never stuck in the database.
+async fn known_or_stored(store: &dyn crate::management::store::ManagementStore, name: &str) -> Result<(), Response> {
+    if runtime::known_provider(name) {
+        return Ok(());
+    }
+    match store.get_provider_config(name).await {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => known_or_404(name),
+        Err(e) => Err(internal(&e.to_string())),
+    }
+}
+
 /// GET /v1/admin/providers — Every provider adapter with its effective config. Secrets are masked.
+/// A config stored for a provider this version no longer has is listed too, with no `modalities`,
+/// so it can be deleted.
 #[utoipa::path(
     operation_id = "admin_list_providers",
     get,
@@ -270,8 +286,13 @@ fn known_or_404(name: &str) -> Result<(), Response> {
 )]
 pub async fn list_providers(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>) -> Response {
     let (_ctx, store) = admin_or_return!(state, ctx);
+    let mut names: Vec<String> = runtime::all_provider_names().into_iter().map(str::to_string).collect();
+    match store.list_provider_configs().await {
+        Ok(rows) => names.extend(rows.into_iter().map(|r| r.provider).filter(|n| !runtime::known_provider(n))),
+        Err(e) => return internal(&e.to_string()),
+    }
     let mut data = Vec::new();
-    for name in runtime::all_provider_names() {
+    for name in &names {
         match runtime::provider_view(&state, store, name).await {
             Ok(v) => data.push(v),
             Err(e) => return internal(&e),
@@ -294,7 +315,7 @@ pub async fn list_providers(State(state): State<Arc<AppState>>, ctx: Option<Exte
 )]
 pub async fn get_provider(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, Path(name): Path<String>) -> Response {
     let (_ctx, store) = admin_or_return!(state, ctx);
-    if let Err(r) = known_or_404(&name) { return r; }
+    if let Err(r) = known_or_stored(store, &name).await { return r; }
     match runtime::provider_view(&state, store, &name).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => internal(&e),
@@ -385,10 +406,12 @@ pub async fn put_provider(
 /// on the server's disk into its database, encrypted, without showing them.
 /// The file is a `.env` file, a YAML or JSON file of variables, or a
 /// litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
-/// whose key each is, with the region or api_base set beside them. Only files
-/// the operator listed in `provider_key_files` can be read. The answer names
-/// each provider, the variables used and a key's last four characters, never
-/// a key. Start with `dry_run` to see what would change.
+/// whose key each is, with the region, api_base or workspace set beside them.
+/// Only files the operator listed in `provider_key_files` can be read. Each key is shown
+/// to its vendor first, with a request that costs nothing, and one the vendor
+/// refuses is not stored. The answer names each provider, the variables used
+/// and a key's last four characters, never a key. Start with `dry_run` to see
+/// what would change.
 #[utoipa::path(
     operation_id = "admin_import_provider_keys",
     post,
@@ -450,12 +473,22 @@ async fn import_keys(
         unreadable_lines: file.unreadable_lines,
         warnings: file.warnings,
     };
-    let mut failed = None;
+    let mut plans = Vec::new();
     for (name, found) in matched.providers {
-        if body.providers.as_ref().is_some_and(|only| !only.contains(&name)) {
-            continue;
+        if body.providers.as_ref().is_none_or(|only| only.contains(&name)) {
+            plans.push(plan_import(state, store, name, found).await?);
         }
-        match import_key(state, ctx, store, &name, found, &body, &mut done.warnings).await {
+    }
+    // Side by side: a vendor may take ten seconds to answer.
+    if body.check {
+        let answers = futures::future::join_all(plans.iter().map(|plan| ask_vendor(state, plan))).await;
+        for (plan, answer) in plans.iter_mut().zip(answers) {
+            plan.vendor = answer;
+        }
+    }
+    let mut failed = None;
+    for plan in plans {
+        match import_key(state, ctx, store, plan, &body, &mut done.warnings).await {
             Ok(outcome) => done.data.push(outcome),
             Err(refused) => {
                 failed = Some(refused);
@@ -479,38 +512,90 @@ async fn import_keys(
     }
 }
 
-/// Store what a key file has for provider `name`, unless that isn't enough,
-/// is stored already, or would replace another key without being told to.
+/// What a key file has for one provider, beside what is stored for it.
+struct ImportPlan {
+    name: String,
+    found: key_import::Found,
+    /// Why the file's part isn't a whole credential.
+    missing: Option<String>,
+    existing: Option<StoredProviderConfig>,
+    previous: ProviderSecrets,
+    stored: ProviderSettings,
+    /// The stored settings, with what the file says beside the key.
+    settings: ProviderSettings,
+    vendor: Option<VendorKeyCheck>,
+}
+
+async fn plan_import(state: &AppState, store: &dyn ManagementStore, name: String, found: key_import::Found) -> Result<ImportPlan, Response> {
+    let bad_base = check_sent(found.api_base.as_deref(), None).is_err();
+    let missing = found.missing.clone().or_else(|| bad_base.then(|| "the file's api_base for it is not an http(s) URL".to_string()));
+    let (existing, previous, stored) = opened_row(state, store, &name).await?;
+    let settings = ProviderSettings {
+        api_base: found.api_base.clone().or_else(|| stored.api_base.clone()),
+        region: found.region.clone().or_else(|| stored.region.clone()),
+        credentials_extra: found.extra.clone().or_else(|| stored.credentials_extra.clone()),
+        ..stored.clone()
+    };
+    Ok(ImportPlan { name, found, missing, existing, previous, stored, settings, vendor: None })
+}
+
+/// Show each key of `plan` to its vendor, as a generation would send it: with
+/// the api_base, region and headers it would be stored with. A pool is
+/// refused when one of its keys is: that key would fail its share of the
+/// requests.
+async fn ask_vendor(state: &AppState, plan: &ImportPlan) -> Option<VendorKeyCheck> {
+    use crate::providers::key_check::{KeyCheck, KeyVerdict};
+    if plan.missing.is_some() || plan.name == "mock" {
+        return None;
+    }
+    let env = runtime::env_config(state, &plan.name);
+    let one_each: Vec<ProviderSecrets> = match plan.found.secrets.api_keys.as_deref() {
+        Some(pool) => crate::providers::parse_api_keys(pool).into_iter().map(|k| ProviderSecrets { api_key: Some(k.key), ..Default::default() }).collect(),
+        None => vec![plan.found.secrets.clone()],
+    };
+    let ask = async |secrets: &ProviderSecrets| {
+        let effective = runtime::effective_config(env.as_ref(), secrets, &plan.settings);
+        let instance = crate::proxy::registry::build_instance_config(&effective);
+        crate::proxy::registry::check_key(&plan.name, &instance).await
+    };
+    let checks: Vec<KeyCheck> = futures::future::join_all(one_each.iter().map(ask)).await.into_iter().flatten().collect();
+    let verdicts = |v: KeyVerdict| checks.iter().zip(&one_each).filter(move |(c, _)| c.verdict == v);
+    let worst = [KeyVerdict::Refused, KeyVerdict::Unknown, KeyVerdict::Accepted].into_iter().find(|v| verdicts(*v).next().is_some())?;
+    let (check, key) = verdicts(worst).next()?;
+    let message = match verdicts(worst).count() {
+        n if one_each.len() > 1 && worst != KeyVerdict::Accepted => {
+            format!("{n} of {} keys, the first of them {}: {}", one_each.len(), hint_of(key).unwrap_or_default(), check.message)
+        }
+        _ => check.message.clone(),
+    };
+    Some(VendorKeyCheck { verdict: worst, message })
+}
+
+/// Store what `plan` has, unless that isn't enough, is stored already, would
+/// replace another key without being told to, or is a key the vendor refuses.
 /// The file's keys replace the stored ones whole, so an old pool never goes
-/// on serving beside a new key; a region or api_base it doesn't set stays.
+/// on serving beside a new key; what else it doesn't set stays.
 async fn import_key(
     state: &AppState,
     ctx: &KeyContext,
     store: &dyn ManagementStore,
-    name: &str,
-    found: key_import::Found,
+    plan: ImportPlan,
     asked: &ImportProviderKeysRequest,
     warnings: &mut Vec<String>,
 ) -> Result<ImportedProviderKey, Response> {
+    let ImportPlan { name, found, missing, existing, previous, stored, settings, vendor } = plan;
+    let refused = vendor.as_ref().is_some_and(|v| v.verdict == crate::providers::key_check::KeyVerdict::Refused);
     let outcome = |status, detail: Option<String>| ImportedProviderKey {
-        provider: name.to_string(),
+        provider: name.clone(),
         status,
         variables: found.variables.clone(),
         key_hint: hint_of(&found.secrets),
         detail,
+        vendor: vendor.clone(),
     };
-    if let Some(missing) = &found.missing {
-        return Ok(outcome(ProviderKeyImportStatus::Incomplete, Some(missing.clone())));
+    if missing.is_some() {
+        return Ok(outcome(ProviderKeyImportStatus::Incomplete, missing));
     }
-    if check_sent(found.api_base.as_deref(), None).is_err() {
-        return Ok(outcome(ProviderKeyImportStatus::Incomplete, Some("the file's api_base for it is not an http(s) URL".into())));
-    }
-    let (existing, previous, stored) = opened_row(state, store, name).await?;
-    let settings = ProviderSettings {
-        api_base: found.api_base.clone().or_else(|| stored.api_base.clone()),
-        region: found.region.clone().or_else(|| stored.region.clone()),
-        ..stored.clone()
-    };
     let status = if previous.is_empty() {
         ProviderKeyImportStatus::Imported
     } else if previous == found.secrets && settings == stored {
@@ -521,13 +606,16 @@ async fn import_key(
         let hint = hint_of(&previous).unwrap_or_default();
         return Ok(outcome(ProviderKeyImportStatus::Kept, Some(format!("another key ({hint}) is stored: overwrite: true replaces it"))));
     };
+    if refused {
+        return Ok(outcome(ProviderKeyImportStatus::Refused, Some("not stored: the vendor refuses it; check: false stores it anyway".into())));
+    }
     if settings.api_base.as_deref().is_some_and(|b| runtime::shown_api_base(b) != b) && !runtime::encrypts_credentials(&state.router.overrides().gateway) {
         warnings.push(format!("{name}'s api_base has a user name or password in it, which the database keeps in plain text until the gateway setting encrypt_provider_credentials is on"));
     }
     if asked.dry_run {
         return Ok(outcome(status, None));
     }
-    let view = save_provider(state, ctx, store, name, existing.as_ref(), &found.secrets, &settings).await?;
+    let view = save_provider(state, ctx, store, &name, existing.as_ref(), &found.secrets, &settings).await?;
     let off = (!view.enabled).then(|| "stored, but the provider is switched off: set enabled to true to use it".to_string());
     Ok(outcome(status, off))
 }
@@ -537,7 +625,8 @@ async fn import_key(
 /// falls back to env/YAML), and a field left out keeps its stored value.
 /// A key left out or `null` keeps its stored value, and one sent as `""`
 /// removes it (the env/YAML key applies again). A map (`model_mapping`,
-/// `extra_headers`) or `options` sent replaces the stored one whole.
+/// `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
+/// one whole.
 /// In-flight jobs finish on the instance they started with.
 #[utoipa::path(
     operation_id = "admin_patch_provider",
@@ -772,7 +861,7 @@ async fn save_provider(
 )]
 pub async fn delete_provider(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, Path(name): Path<String>) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
-    if let Err(r) = known_or_404(&name) { return r; }
+    if let Err(r) = known_or_stored(store, &name).await { return r; }
     match store.delete_provider_config(&name).await {
         Ok(true) => {}
         Ok(false) => return not_found("provider_config_not_found", &format!("no runtime config for '{name}'")),
@@ -1097,6 +1186,7 @@ mod tests {
             ].into()),
             options: Some(serde_json::json!({ "platform_api_base": "https://gateway.example/fal-platform" })),
             region: Some("us-east-1".into()),
+            credentials_extra: Some([("workspace_id".to_string(), "llm-1".to_string())].into()),
             enabled: Some(true),
         };
         assert_eq!(
@@ -1107,6 +1197,7 @@ mod tests {
                 "extra_headers": { "cf-aig-authorization": "[redacted]", "OpenAI-Organization": "[redacted]" },
                 "options": { "platform_api_base": "https://gateway.example/fal-platform" },
                 "region": "us-east-1",
+                "credentials_extra": { "workspace_id": "llm-1" },
                 "enabled": true,
             }))
         );

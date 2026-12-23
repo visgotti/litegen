@@ -37,7 +37,7 @@
 //!   ("Request inputs and outputs are stored in the platform for 90 days by
 //!   default", 2026-11-09):
 //!   <https://fal.ai/docs/documentation/model-apis/media-expiration>
-//! - Key check behind `health_check` (Platform API; free, read-only):
+//! - Key check behind `check_key` (Platform API; free, read-only):
 //!   <https://fal.ai/docs/platform-apis/v1/models/pricing>
 //! - Each endpoint's input/output schema, the source of every field in
 //!   `resolve_spec`: `https://fal.ai/api/openapi/queue/openapi.json?endpoint_id={endpoint}`
@@ -47,6 +47,7 @@
 //! `providers::model3d` module docs.
 
 use crate::providers::auth::Authorize;
+use crate::providers::key_check::{Answer, Question};
 use async_trait::async_trait;
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
@@ -54,7 +55,7 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, CancelOutcome, HealthCheckResult,
+    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, CancelOutcome, KeyCheck,
     Model3dExtras, Model3dFile, Model3dGenerationHandle, Model3dGenerationPollResult,
     Model3dProvider, ProviderError, ProviderInstanceConfig,
 };
@@ -76,9 +77,6 @@ pub(crate) const DEFAULT_PLATFORM_BASE: &str = "https://api.fal.ai/v1";
 pub(crate) fn fal_auth() -> crate::providers::auth::AuthSpec {
     crate::providers::auth::AuthSpec::Header { name: "Authorization".to_string(), value_prefix: "Key ".to_string() }
 }
-
-/// The endpoint `health_check` asks the price of — any public id will do.
-const HEALTH_CHECK_ENDPOINT: &str = "fal-ai/trellis";
 
 /// Largest mesh or texture pulled down from a vendor URL. The bytes are held in
 /// memory through rehost, and `mesh::MAX_INPUT_BYTES` refuses to parse anything
@@ -538,8 +536,9 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
         //
         // @see <https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/api>
         // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hunyuan-3d/v3.1/pro/image-to-3d>
-        // @see <https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/llms.txt> — "**$0.375**
-        //   per generation", plus $0.15 each for PBR, multi-view images and a custom face count
+        // @see <https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/llms.txt> (2026-12-23) —
+        //   "**$0.50** per generation, or **$0.30** for geometry only", plus $0.20 each for PBR,
+        //   multi-view images and a custom face count
         "fal/hunyuan3d-v3.1-pro" => Some(EndpointSpec {
             text_to_3d: None,
             image_to_3d: Some("fal-ai/hunyuan-3d/v3.1/pro/image-to-3d"),
@@ -1320,10 +1319,10 @@ pub(crate) fn same_origin_url(base: &str, candidate: Option<&str>) -> Option<Str
     same.then(|| candidate.to_string())
 }
 
-/// fal's Platform API, which the health checks read: `options.platform_api_base`,
+/// fal's Platform API, which the key check asks: `options.platform_api_base`,
 /// else fal's own when `api_base` is unset or one of fal's own hosts. Through
 /// any other `api_base` (a proxy) there is none: the key never goes to a host
-/// the operator didn't configure, and the health check says it can't check.
+/// the operator didn't configure, and the check asks the proxy's queue.
 pub(crate) fn platform_base_for(config: Option<&ProviderInstanceConfig>) -> Option<String> {
     if let Some(named) = config.and_then(|c| c.options.as_ref()).and_then(|o| o["platform_api_base"].as_str()) {
         return Some(named.trim_end_matches('/').to_string());
@@ -1335,40 +1334,45 @@ pub(crate) fn platform_base_for(config: Option<&ProviderInstanceConfig>) -> Opti
     }
 }
 
-/// Check a fal key against the Platform API — the price of one public
-/// endpoint. Free, read-only, and authenticated: 401 or 403 means the key is
-/// bad. Every fal adapter shares it; `rest.alpha.fal.ai/tokens/current`, the
-/// route the image and video adapters used, now answers 404 for every key.
-///
-/// @see <https://fal.ai/docs/platform-apis/v1/models/pricing> — Verbatim: "Authentication:
-/// Required. Users must provide a valid API key."
-pub(crate) async fn platform_key_check(client: &Client, platform_base: Option<&str>, api_base: &str, api_key: &str) -> HealthCheckResult {
-    let Some(platform_base) = platform_base else {
-        return HealthCheckResult {
-            healthy: true,
-            message: format!(
-                "fal is reached through {api_base}; fal's Platform API isn't checked (set options.platform_api_base to check the key)"
-            ),
-            latency_ms: None,
-        };
-    };
-    let url = format!("{}/models/pricing?endpoint_id={HEALTH_CHECK_ENDPOINT}", platform_base.trim_end_matches('/'));
-    let start = std::time::Instant::now();
-    let request = match client.get(&url).authorized(&fal_auth(), api_key) {
-        Ok(request) => request,
-        Err(e) => return HealthCheckResult { healthy: false, message: format!("fal health check failed: {e}"), latency_ms: None },
-    };
-    let reply = request.timeout(std::time::Duration::from_secs(10)).send().await;
-    let latency_ms = Some(start.elapsed().as_millis() as u64);
-    match reply {
-        Ok(r) if r.status().is_success() => HealthCheckResult { healthy: true, message: "fal API key valid".into(), latency_ms },
-        Ok(r) if matches!(r.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => HealthCheckResult {
-            healthy: false,
-            message: format!("fal rejected the API key (HTTP {})", r.status().as_u16()),
-            latency_ms,
-        },
-        Ok(r) => HealthCheckResult { healthy: false, message: format!("fal returned HTTP {}", r.status().as_u16()), latency_ms },
-        Err(e) => HealthCheckResult { healthy: false, message: format!("fal health check failed: {e}"), latency_ms },
+/// fal's free question about a key: the price of one public endpoint.
+/// @see <https://fal.ai/docs/platform-apis/v1/models/pricing.md> (2026-12-23) — Verbatim: "**Authentication:** Required. Users
+///   must provide a valid API key."; "**Required permissions:** none. Any authenticated caller can use this API." A made-up
+///   key got 401 "Invalid API key" (2026-12-23)
+const KEY_QUESTION: Question = Question::get("fal", "/models/pricing?endpoint_id=fal-ai/trellis", locked_account);
+
+/// The same question for a proxy, which stands in for fal's queue and not for
+/// its Platform API: the state of a request that can't exist.
+/// @see <https://fal.ai/docs/api-reference/inference-api/queue/status.md> (2026-12-23) — "'404': The request does not exist, or
+///   it belongs to a different account.", `{"status": "NOT_FOUND"}`; "'401'", `BadCredentials`
+/// @see <https://fal.ai/docs/api-reference/platform-apis/authentication.md> (2026-12-23) — "403 Forbidden The key does not carry
+///   the permission the endpoint requires."
+const QUEUE_KEY_QUESTION: Question =
+    Question::get("fal", "/fal-ai/trellis/requests/00000000-0000-0000-0000-000000000000/status", |a| match a.status {
+        404 if a.body["status"] == "NOT_FOUND" => Some(a.accepted()),
+        403 => Some(locked_account(a).unwrap_or_else(|| a.not_permitted("read requests"))),
+        _ => None,
+    });
+
+/// A key whose account fal has locked for want of credit is a good key; one
+/// fal locked itself is not allowed.
+/// @see <https://fal.ai/docs/documentation/model-apis/faq.md> (2026-12-23) — Verbatim: "When your credit balance drops below your
+///   account's lock threshold, your account is locked and API requests will be rejected."
+/// @see <https://github.com/fal-ai/fal/issues/1257>, <https://github.com/fal-ai/fal/issues/1189>,
+///   <https://github.com/fal-ai/fal/issues/1281> (2026-12-23) — users quote the 403s: "User is locked. Reason: Exhausted
+///   balance. …", "… Reason: TOP_UP.", "… Reason: Admin lock. Please contact support@fal.ai"
+fn locked_account(a: &Answer) -> Option<KeyCheck> {
+    let why = a.words().filter(|w| w.contains("User is locked"))?;
+    Some(if why.contains("Admin lock") { a.refused() } else { a.no_credit() })
+}
+
+/// Check a fal key, for all three of fal's adapters.
+pub(crate) async fn check_key(client: &Client, config: Option<&ProviderInstanceConfig>, key: Result<String, ProviderError>) -> KeyCheck {
+    match platform_base_for(config) {
+        Some(platform) => KEY_QUESTION.ask(client, &platform, &fal_auth(), key).await,
+        None => {
+            let proxy = config.and_then(|c| c.api_base.as_deref()).unwrap_or(DEFAULT_QUEUE_BASE).trim_end_matches('/');
+            QUEUE_KEY_QUESTION.ask(client, proxy, &fal_auth(), key).await
+        }
     }
 }
 
@@ -2325,22 +2329,8 @@ impl Model3dProvider for FalModel3dProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
     }
 
-    /// Check the key against fal's Platform API — the price of one public
-    /// endpoint. Free, read-only, and authenticated: 401 means the key is bad.
-    ///
-    /// @see <https://fal.ai/docs/platform-apis/v1/models/pricing>
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "fal 3d provider is not configured".into(),
-                latency_ms: None,
-            };
-        }
-        let Ok(api_key) = self.api_key() else {
-            return HealthCheckResult { healthy: false, message: "No API key".into(), latency_ms: None };
-        };
-        platform_key_check(&self.client, platform_base_for(self.config.as_ref()).as_deref(), self.queue_base(), &api_key).await
+    async fn check_key(&self) -> KeyCheck {
+        check_key(&self.client, self.config.as_ref(), self.api_key()).await
     }
 
     /// `PUT …/requests/{id}/cancel`. A queued request is removed and never runs
@@ -3383,29 +3373,36 @@ mod tests {
         }
     }
 
+    /// fal's three adapters check a key by asking the price of one endpoint:
+    /// "Any authenticated caller can use this API." fal locks an account that
+    /// ran out of credit, whose key is still a good key.
+    /// @see <https://fal.ai/docs/platform-apis/v1/models/pricing.md> (2026-12-23)
+    /// @see <https://fal.ai/docs/documentation/model-apis/faq.md> (2026-12-23) — "your account is locked and API requests
+    ///   will be rejected"
     #[tokio::test]
-    async fn health_check_validates_the_key_against_the_platform_api() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/models/pricing"))
-            .and(header_is("authorization", "Key test-key"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "prices": [] })))
-            .mount(&server)
-            .await;
-        let h = provider(&server).health_check().await;
-        assert!(h.healthy, "{}", h.message);
-
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/models/pricing"))
-            .respond_with(ResponseTemplate::new(401).set_body_json(json!({ "error": { "type": "authorization_error" } })))
-            .mount(&server)
-            .await;
-        let h = provider(&server).health_check().await;
-        assert!(!h.healthy && h.message.contains("rejected the API key"), "{}", h.message);
-
-        let unconfigured = FalModel3dProvider::new().health_check().await;
-        assert!(!unconfigured.healthy);
+    async fn a_key_is_checked_by_asking_the_price_of_one_endpoint() {
+        use crate::providers::key_check::testing::{answer, image, mesh, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let price = json!({ "endpoint_id": "fal-ai/trellis", "unit_price": 0.02, "unit": "generation", "currency": "USD" });
+        let locked = |reason: &str| answer(403, json!({ "detail": format!("User is locked. Reason: {reason}") }));
+        reads(
+            &[
+                image::<crate::providers::image::fal::FalProvider>(),
+                video::<crate::providers::video::fal::FalVideoProvider>(),
+                mesh::<FalModel3dProvider>(),
+            ],
+            "GET /models/pricing?endpoint_id=fal-ai/trellis",
+            ("authorization", "Key the-key"),
+            &[
+                (answer(200, json!({ "prices": [price], "next_cursor": null, "has_more": false })), Accepted, ""),
+                // What a made-up key got on 2026-12-23.
+                (answer(401, json!({ "error": { "type": "authorization_error", "message": "Invalid API key" } })), Refused, "fal refused the key (HTTP 401): Invalid API key"),
+                (locked("Exhausted balance. Top up your balance at fal.ai/dashboard/billing."), Accepted, "no credit"),
+                (locked("TOP_UP."), Accepted, "no credit"),
+                (locked("Admin lock. Please contact support@fal.ai"), Refused, "Admin lock"),
+            ],
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -3799,10 +3796,14 @@ mod tests {
     }
 
     /// The key goes to fal's own Platform API only when fal itself is the
-    /// configured host (or `platform_api_base` names one): through a proxy,
-    /// each family's health check says so instead of calling api.fal.ai.
+    /// configured host (or `platform_api_base` names one). A proxy stands in
+    /// for fal's queue, so through one each family asks the queue about a
+    /// request that can't exist: "'404': The request does not exist, or it
+    /// belongs to a different account."
+    /// @see <https://fal.ai/docs/api-reference/inference-api/queue/status.md> (2026-12-23)
     #[tokio::test]
     async fn a_proxy_api_base_keeps_the_key_off_fals_own_platform_api() {
+        use crate::providers::KeyVerdict;
         let cfg = |base: Option<&str>, options: Option<Value>| ProviderInstanceConfig {
             api_key: "test-key".into(),
             api_base: base.map(str::to_string),
@@ -3815,22 +3816,38 @@ mod tests {
         let named = cfg(Some("https://proxy.example/fal"), Some(json!({ "platform_api_base": "https://proxy.example/fal-platform/" })));
         assert_eq!(platform_base_for(Some(&named)).as_deref(), Some("https://proxy.example/fal-platform"));
 
-        let server = MockServer::start().await;
-        let config = cfg(Some(&server.uri()), None);
-        let mut image = crate::providers::image::fal::FalProvider::new();
-        crate::providers::ImageProvider::configure(&mut image, config.clone());
-        let mut video = crate::providers::video::fal::FalVideoProvider::new();
-        crate::providers::VideoProvider::configure(&mut video, config.clone());
-        let mut mesh = FalModel3dProvider::new();
-        crate::providers::Model3dProvider::configure(&mut mesh, config);
-        for r in [
-            crate::providers::ImageProvider::health_check(&image).await,
-            crate::providers::VideoProvider::health_check(&video).await,
-            crate::providers::Model3dProvider::health_check(&mesh).await,
+        for (status, body, verdict) in [
+            (404, json!({ "status": "NOT_FOUND" }), KeyVerdict::Accepted),
+            (401, json!({ "detail": "no such key" }), KeyVerdict::Refused),
+            // "The key does not carry the permission the endpoint requires."
+            (403, json!({ "detail": "Forbidden" }), KeyVerdict::Accepted),
+            // The proxy's own 404: it doesn't route the path.
+            (404, json!({ "error": "no route" }), KeyVerdict::Unknown),
         ] {
-            assert!(r.healthy && r.message.contains("isn't checked"), "{}", r.message);
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(status).set_body_json(&body)).mount(&server).await;
+            // Images may run on a host of their own; the queue stays `api_base`'s.
+            let config = cfg(Some(&server.uri()), Some(json!({ "sync_api_base": "http://127.0.0.1:1" })));
+            let mut image = crate::providers::image::fal::FalProvider::new();
+            crate::providers::ImageProvider::configure(&mut image, config.clone());
+            let mut video = crate::providers::video::fal::FalVideoProvider::new();
+            crate::providers::VideoProvider::configure(&mut video, config.clone());
+            let mut mesh = FalModel3dProvider::new();
+            crate::providers::Model3dProvider::configure(&mut mesh, config);
+            for check in [
+                crate::providers::ImageProvider::check_key(&image).await,
+                crate::providers::VideoProvider::check_key(&video).await,
+                crate::providers::Model3dProvider::check_key(&mesh).await,
+            ] {
+                assert_eq!(check.verdict, verdict, "HTTP {status} {body}: {}", check.message);
+            }
+            let asked = server.received_requests().await.unwrap();
+            assert_eq!(asked.len(), 3);
+            for r in asked {
+                assert_eq!((r.method.as_str(), r.url.path()), ("GET", "/fal-ai/trellis/requests/00000000-0000-0000-0000-000000000000/status"));
+                assert_eq!(r.headers.get("authorization").unwrap(), "Key test-key");
+            }
         }
-        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     // ─── The 2026-12-23 arms: each endpoint's own body, whole ───────────────

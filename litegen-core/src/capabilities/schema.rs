@@ -325,7 +325,7 @@ const MAX_CACHED_PATTERNS: usize = 1024;
 ///
 /// Exists for `output_formats`, where the vendors genuinely disagree on
 /// cardinality: Meshy emits every requested container from one job, Rodin's
-/// `geometry_file_format` is a scalar so only one is reachable, and Stability
+/// `geometry_file_format` is a scalar so only one is reachable, and TRELLIS
 /// emits GLB with no choice at all. `max_items` is how a model states which of
 /// those it is, so an unsatisfiable request fails in validation rather than
 /// after the vendor has been billed.
@@ -749,7 +749,7 @@ pub struct RefRoleSpec {
     /// always send white-edits masks; litegen converts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub convention: Option<MaskConvention>,
-    /// The mask role's vendor grows masks itself (Stability's `grow_mask`):
+    /// The mask role's vendor grows masks itself (FLUX erase's `dilate_pixels`):
     /// `mask_grow_px` goes to it, explicitly, instead of litegen dilating.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_grow: bool,

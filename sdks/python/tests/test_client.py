@@ -534,8 +534,9 @@ def test_models_list_available_asks_for_models_whose_provider_is_set_up() -> Non
     route = respx.get("http://localhost:4000/v1/models").mock(
         return_value=Response(200, json={"object": "list", "data": []})
     )
-    LiteGenClient().models.list(available=True)
-    assert route.calls.last.request.url.params.get("available") == "true"
+    LiteGenClient().models.list(available=True, provider="fal")
+    params = route.calls.last.request.url.params
+    assert (params.get("available"), params.get("provider")) == ("true", "fal")
 
 
 @pytest.mark.asyncio
@@ -545,9 +546,9 @@ async def test_async_models_list_all_asks_for_every_served_model() -> None:
         return_value=Response(200, json={"object": "list", "data": []})
     )
     async with AsyncLiteGenClient() as client:
-        await client.models.list(all=True, available=True)
+        await client.models.list(all=True, available=True, provider="fal")
     params = route.calls.last.request.url.params
-    assert (params.get("all"), params.get("available")) == ("true", "true")
+    assert (params.get("all"), params.get("available"), params.get("provider")) == ("true", "true", "fal")
 
 
 @respx.mock

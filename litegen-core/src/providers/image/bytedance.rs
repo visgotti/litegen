@@ -6,12 +6,28 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// ModelArk's free question about a key: one of the account's video tasks. A
+/// key it doesn't take gets a 401; a 403 is about the account or the
+/// resource.
+/// @see <https://docs.byteplus.com/en/docs/modelark/list-video-generation-tasks-api> (2026-12-23)
+/// @see <https://docs.byteplus.com/en/docs/modelark/error-codes> (2026-12-23) — "401 | Unauthorized | AuthenticationError |
+///   The API key or AK/SK in the request is missing or invalid"; "403 | Forbidden | AccountOverdueError | The request failed
+///   because your account has an overdue balance"; "403 | Forbidden | AccessDenied | … you do not have access to the
+///   requested resource". A made-up key got 401 `AuthenticationError` "The API key doesn't exist" (2026-12-23)
+pub(crate) const KEY_QUESTION: Question =
+    Question::get("ModelArk", "/contents/generations/tasks?page_num=1&page_size=1", |a| match a.body["error"]["code"].as_str()? {
+        "AccountOverdueError" | "OperationDenied.ServiceOverdue" => Some(a.no_credit()),
+        "AccessDenied" => Some(a.not_permitted("list video tasks")),
+        _ => None,
+    });
 
 /// The `model` value an Ark host documents for one of our catalog ids.
 ///
@@ -273,15 +289,8 @@ impl ImageProvider for ByteDanceImageProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "ByteDance provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "ByteDance provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -576,5 +585,31 @@ mod tests {
                 .unwrap_err();
             assert!(err.is_retryable(), "{status}: {err:?}");
         }
+    }
+
+    /// Both ModelArk adapters check a key by listing one video task. A 403 can
+    /// be about the account or the resource, never the key: a bad key gets a
+    /// 401 `AuthenticationError`.
+    /// @see <https://docs.byteplus.com/en/docs/modelark/list-video-generation-tasks-api> (2026-12-23)
+    /// @see <https://docs.byteplus.com/en/docs/modelark/error-codes> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_listing_one_video_task() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let error = |code: &str, message: &str| json!({ "error": { "code": code, "message": message, "param": "", "type": "Forbidden" } });
+        reads(
+            &[image::<ByteDanceImageProvider>(), video::<crate::providers::video::bytedance::ByteDanceVideoProvider>()],
+            "GET /contents/generations/tasks?page_num=1&page_size=1",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, json!({ "items": [], "total": 0 })), Accepted, ""),
+                // What a made-up key got on 2026-12-23.
+                (answer(401, json!({ "error": { "code": "AuthenticationError", "message": "The API key doesn't exist. Request id: 0217", "param": "", "type": "Unauthorized" } })), Refused, "The API key doesn't exist"),
+                (answer(401, error("InvalidAccountStatus", "There is an issue with your account status.")), Refused, "account status"),
+                (answer(403, error("AccountOverdueError", "The request failed because your account has an overdue balance.")), Accepted, "no credit"),
+                (answer(403, error("AccessDenied", "The request failed because you do not have access to the requested resource.")), Accepted, "may not list video tasks"),
+            ],
+        )
+        .await;
     }
 }

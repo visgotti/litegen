@@ -786,7 +786,7 @@ mod after_the_delete_tests {
         ) -> Result<CostEstimate, crate::providers::ProviderError> {
             unimplemented!()
         }
-        async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        async fn check_key(&self) -> crate::providers::KeyCheck {
             unimplemented!()
         }
     }
@@ -1209,8 +1209,8 @@ mod after_the_delete_tests {
         async fn estimate_cost(&self, m: &crate::capabilities::ModelSchema, r: &ImageGenerationRequest) -> Result<CostEstimate, crate::providers::ProviderError> {
             crate::providers::ImageProvider::estimate_cost(&self.image, m, r).await
         }
-        async fn health_check(&self) -> crate::providers::HealthCheckResult {
-            crate::providers::ImageProvider::health_check(&self.image).await
+        async fn check_key(&self) -> crate::providers::KeyCheck {
+            crate::providers::ImageProvider::check_key(&self.image).await
         }
         fn resumable(&self, m: &crate::capabilities::ModelSchema) -> bool {
             crate::providers::ImageProvider::resumable(&self.image, m)
@@ -1249,8 +1249,8 @@ mod after_the_delete_tests {
         async fn estimate_cost(&self, m: &crate::capabilities::ModelSchema, r: &Model3dGenerationRequest) -> Result<CostEstimate, crate::providers::ProviderError> {
             crate::providers::Model3dProvider::estimate_cost(&self.mesh, m, r).await
         }
-        async fn health_check(&self) -> crate::providers::HealthCheckResult {
-            crate::providers::Model3dProvider::health_check(&self.mesh).await
+        async fn check_key(&self) -> crate::providers::KeyCheck {
+            crate::providers::Model3dProvider::check_key(&self.mesh).await
         }
     }
 

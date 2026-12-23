@@ -1,0 +1,18 @@
+| Limit | Value |
+| Reference images | Up to **14** per request on `grok-imagine-video-1.5`; up to **7** on `grok-imagine-video` |
+| Voice references | Up to **3** per request on `grok-imagine-video-1.5`, preset voices selected by `voice_id` (see Reference audio) |
+| Pinned frames | `grok-imagine-video-1.5` only: `image` as the first frame alongside references, `last_frame`, and up to **4** `keyframes` (see First & Last frame and Keyframes) |
+| Required input | At least one reference image, voice, `last_frame`, or `keyframes` entry |
+| Duration | Up to **15 seconds** on `grok-imagine-video-1.5`; up to **10 seconds** on `grok-imagine-video` |
+| Resolution | Up to **720p** |
+
+| Request shape | Result |
+| `image` + `last_frame` | Pinned first and last frame. The model interpolates between the two. |
+| `last_frame` only | Pinned last frame. The model generates the opening and lands on the pinned image. |
+| `last_frame` + `reference_images` / `reference_audios` | Pinned last frame with reference guidance. Add `image` to pin the first frame as well. |
+
+| Constraint | Detail |
+| Count | At most 4 keyframes per request. |
+| Timing | `timestamp_s` must fall strictly inside the clip: greater than 0 and less than `duration`. |
+| Spacing | Anchors snap to a 1/3-second grid. Two keyframes that round to the same slot are rejected, so keep them at least 1/3 s apart. |
+| Inputs | Each `image` accepts the same URL, data-URI, and `file_id` shapes as image-to-video. |

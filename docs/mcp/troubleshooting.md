@@ -192,6 +192,14 @@ status, code and message the HTTP API gives. Common ones:
   counts too. It paces itself to use at most half the key's limit and sits
   out a 429 instead of failing.
 
+**An upload is refused.** `upload_unsupported_image`: models take PNG, JPEG,
+WebP or GIF, and a phone's photo is often a HEIC. The answer has the command
+that converts it, and the same link takes the result. `upload_is_form`: the
+file went as a form (`curl -F`); send it as it is, with `curl -T`. `upload_link_expired`:
+the link works for 15 minutes; `create_upload` makes another. A connection
+refused: the link starts with `server.public_base_url`, which the agent's
+machine must be able to reach ([uploads](../uploads.md)).
+
 **`list_models` comes back empty.** Nothing you may use has its provider set
 up, or your limits allow nothing of that `media_type`. `all: true` lists every
 model, with `is_available` saying which have a provider. On your own gateway,

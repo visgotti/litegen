@@ -9,7 +9,7 @@ describe("preserve_unmasked types", () => {
     expectTypeOf<ImageGenerationRequest["feather_px"]>().toEqualTypeOf<number | null | undefined>();
     expectTypeOf<ModelCapabilities["supports_preserve_unmasked"]>().toEqualTypeOf<boolean | undefined>();
     const request: ImageGenerationRequest = {
-      model: "stability/inpaint",
+      model: "recraft/inpaint",
       prompt: "a lamp",
       region: { x: 10, y: 8, w: 20, h: 12 },
       preserve_unmasked: true,

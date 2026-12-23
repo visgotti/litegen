@@ -8,10 +8,45 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{sigv4, AuthSpec, ProviderCredentials};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, CredentialPool, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Check an AWS credential, for both Bedrock adapters: list one of the
+/// account's asynchronous jobs at `base`, Bedrock's runtime host, signed for
+/// `region` as the adapter's generations are. It runs no model. It takes
+/// `bedrock:ListAsyncInvokes`, which a credential made for generating may
+/// lack: AWS then says `AccessDeniedException`, of a credential it knows.
+/// (STS's `GetCallerIdentity` needs no permission, but it is another host
+/// than the one the operator configured.)
+/// @see <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ListAsyncInvokes.html> (2026-12-23) —
+///   "GET /async-invoke?maxResults=…"; "AccessDeniedException The request is denied because you do not have sufficient
+///   permissions to perform the requested action."
+/// @see <https://docs.aws.amazon.com/bedrock/latest/APIReference/CommonErrors.html> (2026-12-23) — "UnrecognizedClientException
+///   The X.509 certificate or AWS access key ID you provided doesn't exist in our records.", which AWS's own example
+///   credential got as a 403, named in `x-amzn-errortype` (2026-12-23)
+/// @see <https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html> (2026-12-23) —
+///   "ListAsyncInvokes Grants permission to get a list of asynchronous invocations that you have submitted"
+/// @see <https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-troubleshooting.html> (2026-12-23) — "Signature
+///   expired: date is now earlier than date", "Signature not yet current: date is still later than date"
+pub(crate) async fn check_key(client: &Client, base: &str, region: &str, creds: Result<ProviderCredentials, ProviderError>) -> KeyCheck {
+    let request = creds.and_then(|creds| {
+        let url = reqwest::Url::parse(&format!("{base}/async-invoke?maxResults=1"))
+            .map_err(|e| ProviderError::InvalidRequest(format!("bad bedrock url: {e}")))?;
+        let signed = sigv4::sign(&creds, "bedrock", region, "GET", &url, &[], b"")?;
+        Ok((signed.into_iter().fold(client.get(url), |request, (name, value)| request.header(name, value)), creds))
+    });
+    crate::providers::key_check::ask("AWS", request, |a| {
+        let error = a.headers.get("x-amzn-errortype").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        if a.words().is_some_and(|w| w.starts_with("Signature expired") || w.starts_with("Signature not yet current")) {
+            return Some(a.wrong_time());
+        }
+        matches!(error.split(':').next(), Some("AccessDeniedException" | "NotAuthorized"))
+            .then(|| a.not_permitted("list Bedrock's asynchronous jobs (bedrock:ListAsyncInvokes)"))
+    })
+    .await
+}
 
 /// Amazon Bedrock image provider: Stability AI's text-to-image models.
 ///
@@ -64,13 +99,17 @@ impl BedrockImageProvider {
         Ok(base)
     }
 
-    /// Endpoint host. api_base overrides; otherwise the regional Bedrock host.
+    /// `api_base` (a proxy, or a test's mock), else Bedrock's runtime host in
+    /// `region`.
+    fn host_base(&self, region: &str) -> String {
+        self.config
+            .as_ref()
+            .and_then(|c| c.api_base.clone())
+            .unwrap_or_else(|| format!("https://bedrock-runtime.{region}.amazonaws.com"))
+    }
+
     fn endpoint(&self, region: &str, model: &str) -> String {
-        if let Some(base) = self.config.as_ref().and_then(|c| c.api_base.as_deref()) {
-            format!("{base}/model/{model}/invoke")
-        } else {
-            format!("https://bedrock-runtime.{region}.amazonaws.com/model/{model}/invoke")
-        }
+        format!("{}/model/{model}/invoke", self.host_base(region))
     }
 
     fn resolve_model(model_id: &str) -> &str {
@@ -301,15 +340,8 @@ impl ImageProvider for BedrockImageProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Bedrock provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "Bedrock provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        check_key(&self.client, &self.host_base(STABILITY_REGION), STABILITY_REGION, self.creds()).await
     }
 }
 
@@ -504,5 +536,44 @@ mod tests {
         gone.id = "bedrock/amazon.nova-canvas-v1:0".into();
         assert!(make_provider(&server.uri()).generate(&gone, &make_base("x", &gone.id), &make_extras(), &no_refs()).await.is_err());
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    /// Both Bedrock adapters check a credential by listing one asynchronous
+    /// job, signed for the one region they generate in. That takes
+    /// `bedrock:ListAsyncInvokes`, which a credential made for generating may
+    /// lack: AWS says `AccessDeniedException` then, and
+    /// `UnrecognizedClientException` for a key it doesn't know.
+    /// @see <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ListAsyncInvokes.html> (2026-12-23)
+    /// @see <https://docs.aws.amazon.com/bedrock/latest/APIReference/CommonErrors.html> (2026-12-23)
+    /// @see <https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html> (2026-12-23)
+    #[tokio::test]
+    async fn a_credential_is_checked_by_listing_one_job() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let error = |kind: &str, message: &str| {
+            answer(403, json!({ "message": message })).insert_header("x-amzn-errortype", format!("{kind}:http://internal.amazon.com/coral/com.amazon.coral.service/"))
+        };
+        let sent = reads(
+            &[image::<BedrockImageProvider>(), video::<crate::providers::video::bedrock::BedrockVideoProvider>()],
+            "GET /async-invoke?maxResults=1",
+            ("authorization", "AWS4-HMAC-SHA256 Credential=AKIDTHEKEY/…"),
+            &[
+                (answer(200, json!({ "asyncInvokeSummaries": [] })), Accepted, ""),
+                // What AWS's own example credential got on 2026-12-23.
+                (error("UnrecognizedClientException", "The security token included in the request is invalid."), Refused, "The security token included in the request is invalid"),
+                (error("ExpiredTokenException", "The security token included in the request is expired"), Refused, "expired"),
+                // A clock that is off is no bad key.
+                // @see https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-troubleshooting.html (2026-12-23)
+                (error("InvalidSignatureException", "Signature expired: 20261223T150000Z is now earlier than 20261223T161433Z"), Unknown, "clock"),
+                (error("InvalidSignatureException", "Signature not yet current: 20261223T180000Z is still later than 20261223T161433Z"), Unknown, "clock"),
+                (error("InvalidSignatureException", "The request signature we calculated does not match the signature you provided."), Refused, "does not match"),
+                (error("AccessDeniedException", "User: arn:aws:iam::123456789012:user/x is not authorized to perform: bedrock:ListAsyncInvokes"), Accepted, "bedrock:ListAsyncInvokes"),
+            ],
+        )
+        .await;
+        for r in sent {
+            let auth = r.headers.get("authorization").unwrap().to_str().unwrap();
+            assert!(auth.contains("/us-west-2/bedrock/aws4_request"), "signed where generations run, not in the credential's region: {auth}");
+        }
     }
 }

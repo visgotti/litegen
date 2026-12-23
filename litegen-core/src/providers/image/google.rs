@@ -6,12 +6,27 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRequest, MaterializedRefForm};
+use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderCredentials, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderCredentials, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Google's free question about a key: one model of its list. It turns a bad
+/// key down with a 400, as it does a bad request, so the error's `reason` is
+/// read.
+/// @see <https://aistudio.google.com/api-reference/models/list-models.md> (2026-12-23) — `GET /v1beta/models`
+/// @see <https://raw.githubusercontent.com/googleapis/googleapis/master/google/api/error_reason.proto> (2026-12-23) —
+///   `API_KEY_INVALID`: "The request is denied because the provided API key is invalid. It may be in a bad format, cannot be
+///   found, or has been expired"; the other `API_KEY_…` reasons are the key's own restrictions
+/// A made-up key got 400 `INVALID_ARGUMENT`, reason `API_KEY_INVALID` (2026-12-23), where
+/// <https://aistudio.google.com/docs/api-errors.md> documents a 401 (for the Interactions API).
+pub(crate) const KEY_QUESTION: Question = Question::get("Google", "/models?pageSize=1", |a| {
+    let mut reasons = a.body["error"]["details"].as_array().into_iter().flatten().filter_map(|d| d["reason"].as_str());
+    reasons.any(|r| r.starts_with("API_KEY_")).then(|| a.refused())
+});
 
 /// Google Imagen / Gemini image generation provider.
 ///
@@ -548,61 +563,8 @@ impl ImageProvider for GoogleProvider {
         ))
     }
 
-    /// Validate the API key via `GET {api_base}/models`, key in the header.
-    ///
-    /// @see <https://aistudio.google.com/api-reference/models/list-models> — `models.list` (`GET /v1beta/models`, 2026-11-09)
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Google provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        let start = std::time::Instant::now();
-        let api_key = match self.api_key() {
-            Ok(k) => k,
-            Err(_) => {
-                return HealthCheckResult {
-                    healthy: false,
-                    message: "No API key".into(),
-                    latency_ms: None,
-                }
-            }
-        };
-        let request = match crate::providers::auth::apply(
-            &self.auth,
-            &self.creds(api_key),
-            self.client
-                .get(format!("{}/models", self.api_base()))
-                .timeout(std::time::Duration::from_secs(10)),
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                return HealthCheckResult {
-                    healthy: false,
-                    message: e.to_string(),
-                    latency_ms: None,
-                }
-            }
-        };
-        match request.send().await {
-            Ok(resp) if resp.status().is_success() => HealthCheckResult {
-                healthy: true,
-                message: "Google API key valid".into(),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Ok(resp) => HealthCheckResult {
-                healthy: false,
-                message: format!("Google returned HTTP {}", resp.status()),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Err(e) => HealthCheckResult {
-                healthy: false,
-                message: format!("Google health check failed: {}", e.without_url()),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.api_key()).await
     }
 }
 
@@ -738,25 +700,9 @@ mod tests {
             .expect_err("nothing listens there");
         assert!(!format!("{err} {err:?}").contains("AIza-SECRET-TEST-KEY"), "{err:?}");
 
-        let health = provider.health_check().await;
-        assert!(!health.healthy);
-        assert!(!health.message.contains("AIza-SECRET-TEST-KEY"), "{}", health.message);
-    }
-
-    #[tokio::test]
-    async fn the_health_check_uses_the_configured_base_and_the_header() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(wiremock::matchers::path("/v1beta/models"))
-            .and(wiremock::matchers::header("x-goog-api-key", "test-api-key"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "models": [] })))
-            .mount(&server)
-            .await;
-        let provider = make_provider(&format!("{}/v1beta", server.uri()));
-        let health = provider.health_check().await;
-        assert!(health.healthy, "{}", health.message);
-        let received = server.received_requests().await.unwrap();
-        assert!(received[0].url.query().is_none_or(|q| !q.contains("key")), "{}", received[0].url);
+        let check = provider.check_key().await;
+        assert_eq!(check.verdict, crate::providers::KeyVerdict::Unknown);
+        assert!(!check.message.contains("AIza-SECRET-TEST-KEY"), "{}", check.message);
     }
 
     #[tokio::test]
@@ -1198,5 +1144,44 @@ mod tests {
     fn the_client_outlasts_any_vendor_timeout() {
         let client = format!("{:?}", GoogleProvider::new().client);
         assert!(client.contains("3600s"), "{client}");
+    }
+
+    /// Both Google adapters check a key by listing one model. Google turns a
+    /// bad key down with a 400, as it does a bad request: the reason tells
+    /// them apart ("The request is denied because the provided API key is
+    /// invalid. It may be in a bad format, cannot be found, or has been
+    /// expired").
+    /// @see <https://aistudio.google.com/api-reference/models/list-models.md> (2026-12-23)
+    /// @see <https://raw.githubusercontent.com/googleapis/googleapis/master/google/api/error_reason.proto> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_listing_one_model() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        reads(
+            &[image::<GoogleProvider>(), video::<crate::providers::video::google::GoogleVideoProvider>()],
+            "GET /models?pageSize=1",
+            ("x-goog-api-key", "the-key"),
+            &[
+                (answer(200, json!({ "models": [{ "name": "models/gemini-2.5-flash-image" }], "nextPageToken": "n" })), Accepted, ""),
+                // What a made-up key got on 2026-12-23.
+                (
+                    answer(400, json!({ "error": {
+                        "code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT",
+                        "details": [
+                            { "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID", "domain": "googleapis.com", "metadata": { "service": "generativelanguage.googleapis.com" } },
+                            { "@type": "type.googleapis.com/google.rpc.LocalizedMessage", "locale": "en-US", "message": "API key not valid. Please pass a valid API key." }
+                        ]
+                    } })),
+                    Refused,
+                    "Google refused the key (HTTP 400): API key not valid",
+                ),
+                (answer(400, json!({ "error": { "code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT" } })), Unknown, "HTTP 400"),
+                // "`permission_denied` | 403 Forbidden | Your API key lacks permission for this resource, or your project is restricted".
+                (answer(403, json!({ "error": { "code": 403, "message": "Your project has been denied access.", "status": "PERMISSION_DENIED" } })), Refused, "denied access"),
+                // "`payment_required` | 402 Payment Required | Your Prepay credit balance is depleted."
+                (answer(402, json!({ "error": { "code": 402, "message": "Your Prepay credit balance is depleted." } })), Accepted, "no credit"),
+            ],
+        )
+        .await;
     }
 }

@@ -8,8 +8,8 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
 
@@ -367,15 +367,9 @@ impl ImageProvider for MiniMaxImageProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "MiniMax provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "MiniMax provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        use crate::providers::video::minimax::{v2_base, KEY_QUESTION};
+        KEY_QUESTION.ask(&self.client, &v2_base(self.api_base()), &self.auth, self.creds()).await
     }
 }
 

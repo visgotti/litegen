@@ -1,0 +1,520 @@
+## fal-ai/ideogram/object-removal — active image-to-image
+{
+  "POST /fal-ai/ideogram/object-removal (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "mask_url": {
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_url",
+      "mask_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/ideogram/remove-background — active image-to-image
+{
+  "POST /fal-ai/ideogram/remove-background (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/ideogram/v3/replace-background — active image-to-image
+{
+  "POST /fal-ai/ideogram/v3/replace-background (application/json)": {
+    "properties": {
+      "color_palette": {
+        "anyOf": [
+          {
+            "properties": {
+              "members": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "properties": {
+                        "color_weight": {
+                          "anyOf": [
+                            {
+                              "maximum": 1,
+                              "minimum": 0.05,
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": 0.5
+                        },
+                        "rgb": {
+                          "properties": {
+                            "b": {
+                              "default": 0,
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "g": {
+                              "default": 0,
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "r": {
+                              "default": 0,
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "rgb"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "EMBER",
+                      "FRESH",
+                      "JUNGLE",
+                      "MAGIC",
+                      "MELON",
+                      "MOSAIC",
+                      "PASTEL",
+                      "ULTRAMARINE"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 8,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "rendering_speed": {
+        "default": "BALANCED",
+        "enum": [
+          "TURBO",
+          "BALANCED",
+          "QUALITY"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "style": {
+        "anyOf": [
+          {
+            "enum": [
+              "AUTO",
+              "GENERAL",
+              "REALISTIC",
+              "DESIGN"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "style_codes": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "style_preset": {
+        "anyOf": [
+          {
+            "enum": [
+              "80S_ILLUSTRATION",
+              "90S_NOSTALGIA",
+              "ABSTRACT_ORGANIC",
+              "ANALOG_NOSTALGIA",
+              "ART_BRUT",
+              "ART_DECO",
+              "ART_POSTER",
+              "AURA",
+              "AVANT_GARDE",
+              "BAUHAUS",
+              "BLUEPRINT",
+              "BLURRY_MOTION",
+              "BRIGHT_ART",
+              "C4D_CARTOON",
+              "CHILDRENS_BOOK",
+              "COLLAGE",
+              "COLORING_BOOK_I",
+              "COLORING_BOOK_II",
+              "CUBISM",
+              "DARK_AURA",
+              "DOODLE",
+              "DOUBLE_EXPOSURE",
+              "DRAMATIC_CINEMA",
+              "EDITORIAL",
+              "EMOTIONAL_MINIMAL",
+              "ETHEREAL_PARTY",
+              "EXPIRED_FILM",
+              "FLAT_ART",
+              "FLAT_VECTOR",
+              "FOREST_REVERIE",
+              "GEO_MINIMALIST",
+              "GLASS_PRISM",
+              "GOLDEN_HOUR",
+              "GRAFFITI_I",
+              "GRAFFITI_II",
+              "HALFTONE_PRINT",
+              "HIGH_CONTRAST",
+              "HIPPIE_ERA",
+              "ICONIC",
+              "JAPANDI_FUSION",
+              "JAZZY",
+              "LONG_EXPOSURE",
+              "MAGAZINE_EDITORIAL",
+              "MINIMAL_ILLUSTRATION",
+              "MIXED_MEDIA",
+              "MONOCHROME",
+              "NIGHTLIFE",
+              "OIL_PAINTING",
+              "OLD_CARTOONS",
+              "PAINT_GESTURE",
+              "POP_ART",
+              "RETRO_ETCHING",
+              "RIVIERA_POP",
+              "SPOTLIGHT_80S",
+              "STYLIZED_RED",
+              "SURREAL_COLLAGE",
+              "TRAVEL_POSTER",
+              "VINTAGE_GEO",
+              "VINTAGE_POSTER",
+              "WATERCOLOR",
+              "WEIRD",
+              "WOODBLOCK_PRINT"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## google/virtual-try-on — active image-to-image (spec written for fal-ai/google-virtual-try-on)
+{
+  "POST /fal-ai/google-virtual-try-on (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "person_image_url": {
+        "type": "string"
+      },
+      "product_image_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "person_image_url",
+      "product_image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## pixelcut/background-removal — active image-to-image (spec written for Pixelcut/background-removal)
+{
+  "POST /Pixelcut/background-removal (application/json)": {
+    "properties": {
+      "image_url": {
+        "type": "string"
+      },
+      "output_format": {
+        "default": "rgba",
+        "enum": [
+          "rgba",
+          "alpha",
+          "zip"
+        ],
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## pixelcut/expand — active image-to-image (spec written for Pixelcut/expand)
+{
+  "POST /Pixelcut/expand (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "bottom": {
+        "maximum": 2000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "left": {
+        "maximum": 2000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "jpeg",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "type": "string"
+      },
+      "right": {
+        "maximum": 2000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "top": {
+        "maximum": 2000,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "image_url",
+      "left",
+      "top",
+      "right",
+      "bottom"
+    ],
+    "type": "object"
+  }
+}
+
+## topaz/upscale/image/creative — active image-to-image (spec written for fal-ai/topaz/upscale/image/creative)
+{
+  "POST /fal-ai/topaz/upscale/image/creative (application/json)": {
+    "properties": {
+      "autoprompt": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "color_preservation": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "creativity": {
+        "anyOf": [
+          {
+            "maximum": 9,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "crop_to_fill": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "model": {
+        "default": "Bloom 2",
+        "enum": [
+          "Bloom 2",
+          "Bloom",
+          "Bloom Realism"
+        ],
+        "type": "string"
+      },
+      "output_format": {
+        "default": "jpeg",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "type": "string"
+      },
+      "upscale_factor": {
+        "default": 2,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "number"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## topaz/upscale/image/transparent — active image-to-image (spec written for fal-ai/topaz/upscale/image/transparent)
+{
+  "POST /fal-ai/topaz/upscale/image/transparent (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "output_format": {
+        "const": "png",
+        "default": "png",
+        "type": "string"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}

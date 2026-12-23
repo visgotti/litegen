@@ -1,3 +1,4 @@
+use crate::providers::key_check::Question;
 use crate::providers::auth::Authorize;
 use async_trait::async_trait;
 use reqwest::Client;
@@ -7,10 +8,16 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRequest, MaterializedRefForm};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Replicate's free question about a token: whose it is.
+/// @see <https://api.replicate.com/openapi.json> (2026-12-23) — `GET /account`: "Returns information about the user or
+///   organization associated with the provided API token."; the docs don't say what a bad one gets, and a made-up one got
+///   401 "You did not pass a valid authentication token" (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("Replicate", "/account", |_| None);
 
 /// Replicate image generation provider.
 ///
@@ -614,43 +621,8 @@ impl ImageProvider for ReplicateProvider {
         ))
     }
 
-    /// Validate the API token via `GET {api_base}/account`.
-    ///
-    /// @see <https://replicate.com/docs/reference/http#account.get> — Get the authenticated account
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Replicate provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        let start = std::time::Instant::now();
-        let request = match self
-            .client
-            .get(format!("{}/account", self.api_base()))
-            .authorized(&self.auth, &self.api_key().unwrap_or_default())
-        {
-            Ok(request) => request,
-            Err(e) => return HealthCheckResult { healthy: false, message: format!("Replicate health check failed: {e}"), latency_ms: None },
-        };
-        match request.timeout(std::time::Duration::from_secs(10)).send().await {
-            Ok(resp) if resp.status().is_success() => HealthCheckResult {
-                healthy: true,
-                message: "Replicate API token valid".into(),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Ok(resp) => HealthCheckResult {
-                healthy: false,
-                message: format!("Replicate returned HTTP {}", resp.status()),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Err(e) => HealthCheckResult {
-                healthy: false,
-                message: format!("Replicate health check failed: {e}"),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.api_key()).await
     }
 }
 
@@ -1387,5 +1359,25 @@ mod tests {
             assert_eq!(input["images"], json!(["https://x/0.png", "https://x/1.png"]), "{id}: {input}");
             assert!(input.get("image").is_none() && field.is_none_or(|f| input.get(f).is_some()), "{id}: {input}");
         }
+    }
+
+    /// Both Replicate adapters check a token by asking whose it is: "information
+    /// about the user or organization associated with the provided API token".
+    /// @see <https://api.replicate.com/openapi.json> (2026-12-23) — `GET /account`
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_whose_it_is() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        reads(
+            &[image::<ReplicateProvider>(), video::<crate::providers::video::replicate::ReplicateVideoProvider>()],
+            "GET /account",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, json!({ "type": "organization", "username": "acme", "name": "Acme Corp, Inc.", "github_url": "https://github.com/acme" })), Accepted, ""),
+                // What a made-up token got on 2026-12-23; the docs don't say.
+                (answer(401, json!({ "title": "Unauthenticated", "detail": "You did not pass a valid authentication token", "status": 401 })), Refused, "You did not pass a valid authentication token"),
+            ],
+        )
+        .await;
     }
 }

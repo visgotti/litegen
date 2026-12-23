@@ -1,0 +1,504 @@
+## meta/muse-video-2/text-to-video — active text-to-video (spec written for fal-ai/marble-dune/text-to-video)
+{
+  "POST /fal-ai/marble-dune/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "1:1",
+          "4:3",
+          "3:4",
+          "21:9"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 30,
+        "minimum": 4,
+        "type": "integer"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "const": "720p",
+        "default": "720p",
+        "enum": [
+          "720p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/image-to-video — active image-to-video (spec written for fal-ai/xai/image-to-video)
+{
+  "POST /fal-ai/xai/image-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto",
+              "16:9",
+              "4:3",
+              "3:2",
+              "1:1",
+              "2:3",
+              "3:4",
+              "9:16"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "auto"
+      },
+      "duration": {
+        "default": 6,
+        "maximum": 15,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/reference-to-video — active image-to-video (spec written for fal-ai/xai/reference-to-video)
+{
+  "POST /fal-ai/xai/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "4:3",
+          "3:2",
+          "1:1",
+          "2:3",
+          "3:4",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 8,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 7,
+        "minItems": 1,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "480p",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "reference_image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/text-to-video — active text-to-video (spec written for fal-ai/xai/text-to-video)
+{
+  "POST /fal-ai/xai/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "4:3",
+          "3:2",
+          "1:1",
+          "2:3",
+          "3:4",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 6,
+        "maximum": 15,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/v1.5/image-to-video — active image-to-video (spec written for fal-ai/xai/v1.5/image-to-video)
+{
+  "POST /fal-ai/xai/v1.5/image-to-video (application/json)": {
+    "properties": {
+      "duration": {
+        "default": 6,
+        "maximum": 15,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "generate_audio": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "keyframes": {
+        "anyOf": [
+          {
+            "items": {
+              "properties": {
+                "image_url": {
+                  "type": "string"
+                },
+                "timestamp": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "image_url",
+                "timestamp"
+              ],
+              "type": "object"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/v1.5/lite/image-to-video — active image-to-video (spec written for fal-ai/xai/v1.5/lite/image-to-video)
+{
+  "POST /fal-ai/xai/v1.5/lite/image-to-video (application/json)": {
+    "properties": {
+      "duration": {
+        "default": 6,
+        "maximum": 15,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "generate_audio": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "keyframes": {
+        "anyOf": [
+          {
+            "items": {
+              "properties": {
+                "image_url": {
+                  "type": "string"
+                },
+                "timestamp": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "image_url",
+                "timestamp"
+              ],
+              "type": "object"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/v1.5/lite/text-to-video — active text-to-video (spec written for fal-ai/xai/v1.5/lite/text-to-video)
+{
+  "POST /fal-ai/xai/v1.5/lite/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "4:3",
+          "3:2",
+          "1:1",
+          "2:3",
+          "3:4",
+          "9:16",
+          "21:9",
+          "5:2"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 6,
+        "maximum": 15,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "generate_audio": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/v1.5/reference-to-video — active image-to-video (spec written for fal-ai/xai/v1.5/reference-to-video)
+{
+  "POST /fal-ai/xai/v1.5/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "4:3",
+          "3:2",
+          "1:1",
+          "2:3",
+          "3:4",
+          "9:16",
+          "21:9",
+          "5:2"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 8,
+        "maximum": 15,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "generate_audio": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 7,
+        "minItems": 1,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "480p",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "reference_image_urls"
+    ],
+    "type": "object"
+  }
+}

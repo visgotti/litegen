@@ -677,7 +677,7 @@ async fn a_reaped_job_is_refunded_once() {
 
 use crate::capabilities::ModelSchema;
 use crate::providers::{
-    HealthCheckResult, ProviderError, VideoExtras,
+    KeyCheck, ProviderError, VideoExtras,
     VideoGenerationHandle, VideoGenerationPollResult,
 };
 use crate::proxy::materializer::MaterializedRequest;
@@ -752,8 +752,8 @@ impl VideoProvider for ScriptedVideoProvider {
         unimplemented!("poller tests never estimate cost")
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        unimplemented!("poller tests never health-check")
+    async fn check_key(&self) -> KeyCheck {
+        unimplemented!("poller tests never check a key")
     }
 }
 
@@ -988,8 +988,8 @@ impl VideoProvider for FaultyVideoProvider {
         unimplemented!("poller tests never estimate cost")
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        unimplemented!("poller tests never health-check")
+    async fn check_key(&self) -> KeyCheck {
+        unimplemented!("poller tests never check a key")
     }
 }
 
@@ -1172,8 +1172,8 @@ impl Model3dProvider for ScriptedModel3dProvider {
         unimplemented!("poller tests never estimate cost")
     }
 
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
-        unimplemented!("poller tests never health-check")
+    async fn check_key(&self) -> crate::providers::KeyCheck {
+        unimplemented!("poller tests never check a key")
     }
 }
 
@@ -1322,7 +1322,7 @@ impl Model3dProvider for StagedModel3dProvider {
         unimplemented!()
     }
 
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
 }
@@ -2001,7 +2001,7 @@ impl Model3dProvider for DoneModel3dProvider {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unimplemented!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
 }
@@ -2249,7 +2249,7 @@ impl Model3dProvider for GatedModel3dProvider {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unimplemented!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
 }
@@ -2478,7 +2478,7 @@ impl Model3dProvider for HeldStartModel3dProvider {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unimplemented!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
 }
@@ -2534,7 +2534,7 @@ impl crate::providers::ImageProvider for HungImageProvider {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unimplemented!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
     async fn poll_job(
@@ -2589,7 +2589,7 @@ impl crate::providers::ImageProvider for SlowImageProvider {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unimplemented!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
     async fn poll_job(
@@ -2653,7 +2653,7 @@ impl crate::providers::ImageProvider for DownloadingImageProvider {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unimplemented!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
     async fn poll_job(
@@ -2747,7 +2747,7 @@ impl Model3dProvider for SlowDownloadModel3dProvider {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unimplemented!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
 }
@@ -2812,8 +2812,8 @@ impl VideoProvider for SlowDownloadVideoProvider {
         unimplemented!("poller tests never estimate cost")
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        unimplemented!("poller tests never health-check")
+    async fn check_key(&self) -> KeyCheck {
+        unimplemented!("poller tests never check a key")
     }
 }
 
@@ -3049,7 +3049,7 @@ impl Model3dProvider for CountingModel3dProvider {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unimplemented!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
 }
@@ -3182,7 +3182,7 @@ impl Model3dProvider for GatedCountingModel3dProvider {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unimplemented!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unimplemented!()
     }
 }

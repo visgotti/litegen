@@ -13,12 +13,15 @@ from ...types import UNSET, Response, Unset
 def _get_kwargs(
     *,
     media_type: Union[Unset, str] = UNSET,
+    provider: Union[Unset, str] = UNSET,
     all_: Union[Unset, bool] = UNSET,
     available: Union[Unset, bool] = UNSET,
 ) -> Dict[str, Any]:
     params: Dict[str, Any] = {}
 
     params["media_type"] = media_type
+
+    params["provider"] = provider
 
     params["all"] = all_
 
@@ -67,6 +70,7 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     media_type: Union[Unset, str] = UNSET,
+    provider: Union[Unset, str] = UNSET,
     all_: Union[Unset, bool] = UNSET,
     available: Union[Unset, bool] = UNSET,
 ) -> Response[Union[ErrorResponse, ModelListResponse]]:
@@ -74,6 +78,7 @@ def sync_detailed(
 
     Args:
         media_type (Union[Unset, str]):
+        provider (Union[Unset, str]):
         all_ (Union[Unset, bool]):
         available (Union[Unset, bool]):
 
@@ -87,6 +92,7 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         media_type=media_type,
+        provider=provider,
         all_=all_,
         available=available,
     )
@@ -102,6 +108,7 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
     media_type: Union[Unset, str] = UNSET,
+    provider: Union[Unset, str] = UNSET,
     all_: Union[Unset, bool] = UNSET,
     available: Union[Unset, bool] = UNSET,
 ) -> Optional[Union[ErrorResponse, ModelListResponse]]:
@@ -109,6 +116,7 @@ def sync(
 
     Args:
         media_type (Union[Unset, str]):
+        provider (Union[Unset, str]):
         all_ (Union[Unset, bool]):
         available (Union[Unset, bool]):
 
@@ -123,6 +131,7 @@ def sync(
     return sync_detailed(
         client=client,
         media_type=media_type,
+        provider=provider,
         all_=all_,
         available=available,
     ).parsed
@@ -132,6 +141,7 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     media_type: Union[Unset, str] = UNSET,
+    provider: Union[Unset, str] = UNSET,
     all_: Union[Unset, bool] = UNSET,
     available: Union[Unset, bool] = UNSET,
 ) -> Response[Union[ErrorResponse, ModelListResponse]]:
@@ -139,6 +149,7 @@ async def asyncio_detailed(
 
     Args:
         media_type (Union[Unset, str]):
+        provider (Union[Unset, str]):
         all_ (Union[Unset, bool]):
         available (Union[Unset, bool]):
 
@@ -152,6 +163,7 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         media_type=media_type,
+        provider=provider,
         all_=all_,
         available=available,
     )
@@ -165,6 +177,7 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
     media_type: Union[Unset, str] = UNSET,
+    provider: Union[Unset, str] = UNSET,
     all_: Union[Unset, bool] = UNSET,
     available: Union[Unset, bool] = UNSET,
 ) -> Optional[Union[ErrorResponse, ModelListResponse]]:
@@ -172,6 +185,7 @@ async def asyncio(
 
     Args:
         media_type (Union[Unset, str]):
+        provider (Union[Unset, str]):
         all_ (Union[Unset, bool]):
         available (Union[Unset, bool]):
 
@@ -187,6 +201,7 @@ async def asyncio(
         await asyncio_detailed(
             client=client,
             media_type=media_type,
+            provider=provider,
             all_=all_,
             available=available,
         )

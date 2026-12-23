@@ -28,6 +28,7 @@ pub(crate) fn request_record(
         let mut entry = match r.kind {
             crate::types::RefImageKind::Url => serde_json::json!({ "url": r.value }),
             crate::types::RefImageKind::Generation => serde_json::json!({ "generation_id": r.value }),
+            crate::types::RefImageKind::Upload => serde_json::json!({ "upload_id": r.value }),
             crate::types::RefImageKind::Base64 => {
                 let raw = r.value.split_once(";base64,").map(|(_, b)| b).unwrap_or(&r.value);
                 match base64::engine::general_purpose::STANDARD.decode(raw.trim()) {

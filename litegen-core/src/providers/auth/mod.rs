@@ -152,6 +152,13 @@ pub fn normalize_aws_region(region: Option<&str>, default: &str) -> String {
     }
 }
 
+/// A bare API key, as an adapter's pool picks one.
+impl From<String> for ProviderCredentials {
+    fn from(api_key: String) -> Self {
+        ProviderCredentials { api_key: Some(api_key), ..Default::default() }
+    }
+}
+
 impl ProviderCredentials {
     /// Whether *any* credential is present (cheap pre-check for the skip-guard).
     pub fn any_present(&self) -> bool {

@@ -2,7 +2,7 @@
 
 Generated from LiteGen's tool registry by `cargo run --example mcp_tools_doc` (run in `litegen-core/`). A test fails when this file is out of date, so don't edit it by hand. Connecting: [README](README.md). What each requirement means: [permissions](permissions.md).
 
-## `/mcp`: the AI API (24 tools)
+## `/mcp`: the AI API (25 tools)
 
 ### Toolset `images`
 
@@ -44,6 +44,7 @@ Generated from LiteGen's tool registry by `cargo run --example mcp_tools_doc` (r
 |---|---|---|---|---|---|
 | [`cancel_generation`](#cancel_generation) | Cancel generation | `PATCH /v1/generations/{id}` | the `generate` scope (a signed-in person also needs `generation:create`) | no | no |
 | [`delete_generation`](#delete_generation) | Delete generation | `DELETE /v1/generations/{id}` | the `generate` scope (a signed-in person also needs `generation:create`) | no | yes |
+| [`create_upload`](#create_upload) | Create upload | `POST /v1/uploads` | the `generate` scope (a signed-in person also needs `generation:create`) | no | no |
 | [`get_generation`](#get_generation) | Get generation | `GET /v1/generations/{id}` | the `generate` or `read` scope | yes | no |
 | [`get_generation_asset`](#get_generation_asset) | Get generation asset | `GET /v1/generations/{id}/assets/{index}` | the `generate` or `read` scope | yes | no |
 | [`list_generation_assets`](#list_generation_assets) | List generation assets | `GET /v1/generations/{id}/assets` | the `generate` or `read` scope | yes | no |
@@ -247,7 +248,7 @@ One model's full schema: every parameter it takes (types, ranges, defaults), its
 
 ### `list_models`
 
-The models you can use right now, with provider, media type, status and pricing: your key or account allows them, and their provider is set up here. Filter with media_type (image, video, model3d). all: true lists every model the gateway knows; is_available then says whether its provider is set up.
+The models you can use right now, with provider, media type, status and pricing: your key or account allows them, and their provider is set up here. Filter with media_type (image, video, model3d) or provider. all: true lists every model the gateway knows, with is_available: false where the provider isn't set up.
 
 `GET /v1/models` · on `/mcp` · needs the `generate` or `read` scope
 
@@ -256,6 +257,7 @@ The models you can use right now, with provider, media type, status and pricing:
 | `all` | boolean | no | true: every model the gateway serves, including those the caller's org pool, app access or limits leave out, which generations still enforce. |
 | `available` | boolean | no | true: only the models whose provider is set up for the caller (`is_available`), so a generation would reach a vendor. |
 | `media_type` | string | no | Only this medium: `image`, `video` or `model3d`. |
+| `provider` | string | no | Only this provider's models, by its name in an id: `fal` for `fal/flux-2-pro`. |
 
 ### `list_providers`
 
@@ -285,6 +287,14 @@ delete a finished generation's files and request.
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `id` | string | yes | Generation ID |
+
+### `create_upload`
+
+Get a one-use link that takes a file from the user's machine, to use as a reference image, a source clip or a source mesh. Run the command it returns in a shell on that machine, then pass the upload's id. The file never passes through you: don't send one as base64.
+
+`POST /v1/uploads` · on `/mcp` · needs the `generate` scope (a signed-in person also needs `generation:create`)
+
+No arguments.
 
 ### `get_generation`
 
@@ -424,7 +434,7 @@ Generate or edit images with any image model LiteGen serves. Returns a link to e
 
 ### `segment_image`
 
-Cut an image into masks with a segmentation model, from point, box or text prompts. Name the image with image_generation_id or image_url. Returns each mask as an embedded PNG, white where selected. Spends your budget.
+Cut an image into masks with a segmentation model, from point, box or text prompts. Name the image with image_generation_id, image_upload_id or image_url. Returns each mask as an embedded PNG, white where selected. Spends your budget.
 
 `POST /v1/images/segmentations` · on `/mcp` · needs the `generate` scope (a signed-in person also needs `generation:create`)
 
@@ -436,6 +446,7 @@ Cut an image into masks with a segmentation model, from point, box or text promp
 | `idempotency_key` | string | no | 1–255 visible ASCII characters. |
 | `image` | string | no | The image: base64, or a `data:` URI. |
 | `image_generation_id` | string | no | The image to segment, by the id of the LiteGen generation that made it. |
+| `image_upload_id` | string | no | The image to segment, by the id of an upload its file was sent to (create_upload). |
 | `image_url` | string | no | The image to segment, by its public http(s) URL. |
 | `metadata` | object | no | Your own labels for the call, as on a generation. |
 | `strict` | boolean | no | `true` (the default) refuses a field the request has no such name for (`prompt` for `prompts`, say) with `param_unsupported`; `false` drops it and names it in `X-Litegen-Dropped-Params`. |
@@ -1276,6 +1287,7 @@ Set providers up with the API keys in a file on LiteGen's server, without the ke
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `check` | boolean | no | Show each key to its vendor first, on a dry run too, with a request that costs nothing, and don't store one the vendor refuses. |
 | `dry_run` | boolean | no | Say what an import would do, and store nothing. |
 | `file` | string | no | The file to read, on the server's own disk: one the operator listed in `provider_key_files`, or one in a directory listed there. |
 | `overwrite` | boolean | no | Replace a different key that is already stored. |
@@ -1292,7 +1304,7 @@ No arguments.
 
 ### `list_gateway_providers`
 
-Every provider adapter with its effective config. Secrets are masked.
+Every provider adapter with its effective config. Secrets are masked. A config stored for a provider this version no longer has is listed too, with no `modalities`, so it can be deleted.
 
 `GET /v1/admin/providers` · on `/admin/mcp` · needs the platform admin (single-tenant: owners, admins and `admin` keys)
 
@@ -1329,6 +1341,7 @@ Set a provider's keys, api_base, model mapping, headers, options or enabled flag
 | `api_base` | string | no |  |
 | `api_key` | string | no |  |
 | `api_keys` | string | no |  |
+| `credentials_extra` | object | no | What the vendor needs to know beside the key, by name: Alibaba's `workspace_id`. |
 | `enabled` | boolean | no | False takes the provider out of service until re-enabled. |
 | `extra_headers` | object | no |  |
 | `key_id` | string | no |  |
@@ -1392,7 +1405,7 @@ Enable or disable any model platform-wide (LiteLLM `/model/block`). Disabled mod
 
 ### `update_gateway_provider`
 
-Change some of a provider's runtime config and keep the rest. A field sent is set, `null` clears it (it falls back to env/YAML), and a field left out keeps its stored value. A key left out or `null` keeps its stored value, and one sent as `""` removes it (the env/YAML key applies again). A map (`model_mapping`, `extra_headers`) or `options` sent replaces the stored one whole. In-flight jobs finish on the instance they started with.
+Change some of a provider's runtime config and keep the rest. A field sent is set, `null` clears it (it falls back to env/YAML), and a field left out keeps its stored value. A key left out or `null` keeps its stored value, and one sent as `""` removes it (the env/YAML key applies again). A map (`model_mapping`, `extra_headers`, `credentials_extra`) or `options` sent replaces the stored one whole. In-flight jobs finish on the instance they started with.
 
 `PATCH /v1/admin/providers/{name}` · on `/admin/mcp` · needs the platform admin (single-tenant: owners, admins and `admin` keys)
 
@@ -1402,6 +1415,7 @@ Change some of a provider's runtime config and keep the rest. A field sent is se
 | `api_base` | string | no |  |
 | `api_key` | string | no |  |
 | `api_keys` | string | no |  |
+| `credentials_extra` | object | no | What the vendor needs to know beside the key, by name: Alibaba's `workspace_id`. |
 | `enabled` | boolean | no | False takes the provider out of service until re-enabled. |
 | `extra_headers` | object | no |  |
 | `key_id` | string | no |  |

@@ -72,10 +72,12 @@ def sync_detailed(
     on the server's disk into its database, encrypted, without showing them.
     The file is a `.env` file, a YAML or JSON file of variables, or a
     litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
-    whose key each is, with the region or api_base set beside them. Only files
-    the operator listed in `provider_key_files` can be read. The answer names
-    each provider, the variables used and a key's last four characters, never
-    a key. Start with `dry_run` to see what would change.
+    whose key each is, with the region, api_base or workspace set beside them.
+    Only files the operator listed in `provider_key_files` can be read. Each key is shown
+    to its vendor first, with a request that costs nothing, and one the vendor
+    refuses is not stored. The answer names each provider, the variables used
+    and a key's last four characters, never a key. Start with `dry_run` to see
+    what would change.
 
     Args:
         body (ImportProviderKeysRequest): Request body for `POST /v1/admin/providers/import-keys`.
@@ -108,10 +110,12 @@ def sync(
     on the server's disk into its database, encrypted, without showing them.
     The file is a `.env` file, a YAML or JSON file of variables, or a
     litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
-    whose key each is, with the region or api_base set beside them. Only files
-    the operator listed in `provider_key_files` can be read. The answer names
-    each provider, the variables used and a key's last four characters, never
-    a key. Start with `dry_run` to see what would change.
+    whose key each is, with the region, api_base or workspace set beside them.
+    Only files the operator listed in `provider_key_files` can be read. Each key is shown
+    to its vendor first, with a request that costs nothing, and one the vendor
+    refuses is not stored. The answer names each provider, the variables used
+    and a key's last four characters, never a key. Start with `dry_run` to see
+    what would change.
 
     Args:
         body (ImportProviderKeysRequest): Request body for `POST /v1/admin/providers/import-keys`.
@@ -139,10 +143,12 @@ async def asyncio_detailed(
     on the server's disk into its database, encrypted, without showing them.
     The file is a `.env` file, a YAML or JSON file of variables, or a
     litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
-    whose key each is, with the region or api_base set beside them. Only files
-    the operator listed in `provider_key_files` can be read. The answer names
-    each provider, the variables used and a key's last four characters, never
-    a key. Start with `dry_run` to see what would change.
+    whose key each is, with the region, api_base or workspace set beside them.
+    Only files the operator listed in `provider_key_files` can be read. Each key is shown
+    to its vendor first, with a request that costs nothing, and one the vendor
+    refuses is not stored. The answer names each provider, the variables used
+    and a key's last four characters, never a key. Start with `dry_run` to see
+    what would change.
 
     Args:
         body (ImportProviderKeysRequest): Request body for `POST /v1/admin/providers/import-keys`.
@@ -173,10 +179,12 @@ async def asyncio(
     on the server's disk into its database, encrypted, without showing them.
     The file is a `.env` file, a YAML or JSON file of variables, or a
     litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
-    whose key each is, with the region or api_base set beside them. Only files
-    the operator listed in `provider_key_files` can be read. The answer names
-    each provider, the variables used and a key's last four characters, never
-    a key. Start with `dry_run` to see what would change.
+    whose key each is, with the region, api_base or workspace set beside them.
+    Only files the operator listed in `provider_key_files` can be read. Each key is shown
+    to its vendor first, with a request that costs nothing, and one the vendor
+    refuses is not stored. The answer names each provider, the variables used
+    and a key's last four characters, never a key. Start with `dry_run` to see
+    what would change.
 
     Args:
         body (ImportProviderKeysRequest): Request body for `POST /v1/admin/providers/import-keys`.

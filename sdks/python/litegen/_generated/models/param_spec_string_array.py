@@ -14,7 +14,7 @@ class ParamSpecStringArray:
 
     Exists for `output_formats`, where the vendors genuinely disagree on
     cardinality: Meshy emits every requested container from one job, Rodin's
-    `geometry_file_format` is a scalar so only one is reachable, and Stability
+    `geometry_file_format` is a scalar so only one is reachable, and TRELLIS
     emits GLB with no choice at all. `max_items` is how a model states which of
     those it is, so an unsatisfiable request fails in validation rather than
     after the vendor has been billed.

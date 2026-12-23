@@ -1,0 +1,736 @@
+## alibaba/happy-horse/v1.1/image-to-video — active image-to-video (spec written for fal-ai/happy-horse-1.5/image-to-video)
+{
+  "POST /fal-ai/happy-horse-1.5/image-to-video (application/json)": {
+    "properties": {
+      "duration": {
+        "default": 5,
+        "enum": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## alibaba/happy-horse/v1.1/reference-to-video — active image-to-video (spec written for fal-ai/happy-horse-1.5/reference-to-video)
+{
+  "POST /fal-ai/happy-horse-1.5/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "1:1",
+          "4:3",
+          "3:4",
+          "21:9",
+          "9:21",
+          "5:4",
+          "4:5"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 5,
+        "enum": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_urls": {
+        "items": {
+          "_fal_ui_field": "image",
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "prompt": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## alibaba/happy-horse/v1.1/text-to-video — active text-to-video (spec written for fal-ai/happy-horse-1.5/text-to-video)
+{
+  "POST /fal-ai/happy-horse-1.5/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "1:1",
+          "4:3",
+          "3:4",
+          "21:9",
+          "9:21",
+          "5:4",
+          "4:5"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 5,
+        "enum": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## alibaba/wan-3.0-prime/image-to-video — active image-to-video (spec written for fal-ai/wan-3-prime/image-to-video)
+{
+  "POST /fal-ai/wan-3-prime/image-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "adaptive",
+        "enum": [
+          "adaptive",
+          "16:9",
+          "4:3",
+          "1:1",
+          "3:4",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 30,
+            "minimum": 2,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 5
+      },
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_thinking": {
+        "default": false,
+        "type": "boolean"
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "maxLength": 20000,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "start_image_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "start_image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## alibaba/wan-3.0-prime/reference-to-video — active video-to-video (spec written for fal-ai/wan-3-prime/reference-to-video)
+{
+  "POST /fal-ai/wan-3-prime/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "adaptive",
+        "enum": [
+          "adaptive",
+          "16:9",
+          "4:3",
+          "1:1",
+          "3:4",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 30,
+            "minimum": 2,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 5
+      },
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_thinking": {
+        "default": false,
+        "type": "boolean"
+      },
+      "file_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "maxLength": 20000,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "reference_audio_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "type": "array"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "reference_video_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "web_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "type": "object"
+  }
+}
+
+## alibaba/wan-3.0-prime/text-to-video — active text-to-video (spec written for fal-ai/wan-3-prime/text-to-video)
+{
+  "POST /fal-ai/wan-3-prime/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "adaptive",
+        "enum": [
+          "adaptive",
+          "16:9",
+          "4:3",
+          "1:1",
+          "3:4",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 30,
+            "minimum": 2,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 5
+      },
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_thinking": {
+        "default": false,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## alibaba/wan-3.0/reference-to-video — active video-to-video (spec written for fal-ai/wan-3/reference-to-video)
+{
+  "POST /fal-ai/wan-3/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "adaptive",
+        "enum": [
+          "adaptive",
+          "16:9",
+          "4:3",
+          "1:1",
+          "3:4",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 30,
+            "minimum": 2,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 5
+      },
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_thinking": {
+        "default": false,
+        "type": "boolean"
+      },
+      "file_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "maxLength": 20000,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "reference_audio_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "type": "array"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "reference_video_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "web_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "type": "object"
+  }
+}
+
+## fal-ai/wan/v2.7/text-to-video — active text-to-video (spec written for fal-ai/wan-27-t2v/text-to-video)
+{
+  "POST /fal-ai/wan-27-t2v/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "1:1",
+          "4:3",
+          "3:4"
+        ],
+        "type": "string"
+      },
+      "audio_url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "ui": {
+              "field": "audio"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "enum": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "type": "integer"
+      },
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}

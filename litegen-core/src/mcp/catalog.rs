@@ -125,7 +125,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "catalog",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "List models",
-        description: Some("The models you can use right now, with provider, media type, status and pricing: your key or account allows them, and their provider is set up here. Filter with media_type (image, video, model3d). all: true lists every model the gateway knows; is_available then says whether its provider is set up."),
+        description: Some("The models you can use right now, with provider, media type, status and pricing: your key or account allows them, and their provider is set up here. Filter with media_type (image, video, model3d) or provider. all: true lists every model the gateway knows, with is_available: false where the provider isn't set up."),
         catch_all: None,
     },
     ToolDef {
@@ -159,6 +159,17 @@ pub static TOOLS: &[ToolDef] = &[
         gate: Gate::Scope(Scope::Generate),
         title: "Delete generation",
         description: None,
+        catch_all: None,
+    },
+    ToolDef {
+        name: "create_upload",
+        method: Http::Post,
+        path: "/v1/uploads",
+        surfaces: Surfaces::Ai,
+        toolset: "generations",
+        gate: Gate::Scope(Scope::Generate),
+        title: "Create upload",
+        description: Some("Get a one-use link that takes a file from the user's machine, to use as a reference image, a source clip or a source mesh. Run the command it returns in a shell on that machine, then pass the upload's id. The file never passes through you: don't send one as base64."),
         catch_all: None,
     },
     ToolDef {
@@ -246,7 +257,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "images",
         gate: Gate::Scope(Scope::Generate),
         title: "Segment image",
-        description: Some("Cut an image into masks with a segmentation model, from point, box or text prompts. Name the image with image_generation_id or image_url. Returns each mask as an embedded PNG, white where selected. Spends your budget."),
+        description: Some("Cut an image into masks with a segmentation model, from point, box or text prompts. Name the image with image_generation_id, image_upload_id or image_url. Returns each mask as an embedded PNG, white where selected. Spends your budget."),
         catch_all: None,
     },
     ToolDef {
@@ -1508,6 +1519,11 @@ pub static EXCLUDED: &[Excluded] = &[
     Excluded { method: Http::Get, path: "/v1/oauth/requests/{id}", reason: "browser consent flow" },
     Excluded { method: Http::Post, path: "/v1/oauth/requests/{id}/approve", reason: "browser consent flow" },
     Excluded { method: Http::Post, path: "/v1/oauth/requests/{id}/deny", reason: "browser consent flow" },
+    Excluded {
+        method: Http::Put,
+        path: "/v1/uploads/{id}",
+        reason: "the file itself: create_upload returns the command that sends it from a shell, so its bytes never pass through the agent",
+    },
     Excluded {
         method: Http::Get,
         path: "/v1/generations/{id}/assets/{index}/signed",

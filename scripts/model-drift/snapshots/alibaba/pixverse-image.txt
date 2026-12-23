@@ -1,0 +1,36 @@
+models: pixverse/pixverse-v6-it2v
+model `string` (required)
+- pixverse/pixverse-v6-it2v
+input `object` (required)
+prompt `string` (optional)
+Supports both Chinese and English. Each Chinese character or letter counts as one character. The character encoding is UTF-8, and any excess is automatically truncated.
+- pixverse/pixverse-v6-it2v: no more than 5,000 characters.
+media `array` (required)
+Each element of the array is a media object containing the `type` and `url` fields.
+type `string` (required)
+- `image_url`: image URL.
+url `string` (required)
+- Resolution: the width and height of the image must not exceed 10,000 pixels.
+- File size: no more than 20 MB.
+parameters `object` (required)
+resolution `string` (required)
+Valid values: `360P`, `540P`, `720P`, `1080P`.
+duration `integer` (required)
+- pixverse/pixverse-v6-it2v: an integer in the range [1, 15].
+audio `boolean` (Optional)
+- `false`: default value, outputs a silent video.
+- `true`: outputs a video with audio.
+watermark `boolean` (Optional)
+- `false`: default value, no watermark added.
+- `true`: adds a watermark.
+shot_type `string` (Optional)
+Supported models: pixverse/pixverse-v6-it2v.
+- `single`: default value, generates a single-shot video.
+- `multi`: multiple shots, and the system performs intelligent shot splitting.
+- To consistently output a single shot: set `shot_type="single"` and describe a single-shot scene in the prompt.
+- To consistently output multiple shots: set `shot_type="multi"` and describe a multi-shot scene in the prompt.
+seed`integer`(Optional)
+Random number seed, in the range `[0, 2147483647]`.
+Supported models: pixverse/pixverse-v6-it2v.
+Supported models: pixverse/pixverse-v6-it2v.
+Describe a multi-shot scene in `prompt` and set `shot_type` to `multi` to generate a video with audio and multiple shots.

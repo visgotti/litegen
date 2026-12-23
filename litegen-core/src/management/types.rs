@@ -371,13 +371,17 @@ pub struct ProviderSettings {
     pub options: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
+    /// What the vendor needs to know beside the key, by name: Alibaba's
+    /// `workspace_id`. It is shown back, so never a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials_extra: Option<std::collections::HashMap<String, String>>,
     /// False takes the provider out of service until re-enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
 }
 
 /// Request body for `POST /v1/admin/providers/import-keys`.
-#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportProviderKeysRequest {
     /// The file to read, on the server's own disk: one the operator listed in
@@ -400,6 +404,15 @@ pub struct ImportProviderKeysRequest {
     /// Say what an import would do, and store nothing.
     #[serde(default)]
     pub dry_run: bool,
+    /// Show each key to its vendor first, on a dry run too, with a request
+    /// that costs nothing, and don't store one the vendor refuses. A vendor
+    /// that can't be asked stops nothing. Default: true.
+    #[serde(default = "ask_the_vendor")]
+    pub check: bool,
+}
+
+fn ask_the_vendor() -> bool {
+    true
 }
 
 /// What an import did, or on a dry run would do, with one provider's key.
@@ -417,6 +430,19 @@ pub enum ProviderKeyImportStatus {
     /// The file's part of the credential isn't enough; `detail` says what is
     /// missing.
     Incomplete,
+    /// Not stored: the vendor doesn't take this key, and `vendor` says how it
+    /// put that. `check: false` stores it anyway.
+    Refused,
+}
+
+/// What a vendor said about a key in the file, asked with a request that
+/// costs nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct VendorKeyCheck {
+    pub verdict: crate::providers::key_check::KeyVerdict,
+    /// One sentence, with the vendor's own words where it gave any. Never a
+    /// key.
+    pub message: String,
 }
 
 /// One provider's outcome in an import. Never its key.
@@ -429,6 +455,10 @@ pub struct ImportedProviderKey {
     /// Last 4 characters of the file's key, e.g. `…a1b2`.
     pub key_hint: Option<String>,
     pub detail: Option<String>,
+    /// What the vendor said about the file's key; absent when it wasn't asked
+    /// (`check: false`, or an incomplete credential).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<VendorKeyCheck>,
 }
 
 /// Response for `POST /v1/admin/providers/import-keys`. It holds no key.
@@ -495,6 +525,11 @@ pub struct PatchProviderConfigRequest {
     #[serde(default, deserialize_with = "crate::types::patch_field")]
     #[schema(value_type = Option<String>)]
     pub region: Option<Option<String>>,
+    /// What the vendor needs to know beside the key, by name: Alibaba's
+    /// `workspace_id`. It is shown back, so never a secret.
+    #[serde(default, deserialize_with = "crate::types::patch_field")]
+    #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
+    pub credentials_extra: Option<Option<std::collections::HashMap<String, String>>>,
     /// False takes the provider out of service until re-enabled.
     #[serde(default, deserialize_with = "crate::types::patch_field")]
     #[schema(value_type = Option<bool>)]
@@ -510,6 +545,7 @@ impl PatchProviderConfigRequest {
             extra_headers: self.extra_headers.clone().flatten(),
             options: self.options.clone().flatten(),
             region: self.region.clone().flatten(),
+            credentials_extra: self.credentials_extra.clone().flatten(),
             enabled: self.enabled.flatten(),
         }
     }
@@ -527,6 +563,7 @@ impl PatchProviderConfigRequest {
             extra_headers: pick(&self.extra_headers, sent.extra_headers, stored.extra_headers),
             options: pick(&self.options, sent.options, stored.options),
             region: pick(&self.region, sent.region, stored.region),
+            credentials_extra: pick(&self.credentials_extra, sent.credentials_extra, stored.credentials_extra),
             enabled: pick(&self.enabled, sent.enabled, stored.enabled),
         }
     }
@@ -562,6 +599,8 @@ pub struct ProviderConfigView {
     /// it keeps the URL in force.
     pub api_base: Option<String>,
     pub region: Option<String>,
+    /// What the vendor is told beside the key, such as Alibaba's `workspace_id`.
+    pub credentials_extra: std::collections::HashMap<String, String>,
     pub model_mapping: std::collections::HashMap<String, String>,
     /// Header names only; values can carry secrets.
     pub extra_header_names: Vec<String>,

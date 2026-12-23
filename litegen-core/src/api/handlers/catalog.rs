@@ -6,6 +6,9 @@ pub struct ListModelsQuery {
     /// Optional `image` | `video` | `model3d` filter.
     #[serde(default)]
     pub media_type: Option<String>,
+    /// Only the models of this provider, by its name in an id (`fal/…`).
+    #[serde(default)]
+    pub provider: Option<String>,
     /// List every model the gateway serves, not only the ones the caller's
     /// org pool, app access and limits allow (generations still enforce all
     /// three). The dashboard's Providers page edits the org's pool from this
@@ -24,12 +27,13 @@ pub struct ListModelsQuery {
     path = "/v1/models",
     params(
         ("media_type" = Option<String>, Query, description = "Only this medium: `image`, `video` or `model3d`."),
+        ("provider" = Option<String>, Query, description = "Only this provider's models, by its name in an id: `fal` for `fal/flux-2-pro`."),
         ("all" = Option<bool>, Query, description = "true: every model the gateway serves, including those the caller's org pool, app access or limits leave out, which generations still enforce. Default: only the models the caller may use."),
         ("available" = Option<bool>, Query, description = "true: only the models whose provider is set up for the caller (`is_available`), so a generation would reach a vendor. Default: those whose provider isn't set up too."),
     ),
     responses(
         (status = 200, description = "List of available models", body = ModelListResponse),
-        (status = 400, description = "`invalid_media_type`: `media_type` names no medium", body = ErrorResponse),
+        (status = 400, description = "`invalid_media_type`: `media_type` names no medium. `unknown_provider`: litegen has no provider by that name; the message lists them", body = ErrorResponse),
     ),
     tag = "Models"
 )]
@@ -46,6 +50,11 @@ pub async fn list_models(
             Err(_) => return super::management::bad_request("invalid_media_type", "media_type must be image, video or model3d"),
         },
     };
+    let provider = q.provider.as_deref().map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty());
+    if let Some(name) = provider.as_deref().filter(|p| !crate::management::runtime::known_provider(p)) {
+        let known = crate::management::runtime::all_provider_names().join(", ");
+        return super::management::bad_request("unknown_provider", &format!("litegen has no provider '{name}'. It has: {known}"));
+    }
     // Only the models this caller may generate with (org pool, app access,
     // and the allowlists of the limits that apply to them).
     let allowed = match crate::management::enforce::caller_model_filter(&state, key_ctx.as_ref()).await {
@@ -74,7 +83,10 @@ pub async fn list_models(
     };
     let mut reach = crate::proxy::router::Reach::new(&state.router, |p: &str| own.contains(p));
     let mut models: Vec<ModelInfo> = Vec::new();
-    for m in served.iter().filter(|m| q.all || allowed.as_ref().is_none_or(|set| set.contains(&m.id))) {
+    let wanted = |m: &&crate::capabilities::ModelSchema| {
+        (q.all || allowed.as_ref().is_none_or(|set| set.contains(&m.id))) && provider.as_ref().is_none_or(|p| *p == m.provider)
+    };
+    for m in served.iter().filter(wanted) {
         let info = project_model_info(m);
         if media_type.is_none_or(|want| info.media_type == want) {
             let is_available = reach.serves(m).await.is_ok();
@@ -83,7 +95,7 @@ pub async fn list_models(
             }
         }
     }
-    Json(ModelListResponse { object: "list".to_string(), data: models, catalog_version: state.registry.catalog_version() }).into_response()
+    Json(ModelListResponse { object: "list".to_string(), data: models, catalog_version: state.registry.catalog_version().to_string() }).into_response()
 }
 
 /// GET /v1/models/{id} — Full schema for one model, as a caller should read it.

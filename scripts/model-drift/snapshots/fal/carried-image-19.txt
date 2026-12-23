@@ -1,0 +1,804 @@
+## krea/v3/edit — active image-to-image (spec written for fal-ai/krea-3-cpu)
+{
+  "POST /fal-ai/krea-3-cpu (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9",
+              "auto"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "image_urls": {
+        "items": {
+          "_fal_ui_field": "image",
+          "type": "string"
+        },
+        "maxItems": 8,
+        "minItems": 1,
+        "type": "array"
+      },
+      "negative_prompt": {
+        "default": "",
+        "maxLength": 1024,
+        "type": "string"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "default": "",
+        "maxLength": 5000,
+        "type": "string"
+      },
+      "reasoning_level": {
+        "default": "medium",
+        "enum": [
+          "medium",
+          "high",
+          "ultra"
+        ],
+        "type": "string"
+      },
+      "regional_edit": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "regions": {
+        "items": {
+          "properties": {
+            "height": {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            },
+            "image_idx": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\s@]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "note": {
+              "default": "",
+              "maxLength": 5000,
+              "type": "string"
+            },
+            "width": {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            },
+            "x": {
+              "exclusiveMaximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "y": {
+              "exclusiveMaximum": 1,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "image_idx",
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "type": "object"
+        },
+        "maxItems": 24,
+        "type": "array"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## krea/v3/text-to-image — active text-to-image (spec written for fal-ai/krea-3-cpu/text-to-image)
+{
+  "POST /fal-ai/krea-3-cpu/text-to-image (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9",
+              "auto"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "negative_prompt": {
+        "default": "",
+        "maxLength": 1024,
+        "type": "string"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 5000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "reasoning_level": {
+        "default": "medium",
+        "enum": [
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## microsoft/mai-image-2.7/flash/edit — active image-to-image (spec written for fal-ai/mai-image-2.7/flash/edit)
+{
+  "POST /fal-ai/mai-image-2.7/flash/edit (application/json)": {
+    "properties": {
+      "background": {
+        "default": "opaque",
+        "enum": [
+          "opaque",
+          "transparent"
+        ],
+        "type": "string"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "portrait_4_3",
+              "landscape_4_3",
+              "portrait_3_2",
+              "landscape_3_2",
+              "portrait_16_9",
+              "landscape_16_9"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "minItems": 1,
+        "type": "array"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1K",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## microsoft/mai-image-2.7/flash/text-to-image — active text-to-image (spec written for fal-ai/mai-image-2.7/flash)
+{
+  "POST /fal-ai/mai-image-2.7/flash (application/json)": {
+    "properties": {
+      "background": {
+        "default": "opaque",
+        "enum": [
+          "opaque",
+          "transparent"
+        ],
+        "type": "string"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "portrait_4_3",
+              "landscape_4_3",
+              "portrait_3_2",
+              "landscape_3_2",
+              "portrait_16_9",
+              "landscape_16_9"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "square_hd"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1K",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## minimax/h3-image/edit — active image-to-image (spec written for fal-ai/minimax-h3-image-cpu/edit)
+{
+  "POST /fal-ai/minimax-h3-image-cpu/edit (application/json)": {
+    "properties": {
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9",
+              "auto"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 16,
+        "minItems": 1,
+        "type": "array"
+      },
+      "loras": {
+        "items": {
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "scale": {
+              "default": 1,
+              "maximum": 4,
+              "minimum": 0,
+              "type": "number"
+            },
+            "weight_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "maxItems": 4,
+        "type": "array"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp",
+          "jpg"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## minimax/h3-image/highspeed/edit — active image-to-image (spec written for fal-ai/minimax-h3-image-cpu/highspeed/edit)
+{
+  "POST /fal-ai/minimax-h3-image-cpu/highspeed/edit (application/json)": {
+    "properties": {
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9",
+              "auto"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 16,
+        "minItems": 1,
+        "type": "array"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp",
+          "jpg"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## minimax/h3-image/highspeed/text-to-image — active text-to-image (spec written for fal-ai/minimax-h3-image-cpu/highspeed)
+{
+  "POST /fal-ai/minimax-h3-image-cpu/highspeed (application/json)": {
+    "properties": {
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": {
+          "height": 2048,
+          "width": 2048
+        }
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp",
+          "jpg"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## minimax/h3-image/text-to-image — active text-to-image (spec written for fal-ai/minimax-h3-image-cpu)
+{
+  "POST /fal-ai/minimax-h3-image-cpu (application/json)": {
+    "properties": {
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": {
+          "height": 2048,
+          "width": 2048
+        }
+      },
+      "loras": {
+        "items": {
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "scale": {
+              "default": 1,
+              "maximum": 4,
+              "minimum": 0,
+              "type": "number"
+            },
+            "weight_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "maxItems": 4,
+        "type": "array"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp",
+          "jpg"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}

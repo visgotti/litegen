@@ -59,13 +59,17 @@ corporate egress proxy). Every API call goes there: submits, polls,
 cancels and health checks. The key is never sent to a host the operator
 didn't configure:
 
-- **fal** takes one `api_base` for its queue (video and 3D) and its sync
-  host (images): fal's own queue host means fal's sync host for images, and
-  any other base is used for both. Its health check reads fal's Platform
-  API, which a proxy may not serve: set `options.platform_api_base` to have
-  it checked; without it, through a proxy, the health check reports the
-  key unchecked instead of calling `api.fal.ai`. `options.sync_api_base`
-  names the image host outright.
+- **fal** takes one `api_base` for its queue (video, 3D, FLUX 3 and 3.1 Image
+  and the image models of other vendors it resells) and its sync host (its
+  quick image models: the other FLUX models, SDXL, Recraft, Bria, background
+  removal and SAM). fal's own queue host means fal's sync host for the quick
+  ones, fal's own sync host means its queue host for the queued ones, and any
+  other base is used for both.
+  A key is checked on fal's Platform API,
+  which a proxy may not serve. Through a proxy, the check asks the proxy's
+  queue instead, never `api.fal.ai`, unless `options.platform_api_base` says
+  where the Platform API is ([Checking a key](#checking-a-key)).
+  `options.sync_api_base` names the sync host outright.
 - **BFL** answers each job with a `polling_url` on the regional host that
   holds the task. litegen follows it when it is on `api_base`'s origin or an
   https `*.bfl.ai` host, and refuses any other (a video job is then asked for
@@ -84,6 +88,49 @@ URL with `[redacted]` for its user info is refused (400
 `invalid_provider_config`). A URL in `options` is shown, kept and refused
 the same way. The user info is stored in plain text unless
 `encrypt_provider_credentials` is on ([Credentials at rest](#credentials-at-rest)).
+
+### Alibaba: the key's region and workspace
+
+An Alibaba Cloud Model Studio key works in one region only, and each region has
+[hosts](https://www.alibabacloud.com/help/en/model-studio/base-url), models and
+prices of its own. litegen takes a key for Singapore's (`ap-southeast-1`) unless
+a region is named beside it:
+
+| Beside the key | The gateway's own | An organization's, in the `credentials` it stores |
+|---|---|---|
+| Region | `region`, or `DASHSCOPE_REGION` | `region` |
+| Workspace (`llm-…`) | `credentials_extra: { workspace_id: … }`, or `DASHSCOPE_WORKSPACE` | `workspace_id` |
+
+The admin API (`PUT` or `PATCH /v1/admin/providers/alibaba`) takes `region` and `credentials_extra` too, and
+an [import](#importing-keys-from-a-file) reads both variables beside the key.
+
+Where litegen then calls, the first that applies:
+
+1. `api_base`, when it is set, whatever the region and workspace say.
+2. `https://{workspace}.{region}.maas.aliyuncs.com/api/v1`, for a named
+   workspace. Alibaba recommends it for production, HappyWan runs nowhere else,
+   and it takes larger requests: Qwen-Image's input images travel in the
+   request, which may be 128 MiB there and 16 MiB on a shared host.
+3. The host a region's workspaces share, which any key of the region works on.
+   Singapore, Beijing (`cn-beijing`), Hong Kong (`cn-hongkong`) and Virginia
+   (`us-east-1`) have one. Frankfurt (`eu-central-1`) and Tokyo
+   (`ap-northeast-1`) don't, so a key there needs its workspace.
+
+An organization names its region and workspace through the API
+(`POST /v1/orgs/{org_id}/provider-credentials`): the dashboard's form stores
+keys only. The gateway's own workspace never applies to an organization's key.
+
+Outside Singapore, know that:
+
+- litegen quotes and bills the catalog's prices, which are Singapore's
+  (International). On 2026-12-23 no region charged more for a model litegen
+  carries, and most charged 4 to 18% less, as did a Singapore workspace of the
+  Global scope
+  ([prices](https://www.alibabacloud.com/help/en/model-studio/model-pricing)).
+- A region may not have a model. PixVerse's and Vidu's run in Singapore only,
+  after you switch each on in the Model Studio console. A Virginia workspace of
+  the United States scope knows HappyWan Prime as `happywan-prime-us`
+  ([`model_mapping`](#model_mapping)).
 
 ## `extra_headers`
 
@@ -156,8 +203,8 @@ Vendor-specific settings, read only by the adapter they belong to:
 
 | Provider | Option | What it does |
 |---|---|---|
-| fal | `sync_api_base` | The host images run on (default: fal's sync host, or `api_base` when that is a proxy). |
-| fal | `platform_api_base` | fal's Platform API, which the health check reads. |
+| fal | `sync_api_base` | The host fal's quick image models run on (default: fal's sync host, or `api_base` when that is a proxy). FLUX 3 and 3.1 Image and the models it resells are queued on `api_base`, as video and 3D are. |
+| fal | `platform_api_base` | fal's Platform API, which a [key check](#checking-a-key) asks (default: fal's own; behind a proxy `api_base`, the proxy's queue is asked instead). |
 | bedrock (video) | `s3_output_uri` | The S3 prefix Nova Reel writes its videos to. |
 | bedrock (video) | `s3_api_base` | The S3 host litegen reads the finished videos from (default: the bucket's own AWS host): an S3-compatible proxy. |
 
@@ -217,6 +264,58 @@ what to do, never naming a value:
 Turning it on, and back off before a rollback, are steps in the runbook
 ([RUNBOOK.md](RUNBOOK.md#provider-credentials-at-rest)).
 
+## Checking a key
+
+`GET /health`, and an [import of keys](#importing-keys-from-a-file), show each
+key to its vendor with one request that costs nothing and starts nothing. The
+answer is one of three:
+
+- **accepted**: the vendor knows the key. A key whose account has no credit
+  left is a good key, and the message says there is none. So is a key that may
+  not do the one thing the check asks, and the message says that too.
+- **refused**: the vendor says the key is wrong, revoked or not allowed (from
+  this server's address, say). The message has its own words.
+- **unknown**: nothing was learned. No connection, no answer within 10
+  seconds, a `5xx`, a `429`, a web page or a firewall's block where the API's
+  answer should be, or an answer the vendor's docs don't explain.
+
+`GET /health` gives each provider's answer as `key`, calls it healthy when the
+key was accepted, and asks each vendor once for all the modalities it serves.
+With several `api_keys`, each check asks about the next key in the rotation.
+
+The request goes where the provider's generations go, with the same `api_base`,
+`extra_headers` and signing. So a proxy has to let the request below through,
+and a refusal can be the proxy's own.
+
+No check says whether a key may use a given model. What else each one can't
+tell:
+
+| Provider | What the check asks for | What it can't tell |
+|---|---|---|
+| alibaba | One model its region serves: `GET /models?page_no=1&page_size=1` | The balance, unless it is overdue. Another region's key is refused as a wrong one is |
+| bedrock | One asynchronous job: `GET /async-invoke?maxResults=1`, in us-west-2, where its models run | Whether the credential may run a model. One without `bedrock:ListAsyncInvokes` is accepted, with a note |
+| bfl | The credits: `GET /v1/credits` | |
+| bytedance | One video task: `GET /contents/generations/tasks?page_num=1&page_size=1` | The balance, unless it is overdue |
+| fal | The price of one endpoint, on fal's Platform API: `GET /v1/models/pricing`. Through a proxy with no `platform_api_base`, a request that can't exist, on the queue: `GET /fal-ai/trellis/requests/00000000-0000-0000-0000-000000000000/status` | The balance, unless fal has locked the account over it |
+| google | One model: `GET /v1beta/models?pageSize=1` | The balance, unless prepaid credit has run out. A key made in the last minute can be refused: Google takes up to a minute to turn it on |
+| hunyuan | A video job that can't exist: `DescribeHunyuanToVideoJob`, for job `0` | Whether the account has bought the service. A credential without `vclm:DescribeHunyuanToVideoJob` is accepted, with a note |
+| ideogram | The custom models it owns: `GET /models?scope=owned` | The balance |
+| kling | The last day's resource packages: `GET /account/costs` | A pay-as-you-go balance, unless it is in arrears. Kling takes one such request a second, so a second one right after can be unknown |
+| leonardo | Whose key it is: `GET /me` | The balance |
+| luma | The credits: `GET /credits` | |
+| meshy | The balance: `GET /openapi/v2/balance` | A credit limit set on the key, and whether the plan may create tasks (the Free plan mostly may not). A key without `account:balance:read` is accepted, with a note |
+| minimax | One video task: `GET /v2/query/video_generation?page_num=1&page_size=1` | The balance, which takes a MiniMax Admin Key |
+| openai | The models it may use: `GET /v1/models` | The balance and any spend limit. A restricted key without `api.model.read` is accepted, with a note |
+| pixellab | The balance: `GET /balance` | |
+| pixverse | The balance: `GET /openapi/v2/account/balance` | |
+| recraft | Whose key it is, with the balance: `GET /v1/users/me` | |
+| replicate | Whose token it is: `GET /v1/account` | The balance |
+| runway | The organization, with its balance: `GET /v1/organization` | |
+| tokenhub | The models it serves: `GET /v1/models` | The balance, unless it is in arrears, and a limit set on the key |
+| tripo | The balance: `GET /v3/account/balance` | |
+| vidu | The credits: `GET /ent/v2/credits` | |
+| xai | What the key may do: `GET /v1/api-key` | The balance, which takes a Management API key |
+
 ## Importing keys from a file
 
 `POST /v1/admin/providers/import-keys`, or the MCP tool `import_provider_keys`
@@ -253,9 +352,11 @@ curl -X POST http://localhost:4000/v1/admin/providers/import-keys \
 {
   "file": "/home/me/keys/litegen.env", "dry_run": true,
   "data": [
-    { "provider": "fal", "status": "imported", "variables": ["FAL_KEY"], "key_hint": "…9c1e", "detail": null },
+    { "provider": "fal", "status": "imported", "variables": ["FAL_KEY"], "key_hint": "…9c1e", "detail": null,
+      "vendor": { "verdict": "accepted", "message": "fal accepted the key" } },
     { "provider": "openai", "status": "kept", "variables": ["OPENAI_API_KEY"], "key_hint": "…a1b2",
-      "detail": "another key (…77f0) is stored: overwrite: true replaces it" }
+      "detail": "another key (…77f0) is stored: overwrite: true replaces it",
+      "vendor": { "verdict": "refused", "message": "OpenAI refused the key (HTTP 401): Incorrect API key provided" } }
   ],
   "unmatched": ["MY_RUNWAY_THING"], "other_variables": 4, "unreadable_lines": 0, "warnings": []
 }
@@ -268,6 +369,14 @@ curl -X POST http://localhost:4000/v1/admin/providers/import-keys \
 | `providers` | Imports only these. |
 | `variables` | Says whose key a variable holds when its name doesn't: `{ "MY_RUNWAY_THING": "runway" }`, or `"bedrock.key_id"` and `"bedrock.key_secret"` for a key pair. |
 | `overwrite` | Replaces a different key that is already stored. Without it the stored key is kept. |
+| `check` | On unless `false`: shows each key to its vendor first, with a request that costs nothing, on a dry run too. |
+
+**A key its vendor refuses is not stored** (`status: refused`), so a mistyped
+key never replaces one that works. `vendor` has the verdict and the vendor's own
+words. Every key of a pool is asked about, and one refused key refuses the pool.
+A vendor that can't be asked (`verdict: unknown`: no connection, or it is down)
+stops nothing. A key for another region is refused like a wrong one: set the
+region or `api_base` beside it, or import with `check: false`.
 
 **What the file may be:**
 
@@ -279,7 +388,8 @@ Variables go by the names litegen starts from (the
 [variable reference](../README.md#environment-variable-reference) and
 `LITEGEN__PROVIDERS__…`), and by those the vendors' SDKs and LiteLLM read where
 they differ (`GEMINI_API_KEY`, `RUNWAYML_API_SECRET`, `LUMAAI_API_KEY`, …). A
-provider's region and `api_base` come with its key when the file sets them.
+provider's region and `api_base` come with its key when the file sets them,
+and so does Alibaba's workspace (`DASHSCOPE_WORKSPACE`).
 `AWS_ACCESS_KEY_ID` is never taken for Bedrock's unasked, since that name holds
 any AWS credential: map it.
 

@@ -6,6 +6,9 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.patch_provider_config_request_credentials_extra_type_0 import (
+        PatchProviderConfigRequestCredentialsExtraType0,
+    )
     from ..models.patch_provider_config_request_extra_headers_type_0 import (
         PatchProviderConfigRequestExtraHeadersType0,
     )
@@ -29,6 +32,9 @@ class PatchProviderConfigRequest:
             api_base (Union[None, Unset, str]):
             api_key (Union[None, Unset, str]):
             api_keys (Union[None, Unset, str]):
+            credentials_extra (Union['PatchProviderConfigRequestCredentialsExtraType0', None, Unset]): What the vendor needs
+                to know beside the key, by name: Alibaba's
+                `workspace_id`. It is shown back, so never a secret.
             enabled (Union[None, Unset, bool]): False takes the provider out of service until re-enabled.
             extra_headers (Union['PatchProviderConfigRequestExtraHeadersType0', None, Unset]):
             key_id (Union[None, Unset, str]):
@@ -41,6 +47,9 @@ class PatchProviderConfigRequest:
     api_base: Union[None, Unset, str] = UNSET
     api_key: Union[None, Unset, str] = UNSET
     api_keys: Union[None, Unset, str] = UNSET
+    credentials_extra: Union[
+        "PatchProviderConfigRequestCredentialsExtraType0", None, Unset
+    ] = UNSET
     enabled: Union[None, Unset, bool] = UNSET
     extra_headers: Union["PatchProviderConfigRequestExtraHeadersType0", None, Unset] = (
         UNSET
@@ -55,6 +64,9 @@ class PatchProviderConfigRequest:
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        from ..models.patch_provider_config_request_credentials_extra_type_0 import (
+            PatchProviderConfigRequestCredentialsExtraType0,
+        )
         from ..models.patch_provider_config_request_extra_headers_type_0 import (
             PatchProviderConfigRequestExtraHeadersType0,
         )
@@ -79,6 +91,16 @@ class PatchProviderConfigRequest:
             api_keys = UNSET
         else:
             api_keys = self.api_keys
+
+        credentials_extra: Union[Dict[str, Any], None, Unset]
+        if isinstance(self.credentials_extra, Unset):
+            credentials_extra = UNSET
+        elif isinstance(
+            self.credentials_extra, PatchProviderConfigRequestCredentialsExtraType0
+        ):
+            credentials_extra = self.credentials_extra.to_dict()
+        else:
+            credentials_extra = self.credentials_extra
 
         enabled: Union[None, Unset, bool]
         if isinstance(self.enabled, Unset):
@@ -135,6 +157,8 @@ class PatchProviderConfigRequest:
             field_dict["api_key"] = api_key
         if api_keys is not UNSET:
             field_dict["api_keys"] = api_keys
+        if credentials_extra is not UNSET:
+            field_dict["credentials_extra"] = credentials_extra
         if enabled is not UNSET:
             field_dict["enabled"] = enabled
         if extra_headers is not UNSET:
@@ -154,6 +178,9 @@ class PatchProviderConfigRequest:
 
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
+        from ..models.patch_provider_config_request_credentials_extra_type_0 import (
+            PatchProviderConfigRequestCredentialsExtraType0,
+        )
         from ..models.patch_provider_config_request_extra_headers_type_0 import (
             PatchProviderConfigRequestExtraHeadersType0,
         )
@@ -189,6 +216,30 @@ class PatchProviderConfigRequest:
             return cast(Union[None, Unset, str], data)
 
         api_keys = _parse_api_keys(d.pop("api_keys", UNSET))
+
+        def _parse_credentials_extra(
+            data: object,
+        ) -> Union["PatchProviderConfigRequestCredentialsExtraType0", None, Unset]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                credentials_extra_type_0 = (
+                    PatchProviderConfigRequestCredentialsExtraType0.from_dict(data)
+                )
+
+                return credentials_extra_type_0
+            except:  # noqa: E722
+                pass
+            return cast(
+                Union["PatchProviderConfigRequestCredentialsExtraType0", None, Unset],
+                data,
+            )
+
+        credentials_extra = _parse_credentials_extra(d.pop("credentials_extra", UNSET))
 
         def _parse_enabled(data: object) -> Union[None, Unset, bool]:
             if data is None:
@@ -278,6 +329,7 @@ class PatchProviderConfigRequest:
             api_base=api_base,
             api_key=api_key,
             api_keys=api_keys,
+            credentials_extra=credentials_extra,
             enabled=enabled,
             extra_headers=extra_headers,
             key_id=key_id,

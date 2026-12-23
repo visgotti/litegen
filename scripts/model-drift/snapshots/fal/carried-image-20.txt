@@ -1,0 +1,814 @@
+## fal-ai/hunyuan-image/v3/instruct/text-to-image — active text-to-image (spec written for fal-ai/hunyuan-image-3-instruct-gpu)
+{
+  "POST /fal-ai/hunyuan-image-3-instruct-gpu (application/json)": {
+    "properties": {
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "guidance_scale": {
+        "default": 3.5,
+        "exclusiveMinimum": 1,
+        "maximum": 20,
+        "type": "number"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "auto",
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## krea/v2/large/text-to-image — active text-to-image (spec written for fal-ai/krea/v2/large/text-to-image)
+{
+  "POST /fal-ai/krea/v2/large/text-to-image (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "aspect_ratio": {
+        "default": "1:1",
+        "enum": [
+          "1:1",
+          "4:3",
+          "3:2",
+          "16:9",
+          "2.35:1",
+          "4:5",
+          "3:4",
+          "2:3",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "complexity": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": -100,
+        "type": "integer"
+      },
+      "creativity": {
+        "default": "medium",
+        "enum": [
+          "raw",
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_style_references": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "image_url": {
+              "type": "string"
+            },
+            "strength": {
+              "default": 1,
+              "maximum": 2,
+              "minimum": -2,
+              "type": "number"
+            }
+          },
+          "required": [
+            "image_url"
+          ],
+          "type": "object"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "intensity": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": -100,
+        "type": "integer"
+      },
+      "moodboards": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            "strength": {
+              "default": 0.23,
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "maxItems": 1,
+        "type": "array"
+      },
+      "movement": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": -100,
+        "type": "integer"
+      },
+      "prompt": {
+        "maxLength": 5000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "styles": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "pattern": "^[^/\\\\:\\x00-\\x1f\\x7f]{1,128}$",
+              "type": "string"
+            },
+            "strength": {
+              "default": 1,
+              "maximum": 2,
+              "minimum": -2,
+              "type": "number"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "maxItems": 10,
+        "type": "array"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## krea/v2/medium/text-to-image — active text-to-image (spec written for fal-ai/krea/v2/medium/text-to-image)
+{
+  "POST /fal-ai/krea/v2/medium/text-to-image (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "aspect_ratio": {
+        "default": "1:1",
+        "enum": [
+          "1:1",
+          "4:3",
+          "3:2",
+          "16:9",
+          "2.35:1",
+          "4:5",
+          "3:4",
+          "2:3",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "complexity": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": -100,
+        "type": "integer"
+      },
+      "creativity": {
+        "default": "medium",
+        "enum": [
+          "raw",
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_style_references": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "image_url": {
+              "type": "string"
+            },
+            "strength": {
+              "default": 1,
+              "maximum": 2,
+              "minimum": -2,
+              "type": "number"
+            }
+          },
+          "required": [
+            "image_url"
+          ],
+          "type": "object"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "intensity": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": -100,
+        "type": "integer"
+      },
+      "moodboards": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            "strength": {
+              "default": 0.23,
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "maxItems": 1,
+        "type": "array"
+      },
+      "movement": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": -100,
+        "type": "integer"
+      },
+      "prompt": {
+        "maxLength": 5000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "styles": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "pattern": "^[^/\\\\:\\x00-\\x1f\\x7f]{1,128}$",
+              "type": "string"
+            },
+            "strength": {
+              "default": 1,
+              "maximum": 2,
+              "minimum": -2,
+              "type": "number"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "maxItems": 10,
+        "type": "array"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## krea/v2/medium/turbo/text-to-image — active text-to-image (spec written for fal-ai/krea/v2/medium-turbo/text-to-image)
+{
+  "POST /fal-ai/krea/v2/medium-turbo/text-to-image (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "aspect_ratio": {
+        "default": "1:1",
+        "enum": [
+          "1:1",
+          "4:3",
+          "3:2",
+          "16:9",
+          "2.35:1",
+          "4:5",
+          "3:4",
+          "2:3",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "complexity": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": -100,
+        "type": "integer"
+      },
+      "creativity": {
+        "default": "medium",
+        "enum": [
+          "raw",
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_style_references": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "image_url": {
+              "type": "string"
+            },
+            "strength": {
+              "default": 1,
+              "maximum": 2,
+              "minimum": -2,
+              "type": "number"
+            }
+          },
+          "required": [
+            "image_url"
+          ],
+          "type": "object"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "intensity": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": -100,
+        "type": "integer"
+      },
+      "moodboards": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            "strength": {
+              "default": 0.23,
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "maxItems": 1,
+        "type": "array"
+      },
+      "movement": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": -100,
+        "type": "integer"
+      },
+      "prompt": {
+        "maxLength": 5000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "styles": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "pattern": "^[^/\\\\:\\x00-\\x1f\\x7f]{1,128}$",
+              "type": "string"
+            },
+            "strength": {
+              "default": 1,
+              "maximum": 2,
+              "minimum": -2,
+              "type": "number"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "maxItems": 10,
+        "type": "array"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## luma/agent/uni-1/v1/edit — active image-to-image (spec written for fal-ai/luma-agent/uni-1/v1/edit)
+{
+  "POST /fal-ai/luma-agent/uni-1/v1/edit (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "output_format": {
+        "anyOf": [
+          {
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 6000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "style": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "manga"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## luma/agent/uni-1/v1/max — active text-to-image (spec written for fal-ai/luma-agent/uni-1/v1/max)
+{
+  "POST /fal-ai/luma-agent/uni-1/v1/max (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "3:1",
+              "2:1",
+              "16:9",
+              "3:2",
+              "1:1",
+              "2:3",
+              "9:16",
+              "1:2",
+              "1:3"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_web_search": {
+        "default": false,
+        "type": "boolean"
+      },
+      "output_format": {
+        "anyOf": [
+          {
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 6000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 9,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "style": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "manga"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## luma/agent/uni-1/v1/max/edit — active image-to-image (spec written for fal-ai/luma-agent/uni-1/v1/max/edit)
+{
+  "POST /fal-ai/luma-agent/uni-1/v1/max/edit (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "output_format": {
+        "anyOf": [
+          {
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 6000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "style": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "manga"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## luma/agent/uni-1/v1/text-to-image — active text-to-image (spec written for fal-ai/luma-agent/uni-1/v1/text-to-image)
+{
+  "POST /fal-ai/luma-agent/uni-1/v1/text-to-image (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "3:1",
+              "2:1",
+              "16:9",
+              "3:2",
+              "1:1",
+              "2:3",
+              "9:16",
+              "1:2",
+              "1:3"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_web_search": {
+        "default": false,
+        "type": "boolean"
+      },
+      "output_format": {
+        "anyOf": [
+          {
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 6000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 9,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "style": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "manga"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}

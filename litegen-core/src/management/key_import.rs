@@ -43,6 +43,14 @@ const OTHER_NAMES: &[(&str, &str)] = &[
 /// The fields a file can set: a provider's keys, and where they work.
 const FIELDS: [&str; 6] = ["api_key", "api_keys", "key_id", "key_secret", "region", "api_base"];
 
+/// Before the name of what a vendor needs beside those: Alibaba's
+/// `credentials_extra.workspace_id`.
+const EXTRA: &str = "credentials_extra.";
+
+fn is_field(field: &str) -> bool {
+    FIELDS.contains(&field) || field.strip_prefix(EXTRA).is_some_and(|name| !name.is_empty())
+}
+
 /// Largest key file read.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
@@ -144,11 +152,12 @@ fn tree_variables(tree: &serde_json::Value) -> Vec<(String, String)> {
         return out;
     };
     for (provider, fields) in providers {
-        for (field, value) in fields.as_object().into_iter().flatten() {
-            if let Some(text) = text(value) {
-                out.push((format!("providers.{provider}.{field}"), text));
-            }
-        }
+        let of = |under: &str, fields: &Value| -> Vec<(String, String)> {
+            let named = |(field, value): (&String, &Value)| Some((format!("providers.{provider}.{under}{field}"), text(value)?));
+            fields.as_object().into_iter().flatten().filter_map(named).collect()
+        };
+        out.extend(of("", fields));
+        out.extend(of(EXTRA, &fields["credentials_extra"]));
     }
     out
 }
@@ -176,6 +185,8 @@ pub struct Found {
     pub secrets: ProviderSecrets,
     pub api_base: Option<String>,
     pub region: Option<String>,
+    /// What else the vendor needs beside the key (`credentials_extra`).
+    pub extra: Option<HashMap<String, String>>,
     /// The variables it came from, sorted.
     pub variables: Vec<String>,
     /// Why it isn't enough to call the provider with.
@@ -236,25 +247,29 @@ pub fn match_providers(variables: &[(String, String)], mapped: &HashMap<String, 
     out.unmatched.dedup();
 
     let mut references: HashMap<String, &str> = HashMap::new();
-    for ((provider, field), (_, name, value)) in chosen {
+    for ((provider, field), (_, variable, value)) in chosen {
         if value.starts_with("os.environ/") {
-            references.insert(provider.clone(), name);
-            out.providers.entry(provider).or_default().variables.push(name.to_string());
+            references.insert(provider.clone(), variable);
+            out.providers.entry(provider).or_default().variables.push(variable.to_string());
             continue;
         }
         let found = out.providers.entry(provider).or_default();
-        let value = Some(value.trim().to_string());
-        match field.as_str() {
-            "api_key" => found.secrets.api_key = value,
-            "api_keys" => found.secrets.api_keys = value,
-            "key_id" => found.secrets.key_id = value,
-            "key_secret" => found.secrets.key_secret = value,
-            "region" => found.region = value,
-            _ => found.api_base = value,
+        found.variables.push(variable.to_string());
+        let value = value.trim().to_string();
+        if let Some(name) = field.strip_prefix(EXTRA) {
+            found.extra.get_or_insert_default().insert(name.to_string(), value);
+            continue;
         }
-        found.variables.push(name.to_string());
+        match field.as_str() {
+            "api_key" => found.secrets.api_key = Some(value),
+            "api_keys" => found.secrets.api_keys = Some(value),
+            "key_id" => found.secrets.key_id = Some(value),
+            "key_secret" => found.secrets.key_secret = Some(value),
+            "region" => found.region = Some(value),
+            _ => found.api_base = Some(value),
+        }
     }
-    // A base URL or a region with no key sets nothing up.
+    // A base URL, a region or a workspace with no key sets nothing up.
     out.providers.retain(|provider, found| !found.secrets.is_empty() || references.contains_key(provider));
     for (provider, found) in &mut out.providers {
         found.variables.sort();
@@ -295,7 +310,7 @@ fn mapped_target(target: &str) -> Result<(String, String), Refusal> {
     if target == provider && takes_a_pair(provider) {
         return Err(bad("unknown_provider_field", format!("{provider} takes a key pair: map one variable to {provider}.key_id and one to {provider}.key_secret")));
     }
-    if !FIELDS.contains(&field) {
+    if !is_field(field) {
         return Err(bad("unknown_provider_field", format!("'{field}' is not a field a key file sets. It sets: {}", FIELDS.join(", "))));
     }
     Ok((provider.to_string(), field.to_string()))
@@ -307,7 +322,7 @@ fn mapped_target(target: &str) -> Result<(String, String), Refusal> {
 fn known_target(name: &str) -> (usize, Option<(String, String)>) {
     let path_of = |path: &str| {
         let (provider, field) = path.strip_prefix("providers.")?.split_once('.')?;
-        (runtime::known_provider(provider) && FIELDS.contains(&field)).then(|| (provider.to_string(), field.to_string()))
+        (runtime::known_provider(provider) && is_field(field)).then(|| (provider.to_string(), field.to_string()))
     };
     let ranked = OTHER_NAMES.iter().chain(VENDOR_VARIABLES).enumerate();
     if let Some((rank, (_, path))) = ranked.into_iter().find(|(_, (variable, _))| *variable == name) {
@@ -361,8 +376,8 @@ mod tests {
     }
 
     #[test]
-    fn a_base_or_region_alone_sets_nothing_up() {
-        let m = matched(&[("OPENAI_API_BASE", "https://x.example"), ("BEDROCK_REGION", "us-east-1")]);
+    fn a_base_region_or_workspace_alone_sets_nothing_up() {
+        let m = matched(&[("OPENAI_API_BASE", "https://x.example"), ("BEDROCK_REGION", "us-east-1"), ("DASHSCOPE_WORKSPACE", "llm-1")]);
         assert!(m.providers.is_empty());
         let m = matched(&[("OPENAI_API_BASE", "https://x.example"), ("OPENAI_API_KEY", "k")]);
         assert_eq!(m.providers["openai"].api_base.as_deref(), Some("https://x.example"));

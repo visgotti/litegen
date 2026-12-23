@@ -194,8 +194,8 @@ models:
     media_type: image
     display_name: Mock Inpainting Image
     description: >-
-      Inpainting with init + mask roles via multipart form, white-edits like
-      Stability. Fills exactly the edit area — the mask, the region drawn as
+      Inpainting with init + mask roles via multipart form, white edits, as
+      callers send them. Fills exactly the edit area — the mask, the region drawn as
       a mask, or where both overlap, grown by `mask_grow_px` — with #ffcd75
       and leaves every other pixel identical. Without a mask or region it
       renders a fresh image.

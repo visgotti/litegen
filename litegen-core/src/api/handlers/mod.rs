@@ -5,6 +5,7 @@ pub mod account;
 pub mod orgs;
 pub mod convert;
 pub mod management;
+pub mod uploads;
 
 pub use auth_password::{
     auth_config, csrf_token, login, logout, me, password_reset_confirm, password_reset_request,
@@ -115,7 +116,7 @@ pub fn create_router(state: Arc<AppState>) -> axum::Router {
 /// and `post_call` on the finished response.
 /// With `None` the routes are exactly as [`create_router`] makes them.
 pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::hooks::HookSet>>) -> axum::Router {
-    use axum::routing::{delete, get, patch, post};
+    use axum::routing::{delete, get, patch, post, put};
     use axum::middleware;
     use super::metrics::metrics_handler;
     use super::middleware::{auth_middleware, check_any_scope, check_generation_principal, check_scope, csrf_middleware, Scope};
@@ -197,10 +198,12 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
             csrf_middleware,
         ));
 
-    // Changing a generation: cancelling it, or its files or links
-    // (docs/storage-access.md). What a key that can make generations may do
-    // to the ones its app's owner scope lets it change.
+    // What else a key that can make generations may do: change one
+    // (cancelling it, or its files or links: docs/storage-access.md) that its
+    // app's owner scope lets it change, and make a link that takes a file to
+    // use as an input (docs/uploads.md).
     let generation_change_routes = axum::Router::new()
+        .route("/v1/uploads", post(uploads::create_upload))
         .route("/v1/generations/{id}/revoke-links", post(revoke_generation_links))
         .route("/v1/generations/{id}", delete(delete_generation).patch(cancel_generation))
         .layer(middleware::from_fn_with_state(state.mode, check_generation_principal))
@@ -445,6 +448,9 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         // A link litegen signed is its own permission, so no auth layer.
         .route("/v1/generations/{id}/assets/{index}/signed", get(get_signed_generation_asset))
         .route("/v1/refs/{token}", get(get_published_ref))
+        // An upload link is its own permission too, and its body is read by
+        // the handler, straight to disk.
+        .route("/v1/uploads/{id}", put(uploads::put_upload))
         .with_state(state.clone());
 
     // MCP (`/mcp`, `/admin/mcp`) replays every tool call through `api`, the

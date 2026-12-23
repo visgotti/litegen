@@ -8,7 +8,7 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig, VideoExtras,
+    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
     VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
@@ -312,11 +312,8 @@ impl VideoProvider for IdeogramVideoProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult { healthy: false, message: "Ideogram video provider not configured".into(), latency_ms: None };
-        }
-        HealthCheckResult { healthy: true, message: "Ideogram video provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::ideogram::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 

@@ -5,12 +5,22 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Luma's free question about a key: the account's credits.
+/// @see <https://docs.lumalabs.ai/reference/getcredits.md> (2026-12-23) — `GET /credits`, `credit_balance`: "Available
+///   credits balance in USD cents"; its example of an error is "Invalid API key is provided", with no status, and a
+///   made-up key got 403 `{"detail":"Not authenticated"}` (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("Luma", "/credits", |a| match a.body["credit_balance"].as_f64() {
+    Some(cents) => (cents <= 0.0).then(|| a.no_credit()),
+    None => a.words().is_some_and(|w| w.contains("Invalid API key")).then(|| a.refused()),
+});
 
 /// What litegen itself sends to `POST /generations/image`; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] =
@@ -330,44 +340,8 @@ impl ImageProvider for LumaImageProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Luma image provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        let start = std::time::Instant::now();
-        let creds = match self.creds() {
-            Ok(c) => c,
-            Err(_) => return HealthCheckResult { healthy: false, message: "No API key".into(), latency_ms: None },
-        };
-        let builder = match crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.get(format!("{}/generations?limit=1", self.api_base())).timeout(std::time::Duration::from_secs(10)),
-        ) {
-            Ok(b) => b,
-            Err(e) => return HealthCheckResult { healthy: false, message: e.to_string(), latency_ms: None },
-        };
-        match builder.send().await {
-            Ok(resp) if resp.status().is_success() => HealthCheckResult {
-                healthy: true,
-                message: "Luma API key valid".into(),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Ok(resp) => HealthCheckResult {
-                healthy: false,
-                message: format!("Luma returned HTTP {}", resp.status()),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Err(e) => HealthCheckResult {
-                healthy: false,
-                message: format!("Luma health check failed: {e}"),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -631,5 +605,28 @@ mod tests {
         for (ours, luma) in LUMA_IMAGE_FORMATS {
             assert!(["jpg", "png"].contains(&luma), "{ours} → {luma}");
         }
+    }
+
+    /// Both Luma adapters check a key by asking for the account's credits:
+    /// "Available credits balance in USD cents".
+    /// @see <https://docs.lumalabs.ai/reference/getcredits.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_the_accounts_credits() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        reads(
+            &[image::<LumaImageProvider>(), video::<crate::providers::video::luma::LumaProvider>()],
+            "GET /credits",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, json!({ "credit_balance": 12500.0 })), Accepted, ""),
+                (answer(200, json!({ "credit_balance": 0.0 })), Accepted, "no credit"),
+                // What a made-up key got on 2026-12-23.
+                (answer(403, json!({ "detail": "Not authenticated" })), Refused, "Not authenticated"),
+                // The reference's own example of an error, whose status it doesn't give.
+                (answer(400, json!({ "detail": "Invalid API key is provided" })), Refused, "Invalid API key is provided"),
+            ],
+        )
+        .await;
     }
 }

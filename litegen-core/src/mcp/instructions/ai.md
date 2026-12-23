@@ -4,6 +4,7 @@ More:
 - list_models holds only models your key or account allows whose provider is set up. all: true lists the rest, which a call would refuse.
 - generate_image links each finished image's file, and adds small previews; pass preview: false to skip the previews. Fetch the link to save the full-size file.
 - To edit or animate an image you just made, pass its id: reference_images: [{"type": "generation", "value": "litegen-img-…", "role": "init"}]. get_model lists a model's roles under ref_inputs.
+- To use a file on the user's machine, call create_upload, run the command it returns in a shell there, then pass {"type": "upload", "value": "<id>"} the same way. Never send a file as base64.
 - Video and 3D jobs take seconds to minutes. wait_for_generation waits up to timeout_seconds (default 45) and says when to call it again. list_generation_assets and get_generation_asset fetch a finished job's files.
 - Each model takes its own parameters: read them with get_model. With strict: false, LiteGen drops parameters a model cannot use instead of refusing the call, and says which it dropped.
 - Send idempotency_key on any generate call you might retry, so a retry never bills twice.

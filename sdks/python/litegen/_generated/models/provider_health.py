@@ -13,6 +13,7 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from dateutil.parser import isoparse
 
+from ..models.key_verdict import KeyVerdict
 from ..models.media_type import MediaType
 from ..types import UNSET, Unset
 
@@ -23,7 +24,8 @@ T = TypeVar("T", bound="ProviderHealth")
 class ProviderHealth:
     """
     Attributes:
-        healthy (bool):
+        healthy (bool): Whether the vendor took the gateway's key (`key` is `accepted`).
+        key (KeyVerdict): What a vendor said about a key.
         modality (MediaType):
         provider (str):
         last_checked (Union[None, Unset, datetime.datetime]):
@@ -32,6 +34,7 @@ class ProviderHealth:
     """
 
     healthy: bool
+    key: KeyVerdict
     modality: MediaType
     provider: str
     last_checked: Union[None, Unset, datetime.datetime] = UNSET
@@ -41,6 +44,8 @@ class ProviderHealth:
 
     def to_dict(self) -> Dict[str, Any]:
         healthy = self.healthy
+
+        key = self.key.value
 
         modality = self.modality.value
 
@@ -71,6 +76,7 @@ class ProviderHealth:
         field_dict.update(
             {
                 "healthy": healthy,
+                "key": key,
                 "modality": modality,
                 "provider": provider,
             }
@@ -88,6 +94,8 @@ class ProviderHealth:
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
         d = src_dict.copy()
         healthy = d.pop("healthy")
+
+        key = KeyVerdict(d.pop("key"))
 
         modality = MediaType(d.pop("modality"))
 
@@ -130,6 +138,7 @@ class ProviderHealth:
 
         provider_health = cls(
             healthy=healthy,
+            key=key,
             modality=modality,
             provider=provider,
             last_checked=last_checked,

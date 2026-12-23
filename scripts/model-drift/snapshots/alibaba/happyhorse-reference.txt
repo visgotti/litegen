@@ -1,0 +1,47 @@
+models: happyhorse-1.0-r2v, happyhorse-1.1-r2v
+model `string` (required)
+- `happyhorse-1.1-r2v`
+- `happyhorse-1.0-r2v`
+input `object` (required)
+prompt `string` (required)
+Input in any language is supported, with a maximum length of 5,000 non-Chinese characters or 2,500 Chinese characters; any excess is automatically truncated.
+Reference tagging: In the prompt, use the "[Image 1], [Image 2]" tags to refer to the reference images at the corresponding positions in the `media` array, in the same order as the `media` array. You must specify the exact object in the reference image, for example, "the woman in a red qipao in [Image 1]".
+media `array` (required)
+Each array element is a media object containing the `type` and `url` fields.
+- The order of character references in the `prompt` follows the array order.
+- The 1st `reference_image` in the array corresponds to [Image 1], the 2nd corresponds to [Image 2], and so on.
+type `string` (required)
+- `reference_image`: reference image.
+- Number of reference images: 1 to 9.
+url `string` (required)
+The reference image URL or Base64-encoded data.
+- Resolution: the short side must be at least 400 pixels; clear images at 720P or higher are recommended. Avoid passing in images that are too small, blurry, or over-compressed, as this affects the result.
+- File size: no larger than 20 MB.
+1. Public URL:
+2. A Base64-encoded image string:
+- Data format: `data:{MIME_type};base64,{base64_data}`.
+Format: `data:{MIME_type};base64,{base64_data}`.
+- {base64_data}: The string obtained by Base64-encoding the image file.
+parameters `object` (optional)
+resolution `string` (optional)
+- `480P`: Not supported by happyhorse-1.0-r2v.
+- `720P`
+- `1080P`: Default value.
+ratio `string` (optional)
+- `16:9`: Default value.
+- `9:16`
+- `3:4`
+- `4:3`
+- `4:5`
+- `5:4`
+- `1:1`
+- `9:21`
+- `21:9`
+duration `integer` (optional)
+Value range: an integer between `3~15`.
+Default value: `5`.
+watermark `boolean` (optional)
+- `true`: Default value, add the watermark.
+- `false`: Do not add the watermark.
+seed`integer`(optional)
+The random seed, with a value range of `[0, 2147483647]`.

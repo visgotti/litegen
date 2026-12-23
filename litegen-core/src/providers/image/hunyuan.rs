@@ -7,8 +7,8 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{tc3, AuthSpec, ProviderCredentials};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, GenerationOutput, HealthCheckResult, ImageExtras, ImageProvider,
-    ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, CredentialPool, GenerationOutput, ImageExtras, ImageProvider,
+    KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
 
@@ -351,15 +351,8 @@ impl ImageProvider for HunyuanImageProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Hunyuan provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "Hunyuan provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::video::hunyuan::check_key(&self.client, self.config.as_ref(), self.creds()).await
     }
 }
 

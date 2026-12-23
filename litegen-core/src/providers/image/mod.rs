@@ -1,5 +1,5 @@
+pub mod alibaba;
 pub mod openai;
-pub mod stability;
 pub mod replicate;
 pub mod google;
 pub mod bedrock;
@@ -18,6 +18,7 @@ pub mod runway;
 pub mod tokenhub;
 pub mod tripo;
 pub mod vidu;
+pub mod xai;
 pub mod mock;
 pub mod visual_mock;
 

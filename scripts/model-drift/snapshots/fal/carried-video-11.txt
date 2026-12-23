@@ -1,0 +1,646 @@
+## fal-ai/veo3.1/fast — active text-to-video
+{
+  "POST /fal-ai/veo3.1/fast (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": "8s",
+        "enum": [
+          "4s",
+          "6s",
+          "8s"
+        ],
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/veo3.1/fast/first-last-frame-to-video — active image-to-video
+{
+  "POST /fal-ai/veo3.1/fast/first-last-frame-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": "8s",
+        "enum": [
+          "4s",
+          "6s",
+          "8s"
+        ],
+        "type": "string"
+      },
+      "first_frame_url": {
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "last_frame_url": {
+        "type": "string"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "first_frame_url",
+      "last_frame_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/veo3.1/fast/image-to-video — active image-to-video
+{
+  "POST /fal-ai/veo3.1/fast/image-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": "8s",
+        "enum": [
+          "4s",
+          "6s",
+          "8s"
+        ],
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/veo3.1/fast/reference-to-video — active image-to-video
+{
+  "POST /fal-ai/veo3.1/fast/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "const": "8s",
+        "default": "8s",
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/veo3.1/lite — active text-to-video
+{
+  "POST /fal-ai/veo3.1/lite (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": "8s",
+        "enum": [
+          "4s",
+          "6s",
+          "8s"
+        ],
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/veo3.1/lite/first-last-frame-to-video — active image-to-video
+{
+  "POST /fal-ai/veo3.1/lite/first-last-frame-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": "8s",
+        "enum": [
+          "4s",
+          "6s",
+          "8s"
+        ],
+        "type": "string"
+      },
+      "first_frame_url": {
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "last_frame_url": {
+        "type": "string"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "first_frame_url",
+      "last_frame_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/veo3.1/lite/image-to-video — active image-to-video
+{
+  "POST /fal-ai/veo3.1/lite/image-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": "8s",
+        "enum": [
+          "4s",
+          "6s",
+          "8s"
+        ],
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/veo3.1/reference-to-video — active image-to-video
+{
+  "POST /fal-ai/veo3.1/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "const": "8s",
+        "default": "8s",
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}

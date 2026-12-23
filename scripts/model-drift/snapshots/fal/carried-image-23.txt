@@ -1,0 +1,811 @@
+## fal-ai/krea-2/turbo — active text-to-image
+{
+  "POST /fal-ai/krea-2/turbo (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "acceleration": {
+        "default": "none",
+        "enum": [
+          "none",
+          "regular"
+        ],
+        "type": "string"
+      },
+      "enable_prompt_expansion": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "square_hd"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 5000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/krea-2/turbo/style — active text-to-image
+{
+  "POST /fal-ai/krea-2/turbo/style (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "acceleration": {
+        "default": "none",
+        "enum": [
+          "none",
+          "regular"
+        ],
+        "type": "string"
+      },
+      "enable_prompt_expansion": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "square_hd"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 5000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 3,
+        "minItems": 1,
+        "type": "array"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "style_scale": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 0,
+        "type": "number"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt",
+      "reference_image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/z-image/base — active text-to-image (spec written for fal-ai/z-image-base/base)
+{
+  "POST /fal-ai/z-image-base/base (application/json)": {
+    "properties": {
+      "acceleration": {
+        "default": "regular",
+        "enum": [
+          "none",
+          "regular",
+          "high"
+        ],
+        "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "guidance_scale": {
+        "default": 4,
+        "maximum": 20,
+        "minimum": 1,
+        "type": "number"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "landscape_4_3"
+      },
+      "negative_prompt": {
+        "default": "",
+        "type": "string"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "num_inference_steps": {
+        "default": 28,
+        "maximum": 50,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## google/nano-banana-3/segment — active image-to-image (spec written for fal-ai/nano-banana-3/segment)
+{
+  "POST /fal-ai/nano-banana-3/segment (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto",
+              "21:9",
+              "16:9",
+              "3:2",
+              "4:3",
+              "5:4",
+              "1:1",
+              "4:5",
+              "3:4",
+              "2:3",
+              "9:16",
+              "4:1",
+              "1:4",
+              "8:1",
+              "1:8"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "auto"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "marked_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "objects": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "placement": {
+        "default": "original",
+        "enum": [
+          "original",
+          "centered"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "default": "",
+        "maxLength": 50000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "2K",
+        "enum": [
+          "1K",
+          "2K",
+          "4K",
+          "8K"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "thinking_level": {
+        "anyOf": [
+          {
+            "enum": [
+              "minimal",
+              "medium",
+              "high"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "medium"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## google/nano-banana-3/upsample — active image-to-image (spec written for fal-ai/nano-banana-3/upsample)
+{
+  "POST /fal-ai/nano-banana-3/upsample (application/json)": {
+    "properties": {
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 14,
+        "minItems": 1,
+        "type": "array"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "resolution": {
+        "default": "2K",
+        "enum": [
+          "2K",
+          "4K",
+          "8K"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## ideogram/vector/image-to-vector — active image-to-image (spec written for fal-ai/ideogram-vector/image-to-vector)
+{
+  "POST /fal-ai/ideogram-vector/image-to-vector (application/json)": {
+    "properties": {
+      "image_url": {
+        "type": "string"
+      },
+      "mode": {
+        "default": "default",
+        "enum": [
+          "default",
+          "simple"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## topaz/upscale/image/generative — active image-to-image (spec written for fal-ai/topaz/upscale/image/generative)
+{
+  "POST /fal-ai/topaz/upscale/image/generative (application/json)": {
+    "properties": {
+      "autoprompt": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "creativity": {
+        "anyOf": [
+          {
+            "maximum": 6,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "crop_to_fill": {
+        "default": false,
+        "type": "boolean"
+      },
+      "denoise": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "detail": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enhancement_strength": {
+        "anyOf": [
+          {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "face_enhancement": {
+        "default": true,
+        "type": "boolean"
+      },
+      "face_enhancement_creativity": {
+        "default": 0,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "face_enhancement_strength": {
+        "default": 0.8,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "image_url": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "model": {
+        "default": "Wonder 3",
+        "enum": [
+          "Wonder 4",
+          "Wonder 3.5",
+          "Wonder 3",
+          "Wonder 2",
+          "Wonder",
+          "Recover 3",
+          "Standard MAX",
+          "Redefine",
+          "Recovery V2",
+          "Recovery"
+        ],
+        "type": "string"
+      },
+      "output_format": {
+        "default": "jpeg",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sharpen": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "subject_detection": {
+        "default": "All",
+        "enum": [
+          "All",
+          "Foreground",
+          "Background"
+        ],
+        "type": "string"
+      },
+      "texture": {
+        "anyOf": [
+          {
+            "maximum": 5,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "upscale_factor": {
+        "default": 2,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "number"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## topaz/upscale/image/precision — active image-to-image (spec written for fal-ai/topaz/upscale/image/precision)
+{
+  "POST /fal-ai/topaz/upscale/image/precision (application/json)": {
+    "properties": {
+      "crop_to_fill": {
+        "default": false,
+        "type": "boolean"
+      },
+      "denoise": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "face_enhancement": {
+        "default": true,
+        "type": "boolean"
+      },
+      "face_enhancement_creativity": {
+        "default": 0,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "face_enhancement_strength": {
+        "default": 0.8,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "fix_compression": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "model": {
+        "default": "Standard V2",
+        "enum": [
+          "Standard V2",
+          "High Fidelity V3",
+          "High Fidelity V2",
+          "Low Resolution V2",
+          "CGI",
+          "Text Refine",
+          "Faces"
+        ],
+        "type": "string"
+      },
+      "output_format": {
+        "default": "jpeg",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "type": "string"
+      },
+      "sharpen": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "strength": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0.01,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "subject_detection": {
+        "default": "All",
+        "enum": [
+          "All",
+          "Foreground",
+          "Background"
+        ],
+        "type": "string"
+      },
+      "upscale_factor": {
+        "default": 2,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "number"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}

@@ -1,46 +1,39 @@
 // Fal.ai video generation provider
 // API Reference: https://fal.ai/docs/documentation/model-apis/inference/queue
 // Queue API: POST https://queue.fal.run/{endpoint} → poll status → fetch result
-// Carried models: LTX Video, LTX-2.3, LTX-2.5 (Pro, Fast), FLUX 3 video (standard, drafts, Max,
-// extend) and FLUX 3.1 video (and its fast mode)
+// Carried models: `MODELS` (fal/models.rs), one entry per catalog row: Lightricks' LTX, Black Forest Labs' FLUX 3 and 3.1, and the
+// models fal resells from ByteDance, Kling, Google, Alibaba, MiniMax, PixVerse, Vidu, xAI, Meta, Luma, Sand AI,
+// Kandinsky Lab, HeyGen and TBC.
 
 use crate::providers::auth::Authorize;
 use async_trait::async_trait;
 use reqwest::Client;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-use crate::capabilities::ModelSchema;
+use crate::capabilities::{ModelSchema, ParamSpec};
 use crate::proxy::materializer::{MaterializedRef, MaterializedRequest, MaterializedRefForm};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
+    ApiKeyPool, BaseGenerationRequest, ProviderError, ProviderInstanceConfig,
     CancelOutcome, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::providers::model3d::fal::{
-    fal_error_message, needs_retry, platform_key_check, queue_app, same_origin_url, transient, QueueReply,
+    fal_error_message, needs_retry, queue_app, same_origin_url, transient, QueueReply,
 };
 use crate::types::*;
 
+mod models;
+use models::{Endpoint, FalModel, Length, References, Resolution, SourceClip, Tiers, MODELS};
+
 /// What litegen itself sends in a submit body; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] = &[
-    "prompt", "duration", "resolution", "fps", "aspect_ratio", "seed", "image_url", "start_image_url", "end_image_url",
-    "keyframes", "image_urls", "video_url",
+    "prompt", "negative_prompt", "duration", "num_frames", "frames_per_second", "resolution", "upscale_factor", "fps", "aspect_ratio", "seed", "loop",
+    "image_url", "start_image_url", "first_frame_url", "first_image_url", "end_image_url", "last_frame_url",
+    "keyframes", "image_urls", "reference_image_urls", "image_references", "video_url",
 ];
 
-/// FLUX 3's clip lengths: "duration … 5 … 20", in whole seconds.
-/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/keyframes-to-video> (2026-11-04)
-const FLUX_3_SECONDS: &[u32] = &[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-
-/// FLUX 3's keyframe clock.
-/// @see <https://docs.bfl.ml/cookbook/video_start_from_images.md> — Verbatim: "`frame_index` is a
-///   position at 24 fps, so frame 0 opens the clip" and "Every `frame_index` must fit within
-///   `duration × 24`, and all must be unique." (2026-11-04)
-const FLUX_3_FPS: u32 = 24;
-
-/// Fal.ai video generation provider.
-///
-/// Routes to model-specific Fal endpoints for LTX Video, LTX-2.3, LTX-2.5,
-/// FLUX 3 and FLUX 3.1.
+/// Fal.ai video generation provider: each catalog row's endpoints and fields
+/// are its entry in [`MODELS`].
 ///
 /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> — Verbatim: "The request
 ///   moves through three states before completion" (`IN_QUEUE`, `IN_PROGRESS`, `COMPLETED`); an
@@ -55,157 +48,42 @@ pub struct FalVideoProvider {
     auth: crate::providers::auth::AuthSpec,
 }
 
-/// What a given fal endpoint's input schema actually accepts.
-///
-/// fal endpoints are per-model, and their schemas differ sharply — sending a
-/// field the schema does not define is not harmless. LTX Video's base endpoint
-/// takes no `duration` or `aspect_ratio`; LTX-2.3 and FLUX 3 take both, only
-/// the LTX-2 models take `fps`, and FLUX 3's drafts take no `resolution`. FLUX
-/// 3 also has first-last and keyframe endpoints, each with its own image
-/// fields, FLUX 3.1 a reference endpoint, and FLUX 3 extend-video a clip to
-/// continue.
-///
-/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id={id}>
-///   — each endpoint publishes its own OpenAPI document.
-struct EndpointSpec {
-    /// Endpoint used when no reference image is supplied: for a model that
-    /// continues a clip (`source`), its one endpoint.
-    text_to_video: &'static str,
-    /// Endpoint used when a reference image is supplied, if the model has a
-    /// distinct image-to-video variant.
-    image_to_video: &'static str,
-    /// The endpoint a first and a last frame go to, as `start_image_url` and
-    /// `end_image_url`. `None` when the model has none.
-    first_last_to_video: Option<&'static str>,
-    /// Whether `image_to_video` takes a last frame, as `end_image_url`.
-    end_image_on_image_to_video: bool,
-    /// The endpoint keyframes go to, as `keyframes` `[{frame_index,
-    /// image_url}]` counted at `keyframe_fps`. `None` when the model has none.
-    keyframes_to_video: Option<&'static str>,
-    /// The endpoint reference images go to, as one `image_urls` list. `None`
-    /// when the model has none.
-    reference_to_video: Option<&'static str>,
-    /// The source clip an `extend` model continues, sent as `video_url`.
-    source: Option<SourceClip>,
-    keyframe_fps: u32,
-    /// The resolutions fal prices on the first-last and keyframe endpoints,
-    /// when fewer than on text and image. Empty when they are the same.
-    framed_resolutions: &'static [&'static str],
-    supports_prompt: bool,
-    supports_duration: bool,
-    supports_aspect_ratio: bool,
-    /// The discrete `duration` values (seconds) the endpoint accepts, sent as
-    /// an integer; any other value is rejected before submitting. Empty =
-    /// forward `duration_seconds` unchanged (when `supports_duration`).
-    duration_values: &'static [u32],
-    /// Whether the endpoint takes `resolution` (forwarded as given).
-    supports_resolution: bool,
-    /// The `fps` values the endpoint accepts; any other value is rejected
-    /// before submitting. Empty = the endpoint takes no `fps`.
-    fps_values: &'static [u32],
-    /// What a longer clip is limited to. `None` when length sets no limit.
-    long_clips: Option<LongClips>,
-}
-
-/// A clip an endpoint continues: an MP4 of at most this many bytes. How long
-/// it may be, where fal says, is the row's `max_duration_s`, checked before
-/// anything is reserved.
-struct SourceClip {
-    max_bytes: u64,
-}
-
-/// The only resolutions and frame rates an endpoint makes a clip of more than
-/// `over` seconds at.
-struct LongClips {
-    over: u32,
-    resolutions: &'static [&'static str],
-    fps: &'static [u32],
-}
-
-/// What the arms below leave out: no last frame, keyframes, references or
-/// source clip, and no field but the prompt.
-const PLAIN: EndpointSpec = EndpointSpec {
-    text_to_video: "",
-    image_to_video: "",
-    first_last_to_video: None,
-    end_image_on_image_to_video: false,
-    keyframes_to_video: None,
-    reference_to_video: None,
-    source: None,
-    keyframe_fps: 0,
-    framed_resolutions: &[],
-    supports_prompt: true,
-    supports_duration: false,
-    supports_aspect_ratio: false,
-    duration_values: &[],
-    supports_resolution: false,
-    fps_values: &[],
-    long_clips: None,
-};
-
-/// FLUX 3's and 3.1's shared fields: a length of 5 to 20 s, a resolution and
-/// an aspect ratio.
-const FLUX_3: EndpointSpec =
-    EndpointSpec { supports_duration: true, supports_aspect_ratio: true, duration_values: FLUX_3_SECONDS, supports_resolution: true, ..PLAIN };
-
-/// LTX-2.5's shared fields. The last frame goes to image-to-video as
-/// `end_image_url`.
-const LTX_2_5: EndpointSpec =
-    EndpointSpec { end_image_on_image_to_video: true, supports_duration: true, supports_aspect_ratio: true, supports_resolution: true, ..PLAIN };
-
-/// The endpoint shape a request's images choose ([`FalVideoProvider::route`]).
+/// What the images a request sends ask for, which chooses its endpoint
+/// ([`FalVideoProvider::route`]).
 enum Shape {
     /// No image: text to video.
     Text,
-    /// A start frame, and a last frame where image-to-video takes one.
-    Image,
-    /// A first and a last frame, on the first-last endpoint.
+    First,
     FirstLast,
-    /// Keyframes: each one's frame on the vendor's clock, in the order the
-    /// request lists them.
+    /// A last frame with no first one.
+    Last,
+    /// Each keyframe's frame on the vendor's clock, in the order the request
+    /// lists them.
     Keyframes(Vec<u32>),
-    /// Reference images, on the reference endpoint.
+    /// Reference images, with frames beside them where the endpoint takes both.
     References,
 }
 
-/// The frames a request sends, as the fields of the endpoint it goes to.
-enum Frames {
-    None,
-    /// `image_url`, plus `end_image_url` where image-to-video takes a last frame.
-    Image { first: Option<String>, last: Option<String> },
-    /// `start_image_url` and `end_image_url`.
-    FirstLast { first: Option<String>, last: Option<String> },
-    /// `keyframes`: `(frame_index, image_url)`, in frame order.
-    Keyframes(Vec<(u32, String)>),
-    /// `image_urls`: the references, in the order the request lists them (the
-    /// prompt names them "image 1", "image 2").
-    References(Vec<String>),
+impl Shape {
+    /// The images, in the words of a refusal.
+    fn says(&self) -> &'static str {
+        match self {
+            Shape::Text => "no image",
+            Shape::First => "a first frame alone",
+            Shape::FirstLast => "a first and a last frame",
+            Shape::Last => "a last frame alone",
+            Shape::Keyframes(_) => "keyframes",
+            Shape::References => "reference images",
+        }
+    }
 }
 
-impl Frames {
-    fn write(self, body: &mut Value) {
-        fn set(body: &mut Value, field: &str, url: Option<String>) {
-            if let Some(url) = url {
-                body[field] = Value::String(url);
-            }
-        }
-        match self {
-            Frames::None => {}
-            Frames::Image { first, last } => {
-                set(body, "image_url", first);
-                set(body, "end_image_url", last);
-            }
-            Frames::FirstLast { first, last } => {
-                set(body, "start_image_url", first);
-                set(body, "end_image_url", last);
-            }
-            Frames::Keyframes(pinned) => {
-                body["keyframes"] = Value::Array(
-                    pinned.into_iter().map(|(frame_index, image_url)| json!({ "frame_index": frame_index, "image_url": image_url })).collect(),
-                );
-            }
-            Frames::References(urls) => body["image_urls"] = json!(urls),
-        }
+/// `a`, `a or b`, `a, b or c`.
+fn any_of<S: AsRef<str>>(items: &[S]) -> String {
+    let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => items.concat(),
     }
 }
 
@@ -266,146 +144,10 @@ impl FalVideoProvider {
         (status, response, cancel)
     }
 
-    /// Resolve internal model ID to its fal endpoints and field support.
-    /// `None` for an id with no arm: refused, not sent to LTX Video (L13).
-    fn resolve_spec(model: &str) -> Option<EndpointSpec> {
-        Some(match model {
-            // LTX-2.3 (Pro). Text-to-video, or image-to-video (which requires
-            // `image_url`) when a start frame is supplied. Both take prompt,
-            // duration (integer enum 6 | 8 | 10), resolution (1080p | 1440p |
-            // 2160p), aspect_ratio (16:9 | 9:16; i2v also `auto`), fps (24 |
-            // 25 | 48 | 50) and generate_audio — no seed. Output: `video.url`.
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/ltx-2.3/text-to-video>
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/ltx-2.3/image-to-video>
-            "fal/ltx-2.3" => EndpointSpec {
-                text_to_video: "fal-ai/ltx-2.3/text-to-video",
-                image_to_video: "fal-ai/ltx-2.3/image-to-video",
-                supports_duration: true,
-                supports_aspect_ratio: true,
-                duration_values: &[6, 8, 10],
-                supports_resolution: true,
-                fps_values: &[24, 25, 48, 50],
-                ..PLAIN
-            },
-            // LTX-2.5, in two tiers. Both take prompt, duration, resolution,
-            // aspect_ratio, fps, generate_audio and camera_motion, and
-            // image-to-video also `end_image_url`; no seed. Fast's lengths:
-            // "At 720p and 1080p, 24 or 25 FPS supports up to 20 seconds,
-            // while 48 or 50 FPS supports up to 10 seconds. At 1440p and 2160p,
-            // all frame rates support up to 10 seconds."
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/text-to-video/pro> (2026-12-23)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/image-to-video/pro> (2026-12-23)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/text-to-video/fast> (2026-12-23)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/image-to-video/fast> (2026-12-23)
-            "fal/ltx-2.5-pro" => EndpointSpec {
-                text_to_video: "lightricks/ltx-2.5/text-to-video/pro",
-                image_to_video: "lightricks/ltx-2.5/image-to-video/pro",
-                duration_values: &[6, 8, 10],
-                fps_values: &[24, 25, 50],
-                ..LTX_2_5
-            },
-            "fal/ltx-2.5-fast" => EndpointSpec {
-                text_to_video: "lightricks/ltx-2.5/text-to-video/fast",
-                image_to_video: "lightricks/ltx-2.5/image-to-video/fast",
-                duration_values: &[6, 8, 10, 12, 14, 16, 18, 20],
-                fps_values: &[24, 25, 48, 50],
-                long_clips: Some(LongClips { over: 10, resolutions: &["720p", "1080p"], fps: &[24, 25] }),
-                ..LTX_2_5
-            },
-            // LTX Video — the base endpoint is text-to-video only and has no
-            // `image_url`; image-to-video is a separate endpoint.
-            "fal/video" => EndpointSpec {
-                text_to_video: "fal-ai/ltx-video",
-                image_to_video: "fal-ai/ltx-video/image-to-video",
-                ..PLAIN
-            },
-            // FLUX 3 video (Black Forest Labs). Text, a first frame, first and
-            // last frames, and keyframes each have their own endpoint, and
-            // every one takes prompt, duration (5-20), resolution,
-            // aspect_ratio and generate_audio, with no seed. fal prices the
-            // first-last and keyframe endpoints at "$0.17 per second … at
-            // 720p, and $0.29 per second at 1080p" only.
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-video> (2026-11-04)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/first-last-frame-to-video> (2026-11-04)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/keyframes-to-video> (2026-11-04)
-            // @see <https://fal.ai/models/blackforestlabs/flux-3/first-last-frame-to-video/llms.txt> (2026-11-04)
-            "fal/flux-3-video" => EndpointSpec {
-                text_to_video: "blackforestlabs/flux-3/text-to-video",
-                image_to_video: "blackforestlabs/flux-3/image-to-video",
-                first_last_to_video: Some("blackforestlabs/flux-3/first-last-frame-to-video"),
-                keyframes_to_video: Some("blackforestlabs/flux-3/keyframes-to-video"),
-                keyframe_fps: FLUX_3_FPS,
-                framed_resolutions: &["720p", "1080p"],
-                ..FLUX_3
-            },
-            // FLUX 3 drafts: the same four endpoints' /draft twins, "draft
-            // video (720p)", with no `resolution` field.
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-video/draft> (2026-11-04)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/keyframes-to-video/draft> (2026-11-04)
-            "fal/flux-3-video-draft" => EndpointSpec {
-                text_to_video: "blackforestlabs/flux-3/text-to-video/draft",
-                image_to_video: "blackforestlabs/flux-3/image-to-video/draft",
-                first_last_to_video: Some("blackforestlabs/flux-3/first-last-frame-to-video/draft"),
-                keyframes_to_video: Some("blackforestlabs/flux-3/keyframes-to-video/draft"),
-                keyframe_fps: FLUX_3_FPS,
-                supports_resolution: false,
-                ..FLUX_3
-            },
-            // FLUX 3 Max has no first-last endpoint: image-to-video takes the
-            // last frame as `end_image_url` ("string | null"). It is 720p |
-            // 1080p | 2K | 4K, each priced on every endpoint, and takes a
-            // `seed`.
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/image-to-video> (2026-12-23)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/keyframes-to-video> (2026-12-23)
-            "fal/flux-3-max-video" => EndpointSpec {
-                text_to_video: "blackforestlabs/flux-3-max/text-to-video",
-                image_to_video: "blackforestlabs/flux-3-max/image-to-video",
-                end_image_on_image_to_video: true,
-                keyframes_to_video: Some("blackforestlabs/flux-3-max/keyframes-to-video"),
-                keyframe_fps: FLUX_3_FPS,
-                ..FLUX_3
-            },
-            // FLUX 3.1 and its fast mode: text, an opening frame, or up to 8
-            // reference images, each with its own endpoint and the same fields.
-            // The reference endpoint also takes `video_urls` and `audio_urls`,
-            // which litegen has no input for.
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/text-to-video> (2026-12-23)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/image-to-video> (2026-12-23)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/reference-to-video> (2026-12-23)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/reference-to-video> (2026-12-23)
-            // @see <https://fal.ai/models/blackforestlabs/flux-3.1/reference-to-video/llms.txt> (2026-12-23)
-            "fal/flux-3.1-video" => EndpointSpec {
-                text_to_video: "blackforestlabs/flux-3.1/text-to-video",
-                image_to_video: "blackforestlabs/flux-3.1/image-to-video",
-                reference_to_video: Some("blackforestlabs/flux-3.1/reference-to-video"),
-                ..FLUX_3
-            },
-            "fal/flux-3.1-video-fast" => EndpointSpec {
-                text_to_video: "blackforestlabs/flux-3.1/fast/text-to-video",
-                image_to_video: "blackforestlabs/flux-3.1/fast/image-to-video",
-                reference_to_video: Some("blackforestlabs/flux-3.1/fast/reference-to-video"),
-                ..FLUX_3
-            },
-            // FLUX 3 extend-video, litegen's `extend` task: "Extend a video,
-            // continuing from the source clip's final frames". The source is
-            // "MP4, under 50 MB and under 15 seconds"; the draft's, "at most 50
-            // MiB". The draft takes no `resolution`.
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video> (2026-12-23)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video/draft> (2026-12-23)
-            // @see <https://fal.ai/models/blackforestlabs/flux-3/extend-video/llms.txt> (2026-12-23)
-            "fal/flux-3-extend-video" => EndpointSpec {
-                text_to_video: "blackforestlabs/flux-3/extend-video",
-                source: Some(SourceClip { max_bytes: 50_000_000 - 1 }),
-                ..FLUX_3
-            },
-            "fal/flux-3-extend-video-draft" => EndpointSpec {
-                text_to_video: "blackforestlabs/flux-3/extend-video/draft",
-                source: Some(SourceClip { max_bytes: 50 * 1024 * 1024 }),
-                supports_resolution: false,
-                ..FLUX_3
-            },
-            _ => return None,
-        })
+    /// A catalog row's endpoints and fields. `None` for an id with no entry:
+    /// refused, not sent to LTX Video (L13).
+    fn resolve_spec(model: &str) -> Option<&'static FalModel> {
+        MODELS.iter().find(|m| m.id == model)
     }
 
     /// A reference as a URL fal can fetch: its URL, or its bytes as a data URI.
@@ -417,105 +159,184 @@ impl FalVideoProvider {
         }
     }
 
-    /// The clip an `extend` model continues, as a `data:` URI: fal takes one
-    /// as a file input, and a clip litegen stores isn't reachable from fal in
-    /// every deployment. A source the endpoint doesn't take is refused here,
-    /// before any call: only its bytes say what it is.
+    /// The clip an operation works on, as a `data:` URI: fal takes one as a
+    /// file input, and a clip litegen stores isn't reachable from fal in every
+    /// deployment. A source the endpoint doesn't take is refused here, before
+    /// any call: only its bytes say what it is.
     /// @see <https://fal.ai/docs/documentation/model-apis/fal-cdn> (2026-12-23) — Verbatim: "Models
     ///   also accept base64-encoded data URIs"
     fn source_uri(model: &str, takes: &SourceClip, extras: &VideoExtras) -> Result<String, ProviderError> {
         use base64::Engine;
         let refuse = |why: String| ProviderError::InvalidRequest(format!("{model}: {why}"));
-        let source = extras.source.as_ref().ok_or_else(|| refuse("needs a source_video to continue".into()))?;
+        let source = extras.source.as_ref().ok_or_else(|| refuse("needs a source_video to work on".into()))?;
         if !source.content_type.starts_with("video/mp4") {
             return Err(refuse(format!("takes an MP4 source, not {}", source.content_type)));
         }
         if source.bytes.len() as u64 > takes.max_bytes {
             return Err(refuse(format!("takes a source of at most 50 MB; this one is {} MB", source.bytes.len() / 1_000_000)));
         }
+        if source.duration_s < takes.min_s {
+            return Err(refuse(format!("takes a source of at least {} s; this one is {} s", takes.min_s, source.duration_s)));
+        }
+        if takes.cut_to_length && extras.duration_seconds > source.duration_s.ceil() {
+            return Err(refuse(format!("edits no more than the source has: {} s asked of {} s", extras.duration_seconds, source.duration_s)));
+        }
         Ok(format!("data:video/mp4;base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes)))
     }
 
-    /// The endpoint a request goes to, chosen by its images' roles:
-    /// keyframes, references, a first and a last frame, one image, or none. What the
-    /// model's endpoints can't take, or fal doesn't price, is refused here.
-    /// One copy: the `preflight` the quote runs and the submit both ask it,
-    /// so a request is refused at both or at neither, in the same words.
-    /// `keyframe_times` are the keyframes' `time_s`, in the order the request
-    /// lists them.
-    fn route(model: &str, spec: &EndpointSpec, extras: &VideoExtras, roles: &[&str], keyframe_times: &[Option<f64>]) -> Result<(&'static str, Shape), ProviderError> {
-        let refuse = |why: String| ProviderError::InvalidRequest(format!("{model}: {why}"));
-        let keyframes = roles.contains(&"keyframe");
-        let references = roles.contains(&"reference");
-        let last = roles.contains(&"last_frame");
+    /// The endpoint a request goes to, chosen by its images' roles, and what
+    /// the images are. What the model's endpoints can't take, or fal doesn't
+    /// price, is refused here. One copy: the `preflight` the quote runs and the
+    /// submit both ask it, so a request is refused at both or at neither, in
+    /// the same words. `keyframe_times` are the keyframes' `time_s`, in the
+    /// order the request lists them.
+    fn route(
+        row: &ModelSchema,
+        spec: &FalModel,
+        base: &BaseGenerationRequest,
+        extras: &VideoExtras,
+        roles: &[&str],
+        keyframe_times: &[Option<f64>],
+    ) -> Result<(Endpoint, Shape), ProviderError> {
+        let refuse = |why: String| ProviderError::InvalidRequest(format!("{}: {why}", row.id));
+        let (endpoint, shape) = Self::by_images(spec, roles, keyframe_times).map_err(refuse)?;
+        Self::within_limits(row, spec, &endpoint, &shape, base, extras).map_err(refuse)?;
+        Ok((endpoint, shape))
+    }
+
+    /// The endpoint for these images: keyframes, references, a first and a last
+    /// frame, one frame, or none.
+    fn by_images(spec: &FalModel, roles: &[&str], keyframe_times: &[Option<f64>]) -> Result<(Endpoint, Shape), String> {
         // The start frame is any other image: `first_frame`, or `init` on the
         // rows that took one before first_frame existed.
         let first = roles.iter().any(|r| Self::starts_the_clip(r));
-        // fal prices FLUX 3's first-last and keyframe endpoints at fewer
-        // resolutions than text and image.
-        let priced = |endpoint: &'static str| match extras.resolution.as_deref() {
-            Some(r) if !spec.framed_resolutions.is_empty() && !spec.framed_resolutions.contains(&r) => Err(refuse(format!(
-                "fal prices first-last and keyframe videos at {} only, not {r}",
-                spec.framed_resolutions.join(" and ")
-            ))),
-            _ => Ok(endpoint),
-        };
-        let routed = if keyframes {
-            let endpoint = spec.keyframes_to_video.ok_or_else(|| refuse("takes no keyframes".into()))?;
+        let last = roles.contains(&"last_frame");
+        if roles.contains(&"keyframe") {
+            let (endpoint, fps) = spec.keyframes.ok_or("takes no keyframes")?;
             if first || last {
-                return Err(refuse("keyframes don't mix with a first or last frame: send those as keyframes at 0 s and at the end".into()));
+                return Err("keyframes don't mix with a first or last frame: send those as keyframes at 0 s and at the end".into());
             }
             let mut at = Vec::with_capacity(keyframe_times.len());
             for t in keyframe_times {
-                let t = t.ok_or_else(|| refuse("every keyframe needs time_s".into()))?;
+                let t = t.ok_or("every keyframe needs time_s")?;
                 // The nearest frame on the vendor's clock; the validator keeps
                 // each time within the clip.
-                at.push((t.max(0.0) * f64::from(spec.keyframe_fps)).round() as u32);
+                at.push((t.max(0.0) * f64::from(fps)).round() as u32);
             }
             let mut sorted = at.clone();
             sorted.sort_unstable();
             if let Some(w) = sorted.windows(2).find(|w| w[0] == w[1]) {
-                return Err(refuse(format!("two keyframes fall on frame {} at {} fps", w[0], spec.keyframe_fps)));
+                return Err(format!("two keyframes fall on frame {} at {fps} fps", w[0]));
             }
-            (priced(endpoint)?, Shape::Keyframes(at))
-        } else if references {
-            let endpoint = spec.reference_to_video.ok_or_else(|| refuse("takes no reference images".into()))?;
-            if first || last {
-                return Err(refuse("reference images don't mix with a first or last frame".into()));
+            return Ok((endpoint, Shape::Keyframes(at)));
+        }
+        if roles.contains(&"reference") {
+            let endpoint = spec.references.ok_or("takes no reference images")?;
+            if (first && endpoint.first.is_empty()) || (last && endpoint.last.is_empty()) {
+                return Err("reference images don't mix with a first or last frame".into());
             }
-            (endpoint, Shape::References)
-        } else if last {
-            if !first {
-                return Err(refuse("a last frame needs a first frame".into()));
+            if last && !first {
+                return Err("a last frame needs a first frame".into());
             }
-            if spec.end_image_on_image_to_video {
-                (spec.image_to_video, Shape::Image)
-            } else {
-                let endpoint = spec.first_last_to_video.ok_or_else(|| refuse("takes no last frame".into()))?;
-                (priced(endpoint)?, Shape::FirstLast)
+            return Ok((endpoint, Shape::References));
+        }
+        if last {
+            if !first && !spec.image.is_some_and(|e| e.last_alone) {
+                return Err("a last frame needs a first frame".into());
             }
-        } else if first {
-            (spec.image_to_video, Shape::Image)
-        } else {
-            (spec.text_to_video, Shape::Text)
-        };
+            let endpoint = spec.first_last.or(spec.image.filter(|e| !e.last.is_empty())).ok_or("takes no last frame")?;
+            return Ok((endpoint, if first { Shape::FirstLast } else { Shape::Last }));
+        }
+        if first {
+            return Ok((spec.image.ok_or("takes no first frame")?, Shape::First));
+        }
+        Ok((spec.text.ok_or("needs an image")?, Shape::Text))
+    }
+
+    /// Whether the request stays inside what the chosen endpoint takes and the
+    /// model makes: fal's rules across two of a request's fields, which the
+    /// catalog has no way to say.
+    fn within_limits(row: &ModelSchema, spec: &FalModel, endpoint: &Endpoint, shape: &Shape, base: &BaseGenerationRequest, extras: &VideoExtras) -> Result<(), String> {
+        let images = shape.says();
+        let seconds = extras.duration_seconds;
+        // An unasked resolution is the row's default, which is what is sent.
+        let resolution = extras.resolution.as_deref().or(row.string_default("resolution"));
+        match endpoint.tiers {
+            Tiers::Prices(only) => {
+                if let Some(r) = resolution.filter(|r| !only.contains(r)) {
+                    return Err(format!("fal prices first-last and keyframe videos at {} only, not {r}", only.join(" and ")));
+                }
+            }
+            Tiers::Makes(only) => {
+                if let Some(r) = resolution.filter(|r| !only.contains(r)) {
+                    return Err(format!("makes {} only with {images}, not {r}", any_of(only)));
+                }
+            }
+            Tiers::All => {}
+        }
         // The discrete values an endpoint takes (each row's `values`, or its
         // whole seconds, say them as well).
-        if spec.supports_duration && extras.duration_seconds > 0.0 && !spec.duration_values.is_empty() {
-            Self::one_of(model, "duration", extras.duration_seconds, spec.duration_values)?;
+        match spec.length {
+            Length::Whole(only) | Length::Text(only, _) if seconds > 0.0 && !only.is_empty() => Self::one_of("duration", seconds, only)?,
+            Length::Whole(_) | Length::Text(..) | Length::Frames(_) if seconds.fract() != 0.0 => {
+                return Err(format!("takes a duration in whole seconds; got {seconds}"));
+            }
+            _ => {}
+        }
+        if let Some((least, most)) = endpoint.seconds.filter(|(least, most)| seconds < f64::from(*least) || seconds > f64::from(*most)) {
+            return Err(if least == most {
+                format!("makes {most} s clips only with {images}, not {seconds} s")
+            } else {
+                format!("makes clips of {least} to {most} s with {images}, not {seconds} s")
+            });
         }
         if let Some(fps) = extras.fps.filter(|_| !spec.fps_values.is_empty()) {
-            Self::one_of(model, "fps", f64::from(fps), spec.fps_values)?;
+            Self::one_of("fps", f64::from(fps), spec.fps_values)?;
         }
-        // An unasked resolution or fps is the row's default, which long clips take.
-        if let Some(long) = spec.long_clips.as_ref().filter(|long| extras.duration_seconds > f64::from(long.over)) {
-            let resolution = extras.resolution.as_deref().is_none_or(|r| long.resolutions.contains(&r));
-            if !resolution || !extras.fps.is_none_or(|fps| long.fps.contains(&fps)) {
-                let fps: Vec<String> = long.fps.iter().map(u32::to_string).collect();
-                return Err(refuse(format!("makes clips over {} s only at {} and {} fps", long.over, long.resolutions.join(" or "), fps.join(" or "))));
+        for long in spec.long_clips.iter().filter(|long| seconds > f64::from(long.over)) {
+            // An unasked fps is the row's default, which long clips take.
+            let fps = long.fps.is_empty() || extras.fps.is_none_or(|fps| long.fps.contains(&fps));
+            if !fps || !resolution.is_none_or(|r| long.resolutions.contains(&r)) {
+                let mut only = any_of(long.resolutions);
+                if !long.fps.is_empty() {
+                    only += &format!(" and {} fps", any_of(&long.fps.iter().map(u32::to_string).collect::<Vec<_>>()));
+                }
+                return Err(format!("makes clips over {} s only at {only}", long.over));
             }
         }
-        Ok(routed)
+        for param in endpoint.lacks {
+            let sent = match *param {
+                "seed" => base.seed.is_some(),
+                "negative_prompt" => base.negative_prompt.as_deref().is_some_and(|n| !n.is_empty()),
+                "aspect_ratio" => extras.aspect_ratio.is_some(),
+                "audio" => extras.audio.is_some(),
+                other => other.strip_prefix("extra.").is_some_and(|key| extras.extra.as_ref().is_some_and(|e| !e[key].is_null())),
+            };
+            if sent {
+                return Err(format!("takes no {} with {images}", param.trim_start_matches("extra.")));
+            }
+        }
+        if endpoint.needs_prompt && base.prompt.trim().is_empty() {
+            return Err(format!("{images} need a prompt"));
+        }
+        if let Some(most) = spec.prompt_bytes {
+            for (name, text) in [("prompt", Some(&base.prompt)), ("negative_prompt", base.negative_prompt.as_ref())] {
+                if let Some(text) = text.filter(|text| text.len() > most) {
+                    return Err(format!("takes a {name} of at most {most} bytes in UTF-8; this one is {}", text.len()));
+                }
+            }
+        }
+        if !spec.hdr_at.is_empty() && extras.extra.as_ref().is_some_and(|e| e["hdr"] == Value::Bool(true)) {
+            if let Some(r) = resolution.filter(|r| !spec.hdr_at.contains(r)) {
+                return Err(format!("makes HDR at {} only, not {r}", any_of(spec.hdr_at)));
+            }
+        }
+        if let Some(only) = spec.loop_seconds.filter(|_| extras.r#loop == Some(true)) {
+            if seconds != f64::from(only) || matches!(shape, Shape::FirstLast | Shape::Last) {
+                return Err(format!("a loop is a {only} s clip with no last frame"));
+            }
+        }
+        Ok(())
     }
 
     /// Whether an image of this role opens the clip: `first_frame`, or `init`.
@@ -525,42 +346,128 @@ impl FalVideoProvider {
 
     /// The materialized images as the fields of the endpoint [`Self::route`]
     /// chose; it refuses nothing (`route` did).
-    fn frames(shape: Shape, materialized: &MaterializedRequest) -> Frames {
-        let url = |pick: fn(&str) -> bool| materialized.refs.iter().filter(|r| pick(&r.role)).find_map(Self::image_url);
-        let first = || url(Self::starts_the_clip);
-        let last = || url(|role| role == "last_frame");
-        match shape {
-            Shape::Text => Frames::None,
-            Shape::Image => Frames::Image { first: first(), last: last() },
-            Shape::FirstLast => Frames::FirstLast { first: first(), last: last() },
-            Shape::References => Frames::References(materialized.refs.iter().filter(|r| r.role == "reference").filter_map(Self::image_url).collect()),
-            Shape::Keyframes(at) => {
-                let mut pinned: Vec<(u32, String)> = materialized
-                    .refs
-                    .iter()
-                    .filter(|r| r.role == "keyframe")
-                    .zip(at)
-                    .filter_map(|(r, frame)| Some((frame, Self::image_url(r)?)))
-                    .collect();
-                pinned.sort_by_key(|(frame, _)| *frame);
-                Frames::Keyframes(pinned)
+    fn images(endpoint: &Endpoint, shape: &Shape, materialized: &MaterializedRequest) -> Vec<(&'static str, Value)> {
+        let of = |role: &'static str| materialized.refs.iter().filter(move |r| r.role == role);
+        if let Shape::Keyframes(at) = shape {
+            let mut pinned: Vec<(u32, String)> = of("keyframe").zip(at).filter_map(|(r, frame)| Some((*frame, Self::image_url(r)?))).collect();
+            pinned.sort_by_key(|(frame, _)| *frame);
+            let keyframes = pinned.into_iter().map(|(frame_index, image_url)| json!({ "frame_index": frame_index, "image_url": image_url })).collect();
+            return vec![("keyframes", Value::Array(keyframes))];
+        }
+        let mut fields = Vec::new();
+        let first = materialized.refs.iter().filter(|r| Self::starts_the_clip(&r.role)).find_map(Self::image_url);
+        let last = of("last_frame").find_map(Self::image_url);
+        for (field, url) in [(endpoint.first, first), (endpoint.last, last)] {
+            if let Some(url) = url.filter(|_| !field.is_empty()) {
+                fields.push((field, Value::String(url)));
             }
         }
+        let references: Vec<String> = of("reference").filter_map(Self::image_url).collect();
+        if !references.is_empty() {
+            match endpoint.references {
+                References::None => {}
+                References::Urls(field) => fields.push((field, json!(references))),
+                References::Named { typed } => {
+                    let named = references.into_iter().enumerate().map(|(i, url)| {
+                        let mut reference = json!({ "image_url": url, "ref_name": format!("image{}", i + 1) });
+                        if typed {
+                            reference["type"] = json!("subject");
+                        }
+                        reference
+                    });
+                    fields.push(("image_references", Value::Array(named.collect())));
+                }
+            }
+        }
+        fields
     }
 
-    /// `value` as one of an endpoint's discrete integer values, or an
-    /// InvalidRequest naming the accepted set (the row's `values` refuse the
-    /// rest first; this keeps the adapter right for a row that says less).
-    fn one_of(model: &str, param: &str, value: f64, allowed: &[u32]) -> Result<u32, ProviderError> {
-        allowed
-            .iter()
-            .copied()
-            .find(|&v| f64::from(v) == value)
-            .ok_or_else(|| {
-                ProviderError::InvalidRequest(format!(
-                    "{model} takes {param} one of {allowed:?}; got {value}"
-                ))
-            })
+    /// The submit body for the endpoint [`Self::route`] chose, `source_video`
+    /// aside: every field under the name and in the form that endpoint takes.
+    fn body(row: &ModelSchema, spec: &FalModel, base: &BaseGenerationRequest, extras: &VideoExtras, images: Vec<(&'static str, Value)>) -> Map<String, Value> {
+        let mut body = Map::new();
+        let mut set = |field: &str, value: Value| {
+            body.insert(field.to_string(), value);
+        };
+        // Where a prompt is optional, an empty one is left out.
+        if !base.prompt.is_empty() {
+            set("prompt", json!(base.prompt));
+        }
+        let seconds = extras.duration_seconds;
+        if seconds > 0.0 {
+            match spec.length {
+                Length::Fixed => {}
+                Length::Whole(_) => set("duration", json!(seconds as u32)),
+                Length::Text(_, unit) => set("duration", json!(format!("{}{unit}", seconds as u32))),
+                Length::Number => set("duration", json!(seconds)),
+                Length::Frames(fps) => {
+                    set("num_frames", json!(seconds as u32 * fps + 1));
+                    set("frames_per_second", json!(fps));
+                }
+            }
+        }
+        // The row's default when none is asked (E10): the clip is made at the
+        // resolution it was quoted and charged at, not at fal's own.
+        if let Some(resolution) = extras.resolution.as_deref().or(row.string_default("resolution")) {
+            match spec.resolution {
+                Resolution::None => {}
+                Resolution::AsNamed => set("resolution", json!(resolution)),
+                Resolution::Upscaled(factors) => {
+                    if let Some((_, factor)) = factors.iter().find(|(made, _)| *made == resolution) {
+                        set("upscale_factor", json!(factor));
+                    }
+                }
+                Resolution::Sized(sizes) => {
+                    let ratio = extras.aspect_ratio.as_deref().or(row.string_default("aspect_ratio"));
+                    if let Some((_, _, width, height)) = sizes.iter().find(|(tier, shape, ..)| *tier == resolution && Some(*shape) == ratio) {
+                        set("resolution", json!({ "width": width, "height": height }));
+                    }
+                }
+            }
+        }
+        if let Some(fps) = extras.fps.filter(|_| !spec.fps_values.is_empty()) {
+            set("fps", json!(fps));
+        }
+        if let Some(ratio) = extras.aspect_ratio.as_deref().filter(|_| spec.aspect_ratio) {
+            set("aspect_ratio", json!(ratio));
+        }
+        if let Some(seed) = base.seed {
+            set("seed", json!(seed));
+        }
+        if let Some(negative) = base.negative_prompt.as_deref().filter(|n| !n.is_empty()) {
+            set("negative_prompt", json!(negative));
+        }
+        if let Some(looped) = extras.r#loop.filter(|_| spec.loop_seconds.is_some()) {
+            set("loop", json!(looped));
+        }
+        for (field, value) in images {
+            set(field, value);
+        }
+        // `extra` adds the endpoint's own knobs; it cannot replace a field
+        // litegen sets (rule 11), which lax mode would otherwise let it.
+        for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)) {
+            set(k, v.clone());
+        }
+        // PixelGenie L10: audio on or off, where the endpoint takes it. Where it
+        // sets the price, the row's default is sent too.
+        let default = match row.params.get("audio") {
+            Some(ParamSpec::Bool(b)) if spec.audio_priced => b.default,
+            _ => None,
+        };
+        if let Some(audio) = extras.audio.or(default) {
+            set(spec.audio, json!(audio));
+        }
+        body
+    }
+
+    /// `value` as one of an endpoint's discrete integer values, or a refusal
+    /// naming the accepted set (the row's `values` refuse the rest first; this
+    /// keeps the adapter right for a row that says less).
+    fn one_of(param: &str, value: f64, allowed: &[u32]) -> Result<(), String> {
+        if allowed.iter().any(|&v| f64::from(v) == value) {
+            return Ok(());
+        }
+        Err(format!("takes {param} one of {allowed:?}; got {value}"))
     }
 }
 
@@ -597,7 +504,7 @@ impl VideoProvider for FalVideoProvider {
         let Some(spec) = Self::resolve_spec(&model.id) else { return Ok(()) };
         let times: Vec<Option<f64>> =
             base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
-        Self::route(&model.id, &spec, extras, roles, &times).map(drop)
+        Self::route(model, spec, base, extras, roles, &times).map(drop)
     }
 
     /// Submit a job to the Fal queue (`POST {queue.fal.run}/{endpoint}`),
@@ -621,65 +528,14 @@ impl VideoProvider for FalVideoProvider {
         // it, and the images as its fields.
         let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
         let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
-        let (endpoint, shape) = Self::route(&model.id, &spec, extras, &roles, &times)?;
-        let frames = Self::frames(shape, materialized);
-        let source = spec.source.as_ref().map(|takes| Self::source_uri(&model.id, takes, extras)).transpose()?;
+        let (endpoint, shape) = Self::route(model, spec, base, extras, &roles, &times)?;
+        let mut body = Self::body(model, spec, base, extras, Self::images(&endpoint, &shape, materialized));
+        if let Some(takes) = &spec.source {
+            body.insert("video_url".to_string(), Value::String(Self::source_uri(&model.id, takes, extras)?));
+        }
         // fal names the model by its endpoint: a mapping replaces the path.
-        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint);
+        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint.path);
         let url = format!("{}/{}", self.api_base(), endpoint);
-
-        let mut body = json!({});
-        if spec.supports_prompt {
-            body["prompt"] = Value::String(base.prompt.clone());
-        }
-
-        if spec.supports_duration && extras.duration_seconds > 0.0 {
-            // An integer where the endpoint takes a list (`route` held it to one).
-            body["duration"] = if spec.duration_values.is_empty() {
-                json!(extras.duration_seconds)
-            } else {
-                json!(extras.duration_seconds as u32)
-            };
-        }
-
-        if spec.supports_resolution {
-            // The row's default when none is asked (E10): the clip is made at
-            // the resolution it was quoted and charged at, not at fal's own.
-            if let Some(r) = extras.resolution.as_deref().or(model.string_default("resolution")) {
-                body["resolution"] = Value::String(r.to_string());
-            }
-        }
-
-        if let Some(fps) = extras.fps.filter(|_| !spec.fps_values.is_empty()) {
-            body["fps"] = json!(fps);
-        }
-
-        if spec.supports_aspect_ratio {
-            if let Some(ar) = extras.aspect_ratio.as_deref() {
-                body["aspect_ratio"] = Value::String(ar.to_string());
-            }
-        }
-
-        if let Some(seed) = base.seed {
-            body["seed"] = json!(seed);
-        }
-
-        frames.write(&mut body);
-        if let Some(uri) = source {
-            body["video_url"] = Value::String(uri);
-        }
-
-        // `extra` adds the endpoint's own knobs; it cannot replace a field
-        // litegen sets (rule 11), which lax mode would otherwise let it.
-        if let Some(body_obj) = body.as_object_mut() {
-            for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)) {
-                body_obj.insert(k.clone(), v.clone());
-            }
-        }
-        // PixelGenie L10: audio on or off, where the endpoint takes it.
-        if let Some(audio) = extras.audio {
-            body["generate_audio"] = Value::Bool(audio);
-        }
 
         let resp = crate::providers::inject_trace_headers(
             self.client
@@ -918,19 +774,8 @@ impl VideoProvider for FalVideoProvider {
         }
     }
 
-    /// Check the key against fal's Platform API (`platform_key_check`).
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Fal Video provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        let Ok(api_key) = self.api_key() else {
-            return HealthCheckResult { healthy: false, message: "No API key".into(), latency_ms: None };
-        };
-        platform_key_check(&self.client, crate::providers::model3d::fal::platform_base_for(self.config.as_ref()).as_deref(), self.api_base(), &api_key).await
+    async fn check_key(&self) -> crate::providers::KeyCheck {
+        crate::providers::model3d::fal::check_key(&self.client, self.config.as_ref(), self.api_key()).await
     }
 }
 
@@ -940,7 +785,7 @@ mod tests {
     use wiremock::{MockServer, Mock, ResponseTemplate};
     use wiremock::matchers::{method, path};
 
-    /// L13: every catalog row has its own arm, and an id with none is refused
+    /// L13: every catalog row has its own entry, and an id with none is refused
     /// rather than billed as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
@@ -949,9 +794,16 @@ mod tests {
         dir.push("models");
         let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
         for m in catalog.for_provider("fal").filter(|m| m.media_type == crate::capabilities::MediaType::Video) {
-            assert!(FalVideoProvider::resolve_spec(&m.id).map(|s| s.text_to_video).is_some(), "{} has no arm", m.id);
+            assert!(FalVideoProvider::resolve_spec(&m.id).is_some(), "{} has no entry in MODELS", m.id);
         }
-        assert!(FalVideoProvider::resolve_spec("fal/not-a-model").map(|s| s.text_to_video).is_none());
+        assert!(FalVideoProvider::resolve_spec("fal/not-a-model").is_none());
+        // Each entry is a row's, and no id is entered twice: the first would hide the second.
+        let mut ids: Vec<&str> = MODELS.iter().map(|m| m.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), MODELS.len(), "an id is entered twice");
+        let stale: Vec<&&str> = ids.iter().filter(|id| catalog.get(id).is_none()).collect();
+        assert!(stale.is_empty(), "entries with no row: {stale:?}");
     }
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
@@ -1447,25 +1299,6 @@ mod tests {
         assert_eq!(body["enable_prompt_expansion"], false, "a knob litegen does not own still passes: {body}");
     }
 
-    /// F07: the key is checked against fal's Platform API.
-    #[tokio::test]
-    async fn health_check_validates_the_key_against_the_platform_api() {
-        use wiremock::matchers::query_param;
-        for (status, healthy) in [(200, true), (401, false)] {
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/models/pricing"))
-                .and(query_param("endpoint_id", "fal-ai/trellis"))
-                .respond_with(ResponseTemplate::new(status).set_body_json(json!({})))
-                .expect(1)
-                .mount(&server)
-                .await;
-            let mut p = FalVideoProvider::new();
-            p.configure(ProviderInstanceConfig { api_key: "test-key".into(), options: Some(json!({ "platform_api_base": server.uri() })), ..Default::default() });
-            assert_eq!(p.health_check().await.healthy, healthy, "{status}");
-        }
-    }
-
     /// A reference of `role` by URL, at `time_s` for a keyframe.
     fn frame(role: &str, url: &str, time_s: Option<f64>) -> crate::proxy::materializer::MaterializedRef {
         crate::proxy::materializer::MaterializedRef {
@@ -1820,6 +1653,565 @@ mod tests {
             }
         }
         assert_eq!(server.received_requests().await.unwrap().len(), sent + 2, "only the two it makes were sent");
+    }
+
+    // ─── Models fal resells from other vendors, read 2026-12-23 ─────────────
+    // Field names, types and values are each endpoint's own input schema
+    // (https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=<path>).
+    // catalog_conformance.rs checks every request these rows take against the
+    // schemas themselves; these pin what each choice of images sends, and where.
+
+    const A: &str = "https://cdn.example/a.png";
+    const Z: &str = "https://cdn.example/z.png";
+    const R1: &str = "https://cdn.example/r1.png";
+    const R2: &str = "https://cdn.example/r2.png";
+
+    fn first() -> crate::proxy::materializer::MaterializedRequest {
+        with_refs(vec![frame("first_frame", A, None)])
+    }
+
+    /// A first and a last frame, the last one listed first.
+    fn both_ends() -> crate::proxy::materializer::MaterializedRequest {
+        with_refs(vec![frame("last_frame", Z, None), frame("first_frame", A, None)])
+    }
+
+    fn two_references() -> crate::proxy::materializer::MaterializedRequest {
+        with_refs(vec![frame("reference", R1, None), frame("reference", R2, None)])
+    }
+
+    /// Extras of `seconds`, and whatever else `more` sets.
+    fn lasting(seconds: f64, more: impl FnOnce(&mut VideoExtras)) -> VideoExtras {
+        let mut e = make_extras();
+        e.duration_seconds = seconds;
+        more(&mut e);
+        e
+    }
+
+    /// Submit one request and return the path and body fal was sent; the
+    /// handle must name the same endpoint.
+    async fn submitted(id: &str, base: &BaseGenerationRequest, extras: &VideoExtras, refs: crate::proxy::materializer::MaterializedRequest) -> (String, Value) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r" }))).mount(&server).await;
+        let handle = make_provider(&server.uri()).generate(&ref_schema(id), base, extras, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1, "{id}");
+        let path = received[0].url.path().trim_start_matches('/').to_string();
+        assert_eq!(serde_json::from_str::<Value>(&handle.provider_job_id).unwrap()["endpoint"], path.as_str(), "{id}");
+        (path, serde_json::from_slice(&received[0].body).unwrap())
+    }
+
+    /// `cases` of one row: the images, the path under `at` and the whole body.
+    async fn sends(id: &str, prompt: &str, extras: &VideoExtras, cases: Vec<(crate::proxy::materializer::MaterializedRequest, &str, Value)>) {
+        for (refs, path, body) in cases {
+            assert_eq!(submitted(id, &make_base(prompt, id), extras, refs).await, (path.to_string(), body), "{id}");
+        }
+    }
+
+    /// Seedance: `duration` as text, a first frame as `image_url` and a last
+    /// one as `end_image_url`, references as `image_urls`.
+    #[tokio::test]
+    async fn seedance_on_fal_picks_its_endpoint_from_the_images() {
+        for (id, at) in [
+            ("fal/seedance-2.6", "bytedance/seedance-2.6"),
+            ("fal/seedance-2.6-flash", "bytedance/seedance-2.6/flash"),
+            ("fal/seedance-2.5", "bytedance/seedance-2.5"),
+            ("fal/seedance-2.5-flash", "bytedance/seedance-2.5/flash"),
+            ("fal/seedance-2.0", "bytedance/seedance-2.0"),
+            ("fal/seedance-2.0-fast", "bytedance/seedance-2.0/fast"),
+            ("fal/seedance-2.0-mini", "bytedance/seedance-2.0/mini"),
+        ] {
+            let e = lasting(9.0, |e| {
+                e.resolution = Some("720p".into());
+                e.audio = Some(false);
+                e.extra = Some(json!({ "codec": "H265" }));
+            });
+            let body = |images: Value| {
+                let mut b = json!({ "prompt": "a canyon", "duration": "9", "resolution": "720p", "generate_audio": false, "codec": "H265" });
+                b.as_object_mut().unwrap().extend(images.as_object().unwrap().clone());
+                b
+            };
+            sends(id, "a canyon", &e, vec![
+                (empty_materialized(), &format!("{at}/text-to-video"), body(json!({}))),
+                (first(), &format!("{at}/image-to-video"), body(json!({ "image_url": A }))),
+                (both_ends(), &format!("{at}/image-to-video"), body(json!({ "image_url": A, "end_image_url": Z }))),
+                (two_references(), &format!("{at}/reference-to-video"), body(json!({ "image_urls": [R1, R2] }))),
+            ])
+            .await;
+        }
+        // An unasked resolution is the row's default, and an optional prompt left empty isn't sent.
+        let (_, body) = submitted("fal/seedance-2.6", &make_base("", "fal/seedance-2.6"), &make_extras(), first()).await;
+        assert_eq!(body, json!({ "duration": "5", "resolution": "720p", "image_url": A }));
+    }
+
+    /// Kling 4.0, its Flash and 4.5 Preview: `duration` as a number, frames as
+    /// `start_image_url` and `end_image_url`, references beside them on
+    /// reference-to-video.
+    #[tokio::test]
+    async fn kling_4_on_fal_picks_its_endpoint_from_the_images() {
+        let e = lasting(12.0, |e| {
+            e.resolution = Some("4k".into());
+            e.extra = Some(json!({ "hdr": true }));
+        });
+        let framed = with_refs(vec![frame("reference", R1, None), frame("last_frame", Z, None), frame("first_frame", A, None), frame("reference", R2, None)]);
+        sends("fal/kling-video-v4", "x", &e, vec![
+            (empty_materialized(), "kling/v4/text-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true })),
+            (first(), "kling/v4/image-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "start_image_url": A })),
+            (both_ends(), "kling/v4/image-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "start_image_url": A, "end_image_url": Z })),
+            (two_references(), "kling/v4/reference-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "image_urls": [R1, R2] })),
+            (framed, "kling/v4/reference-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "start_image_url": A, "end_image_url": Z, "image_urls": [R1, R2] })),
+        ])
+        .await;
+        let five = make_extras();
+        let framed = with_refs(vec![frame("reference", R1, None), frame("first_frame", A, None)]);
+        sends("fal/kling-video-v4-flash", "x", &five, vec![
+            (empty_materialized(), "kling/v4/flash/text-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p" })),
+            (first(), "kling/v4/flash/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "start_image_url": A })),
+            (framed, "kling/v4/flash/reference-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "start_image_url": A, "image_urls": [R1] })),
+        ])
+        .await;
+        sends("fal/kling-video-v4.5-preview", "x", &five, vec![
+            (empty_materialized(), "kling/v4.5-preview/text-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "1080p" })),
+            (both_ends(), "kling/v4.5-preview/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "1080p", "start_image_url": A, "end_image_url": Z })),
+        ])
+        .await;
+    }
+
+    /// Kling 3.0, its Turbo and O3: `duration` as text. Where audio sets the
+    /// price the switch is always sent, at the row's default when unasked: on
+    /// for 3.0, off for O3, as fal's own. O3's image-to-video names the first
+    /// frame `image_url`, its reference-to-video `start_image_url`.
+    #[tokio::test]
+    async fn kling_3_and_o3_on_fal_always_send_the_audio_they_are_priced_at() {
+        let e = make_extras();
+        for tier in ["standard", "pro"] {
+            let at = |mode: &str| format!("fal-ai/kling-video/v3/{tier}/{mode}");
+            sends(&format!("fal/kling-video-v3-{tier}"), "x", &e, vec![
+                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": true })),
+                (both_ends(), &at("image-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": true, "start_image_url": A, "end_image_url": Z })),
+            ])
+            .await;
+            let at = |mode: &str| format!("fal-ai/kling-video/v3/turbo/{tier}/{mode}");
+            sends(&format!("fal/kling-video-v3-turbo-{tier}"), "x", &e, vec![
+                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": "5" })),
+                (first(), &at("image-to-video"), json!({ "prompt": "x", "duration": "5", "image_url": A })),
+            ])
+            .await;
+            let at = |mode: &str| format!("fal-ai/kling-video/o3/{tier}/{mode}");
+            let framed = with_refs(vec![frame("reference", R1, None), frame("first_frame", A, None), frame("last_frame", Z, None)]);
+            sends(&format!("fal/kling-video-o3-{tier}"), "x", &e, vec![
+                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": false })),
+                (both_ends(), &at("image-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": false, "image_url": A, "end_image_url": Z })),
+                (framed, &at("reference-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": false, "start_image_url": A, "end_image_url": Z, "image_urls": [R1] })),
+            ])
+            .await;
+        }
+        // 4K costs the same either way: the switch goes out only when named.
+        let id = "fal/kling-video-v3-4k";
+        let mut base = make_base("x", id);
+        base.negative_prompt = Some("rain".into());
+        let e = lasting(15.0, |e| {
+            e.audio = Some(false);
+            e.aspect_ratio = Some("9:16".into());
+            e.extra = Some(json!({ "cfg_scale": 0.7, "shot_type": "intelligent" }));
+        });
+        assert_eq!(
+            submitted(id, &base, &e, empty_materialized()).await,
+            (
+                "fal-ai/kling-video/v3/4k/text-to-video".to_string(),
+                json!({ "prompt": "x", "negative_prompt": "rain", "duration": "15", "aspect_ratio": "9:16", "generate_audio": false, "cfg_scale": 0.7, "shot_type": "intelligent" })
+            )
+        );
+        let (path, body) = submitted("fal/kling-video-o3-4k", &make_base("x", "fal/kling-video-o3-4k"), &make_extras(), first()).await;
+        assert_eq!((path.as_str(), body), ("fal-ai/kling-video/o3/4k/image-to-video", json!({ "prompt": "x", "duration": "5", "image_url": A })));
+    }
+
+    /// Veo 3.1 takes `8s`, always with the audio switch, and names a pair of
+    /// frames `first_frame_url` and `last_frame_url`; Omni Flash takes `8` and
+    /// `end_image_url`.
+    #[tokio::test]
+    async fn google_on_fal_picks_its_endpoint_from_the_images() {
+        let e = lasting(8.0, |e| e.aspect_ratio = Some("9:16".into()));
+        let veo = |images: Value| {
+            let mut b = json!({ "prompt": "x", "duration": "8s", "resolution": "720p", "aspect_ratio": "9:16", "generate_audio": true });
+            b.as_object_mut().unwrap().extend(images.as_object().unwrap().clone());
+            b
+        };
+        for (id, at, references) in [("fal/veo-3.1", "fal-ai/veo3.1", true), ("fal/veo-3.1-fast", "fal-ai/veo3.1/fast", true), ("fal/veo-3.1-lite", "fal-ai/veo3.1/lite", false)] {
+            let (i2v, pair, r2v) = (format!("{at}/image-to-video"), format!("{at}/first-last-frame-to-video"), format!("{at}/reference-to-video"));
+            let mut cases = vec![
+                (empty_materialized(), at, veo(json!({}))),
+                (first(), i2v.as_str(), veo(json!({ "image_url": A }))),
+                (both_ends(), pair.as_str(), veo(json!({ "first_frame_url": A, "last_frame_url": Z }))),
+            ];
+            if references {
+                cases.push((two_references(), r2v.as_str(), veo(json!({ "image_urls": [R1, R2] }))));
+            }
+            sends(id, "x", &e, cases).await;
+        }
+        let e = lasting(8.0, |e| e.resolution = Some("4k".into()));
+        for (id, v) in [("fal/gemini-omni-flash-1.2", "v1.2"), ("fal/gemini-omni-flash-1.1", "v1.1")] {
+            let at = |mode: &str| format!("google/gemini-omni-flash/{v}/{mode}");
+            sends(id, "x", &e, vec![
+                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": 8, "resolution": "4k" })),
+                (both_ends(), &at("image-to-video"), json!({ "prompt": "x", "duration": 8, "resolution": "4k", "image_url": A, "end_image_url": Z })),
+            ])
+            .await;
+        }
+        let (path, body) = submitted("fal/gemini-omni-flash-1.1", &make_base("x", "fal/gemini-omni-flash-1.1"), &e, two_references()).await;
+        assert_eq!((path.as_str(), &body["image_urls"]), ("google/gemini-omni-flash/v1.1/reference-to-video", &json!([R1, R2])));
+    }
+
+    /// Alibaba's models: the switch is `audio`, frames `start_image_url` and
+    /// `end_image_url`, references `reference_image_urls`; Happy Horse and Wan
+    /// 2.7 name them otherwise. HappyWan ends a clip on a last frame alone.
+    #[tokio::test]
+    async fn alibaba_on_fal_picks_its_endpoint_from_the_images() {
+        for (id, at) in [("fal/happy-wan", "alibaba/happy-wan"), ("fal/happy-wan-prime", "alibaba/happy-wan/prime"), ("fal/wan-3.0", "alibaba/wan-3.0"), ("fal/wan-3.0-prime", "alibaba/wan-3.0-prime")] {
+            let e = lasting(7.0, |e| e.audio = Some(false));
+            let body = |images: Value| {
+                let mut b = json!({ "prompt": "x", "duration": 7, "resolution": "1080p", "audio": false });
+                b.as_object_mut().unwrap().extend(images.as_object().unwrap().clone());
+                b
+            };
+            let (t2v, i2v, r2v) = (format!("{at}/text-to-video"), format!("{at}/image-to-video"), format!("{at}/reference-to-video"));
+            let mut cases = vec![
+                (empty_materialized(), t2v.as_str(), body(json!({}))),
+                (both_ends(), i2v.as_str(), body(json!({ "start_image_url": A, "end_image_url": Z }))),
+                (two_references(), r2v.as_str(), body(json!({ "reference_image_urls": [R1, R2] }))),
+            ];
+            if id.starts_with("fal/happy-wan") {
+                cases.push((with_refs(vec![frame("last_frame", Z, None)]), i2v.as_str(), body(json!({ "end_image_url": Z }))));
+            }
+            sends(id, "x", &e, cases).await;
+        }
+        let e = lasting(4.0, |e| e.resolution = Some("720p".into()));
+        sends("fal/happy-horse-1.1", "x", &e, vec![
+            (first(), "alibaba/happy-horse/v1.1/image-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p", "image_url": A })),
+            (two_references(), "alibaba/happy-horse/v1.1/reference-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p", "image_urls": [R1, R2] })),
+        ])
+        .await;
+        sends("fal/wan-2.7-video", "x", &e, vec![
+            (empty_materialized(), "fal-ai/wan/v2.7/text-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p" })),
+            (both_ends(), "fal-ai/wan/v2.7/image-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p", "image_url": A, "end_image_url": Z })),
+            (two_references(), "fal-ai/wan/v2.7/reference-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p", "reference_image_urls": [R1, R2] })),
+        ])
+        .await;
+        let hdr = lasting(5.0, |e| {
+            e.resolution = Some("4k".into());
+            e.extra = Some(json!({ "hdr": true }));
+        });
+        assert_eq!(submitted("fal/happy-wan-prime", &make_base("x", "fal/happy-wan-prime"), &hdr, empty_materialized()).await.1, json!({ "prompt": "x", "duration": 5, "resolution": "4k", "hdr": true }));
+    }
+
+    /// MiniMax: H3 takes a last frame alone; H3 Max a fraction of a second
+    /// ("minimum": 0.92); Hailuo 2.3 `"6"` or `"10"` on Standard, no length on
+    /// Pro, and never a resolution.
+    #[tokio::test]
+    async fn minimax_on_fal_picks_its_endpoint_from_the_images() {
+        for (id, at, seconds, resolution) in [("fal/minimax-h3", "minimax/h3", 6.0, "2K"), ("fal/minimax-h3-max", "minimax/h3-max", 2.5, "768P"), ("fal/minimax-h3-max-turbo", "minimax/h3-max-turbo", 2.5, "768P")] {
+            let duration = if id == "fal/minimax-h3" { json!(6) } else { json!(2.5) };
+            let body = |images: Value| {
+                let mut b = json!({ "prompt": "x", "duration": duration, "resolution": resolution });
+                b.as_object_mut().unwrap().extend(images.as_object().unwrap().clone());
+                b
+            };
+            sends(id, "x", &lasting(seconds, |_| {}), vec![
+                (empty_materialized(), &format!("{at}/text-to-video"), body(json!({}))),
+                (both_ends(), &format!("{at}/image-to-video"), body(json!({ "image_url": A, "end_image_url": Z }))),
+                (with_refs(vec![frame("last_frame", Z, None)]), &format!("{at}/image-to-video"), body(json!({ "end_image_url": Z }))),
+                (two_references(), &format!("{at}/reference-to-video"), body(json!({ "reference_image_urls": [R1, R2] }))),
+            ])
+            .await;
+        }
+        let ten = lasting(10.0, |e| e.extra = Some(json!({ "prompt_optimizer": false })));
+        sends("fal/hailuo-2.3-standard", "x", &ten, vec![
+            (empty_materialized(), "fal-ai/minimax/hailuo-2.3/standard/text-to-video", json!({ "prompt": "x", "duration": "10", "prompt_optimizer": false })),
+            (first(), "fal-ai/minimax/hailuo-2.3/standard/image-to-video", json!({ "prompt": "x", "duration": "10", "prompt_optimizer": false, "image_url": A })),
+        ])
+        .await;
+        sends("fal/hailuo-2.3-pro", "x", &make_extras(), vec![(empty_materialized(), "fal-ai/minimax/hailuo-2.3/pro/text-to-video", json!({ "prompt": "x" }))]).await;
+        sends("fal/hailuo-2.3-fast-standard", "x", &lasting(6.0, |_| {}), vec![(first(), "fal-ai/minimax/hailuo-2.3-fast/standard/image-to-video", json!({ "prompt": "x", "duration": "6", "image_url": A }))]).await;
+        sends("fal/hailuo-2.3-fast-pro", "x", &make_extras(), vec![(first(), "fal-ai/minimax/hailuo-2.3-fast/pro/image-to-video", json!({ "prompt": "x", "image_url": A }))]).await;
+    }
+
+    /// PixVerse: the switch is `generate_audio_switch`, always sent where it
+    /// sets the price (V6 and C1, not V7); two frames go to …/transition as
+    /// `first_image_url` and `end_image_url`; references as named
+    /// `image_references`, on C1 each a `subject`.
+    #[tokio::test]
+    async fn pixverse_on_fal_picks_its_endpoint_from_the_images() {
+        let e = make_extras();
+        sends("fal/pixverse-v7", "@image1 waves", &e, vec![
+            (first(), "pixverse/v7/image-to-video", json!({ "prompt": "@image1 waves", "duration": 5, "resolution": "720p", "image_url": A })),
+            (
+                two_references(),
+                "pixverse/v7/reference-to-video",
+                json!({ "prompt": "@image1 waves", "duration": 5, "resolution": "720p", "image_references": [{ "image_url": R1, "ref_name": "image1" }, { "image_url": R2, "ref_name": "image2" }] }),
+            ),
+        ])
+        .await;
+        for v in ["v6", "c1"] {
+            let id = format!("fal/pixverse-{v}");
+            let at = |mode: &str| format!("fal-ai/pixverse/{v}/{mode}");
+            sends(&id, "x", &e, vec![
+                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "generate_audio_switch": false })),
+                (first(), &at("image-to-video"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "generate_audio_switch": false, "image_url": A })),
+                (both_ends(), &at("transition"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "generate_audio_switch": false, "first_image_url": A, "end_image_url": Z })),
+            ])
+            .await;
+        }
+        let (path, body) = submitted("fal/pixverse-c1", &make_base("x", "fal/pixverse-c1"), &e, two_references()).await;
+        assert_eq!(path, "fal-ai/pixverse/c1/reference-to-video");
+        assert_eq!(body["image_references"], json!([{ "image_url": R1, "ref_name": "image1", "type": "subject" }, { "image_url": R2, "ref_name": "image2", "type": "subject" }]));
+        let loud = lasting(8.0, |e| {
+            e.audio = Some(true);
+            e.extra = Some(json!({ "style": "clay", "thinking_type": "auto", "generate_multi_clip_switch": true }));
+        });
+        sends("fal/pixverse-v6-max", "x", &loud, vec![(
+            first(),
+            "pixverse/v6/max/image-to-video",
+            json!({ "prompt": "x", "duration": 8, "resolution": "720p", "generate_audio_switch": true, "style": "clay", "thinking_type": "auto", "generate_multi_clip_switch": true, "image_url": A }),
+        )])
+        .await;
+    }
+
+    /// Vidu (`reference_image_urls`, `audio`), xAI, Meta, Luma, Sand AI,
+    /// Kandinsky, HeyGen and TBC.
+    #[tokio::test]
+    async fn the_other_resold_models_on_fal_pick_their_endpoint_from_the_images() {
+        let e = make_extras();
+        sends("fal/vidu-q4", "x", &e, vec![(first(), "fal-ai/vidu/q4/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "image_url": A }))]).await;
+        let quiet = lasting(5.0, |e| e.audio = Some(false));
+        sends("fal/vidu-q4", "x", &quiet, vec![(two_references(), "fal-ai/vidu/q4/reference-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "audio": false, "reference_image_urls": [R1, R2] }))]).await;
+        for (id, tail) in [("fal/vidu-q3", ""), ("fal/vidu-q3-turbo", "/turbo")] {
+            sends(id, "x", &quiet, vec![
+                (empty_materialized(), &format!("fal-ai/vidu/q3/text-to-video{tail}"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "audio": false })),
+                (both_ends(), &format!("fal-ai/vidu/q3/image-to-video{tail}"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "audio": false, "image_url": A, "end_image_url": Z })),
+            ])
+            .await;
+        }
+        sends("fal/vidu-q3-mix", "x", &e, vec![(two_references(), "fal-ai/vidu/q3/reference-to-video/mix", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "reference_image_urls": [R1, R2] }))]).await;
+
+        let plain = json!({ "prompt": "x", "duration": 5, "resolution": "720p" });
+        let with = |images: Value| {
+            let mut b = plain.clone();
+            b.as_object_mut().unwrap().extend(images.as_object().unwrap().clone());
+            b
+        };
+        sends("fal/grok-imagine-video-1.5", "x", &e, vec![
+            (empty_materialized(), "xai/grok-imagine-video/v1.5/text-to-video", plain.clone()),
+            (both_ends(), "xai/grok-imagine-video/v1.5/image-to-video", with(json!({ "image_url": A, "end_image_url": Z }))),
+            (two_references(), "xai/grok-imagine-video/v1.5/reference-to-video", with(json!({ "reference_image_urls": [R1, R2] }))),
+        ])
+        .await;
+        sends("fal/grok-imagine-video-1.5-lite", "x", &e, vec![
+            (empty_materialized(), "xai/grok-imagine-video/v1.5/lite/text-to-video", plain.clone()),
+            (first(), "xai/grok-imagine-video/v1.5/lite/image-to-video", with(json!({ "image_url": A }))),
+        ])
+        .await;
+        for (id, at) in [("fal/grok-imagine-video", "xai/grok-imagine-video"), ("fal/muse-video-2", "meta/muse-video-2")] {
+            sends(id, "x", &e, vec![
+                (empty_materialized(), &format!("{at}/text-to-video"), plain.clone()),
+                (first(), &format!("{at}/image-to-video"), with(json!({ "image_url": A }))),
+                (two_references(), &format!("{at}/reference-to-video"), with(json!({ "reference_image_urls": [R1, R2] }))),
+            ])
+            .await;
+        }
+        let looped = lasting(5.0, |e| e.r#loop = Some(true));
+        sends("fal/luma-ray-3.2", "x", &looped, vec![
+            (empty_materialized(), "luma/agent/ray/v3.2/text-to-video", json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "loop": true })),
+            (first(), "luma/agent/ray/v3.2/image-to-video", json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "loop": true, "image_url": A })),
+        ])
+        .await;
+        sends("fal/luma-ray-3.2", "x", &e, vec![(both_ends(), "luma/agent/ray/v3.2/image-to-video", json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "image_url": A, "end_image_url": Z }))]).await;
+        sends("fal/magi-2", "x", &e, vec![
+            (both_ends(), "sand-ai/magi-2/image-to-video", json!({ "prompt": "x", "duration": 5, "image_url": A, "end_image_url": Z })),
+            (two_references(), "sand-ai/magi-2/reference-to-video", json!({ "prompt": "x", "duration": 5, "reference_image_urls": [R1, R2] })),
+        ])
+        .await;
+        sends("fal/heygen-video", "x", &e, vec![
+            (first(), "heygen/heygen-video/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "768p", "image_url": A })),
+            (two_references(), "heygen/heygen-video/reference-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "768p", "reference_image_urls": [R1, R2] })),
+        ])
+        .await;
+        sends("fal/mischief-2", "x", &quiet, vec![
+            (empty_materialized(), "tbc/mischief/mischief-2/image-to-video", json!({ "prompt": "x", "duration": 5, "audio": false })),
+            (both_ends(), "tbc/mischief/mischief-2/image-to-video", json!({ "prompt": "x", "duration": 5, "audio": false, "image_url": A, "end_image_url": Z })),
+        ])
+        .await;
+        // Kandinsky makes 480p, and 1080p by its upscaler's factor.
+        sends("fal/kandinsky-6-pro", "x", &e, vec![(empty_materialized(), "fal-ai/kandinsky6-pro/text-to-video", json!({ "prompt": "x" }))]).await;
+        let sharp = lasting(5.0, |e| e.resolution = Some("1080p".into()));
+        sends("fal/kandinsky-6-pro", "x", &sharp, vec![(first(), "fal-ai/kandinsky6-pro/image-to-video", json!({ "prompt": "x", "upscale_factor": 2.25, "image_url": A }))]).await;
+    }
+
+    /// LTX-2.3 Quality is asked in frames and pixels: 24 frames a second and
+    /// one more, in sizes that are multiples of 32, one for every resolution and
+    /// ratio the row offers.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/ltx-2.3-quality/text-to-video> (2026-12-23)
+    #[tokio::test]
+    async fn ltx_2_3_quality_on_fal_is_asked_in_frames_and_pixels() {
+        let id = "fal/ltx-2.3-quality";
+        sends(id, "x", &make_extras(), vec![(
+            empty_materialized(),
+            "fal-ai/ltx-2.3-quality/text-to-video",
+            json!({ "prompt": "x", "num_frames": 121, "frames_per_second": 24, "resolution": { "width": 1280, "height": 704 } }),
+        )])
+        .await;
+        let row = ref_schema(id);
+        let Some(crate::capabilities::ParamSpec::AspectRatio(ratios)) = row.params.get("aspect_ratio") else { panic!("{id} aspect_ratio") };
+        for (tier, seconds) in [("480p", 20.0), ("720p", 11.0), ("1080p", 5.0)] {
+            for ratio in &ratios.allowed {
+                let e = lasting(seconds, |e| {
+                    e.resolution = Some(tier.into());
+                    e.aspect_ratio = Some(ratio.clone());
+                });
+                let (_, body) = submitted(id, &make_base("x", id), &e, first()).await;
+                let (w, h) = (body["resolution"]["width"].as_u64().unwrap(), body["resolution"]["height"].as_u64().unwrap());
+                assert!(w % 32 == 0 && h % 32 == 0, "{tier} {ratio}: {w}x{h}");
+                let (a, b) = ratio.split_once(':').unwrap();
+                let asked = a.parse::<f64>().unwrap() / b.parse::<f64>().unwrap();
+                assert!(((w as f64 / h as f64) / asked - 1.0).abs() < 0.03, "{tier} {ratio}: {w}x{h}");
+                assert_eq!((body["num_frames"].as_u64(), body.get("aspect_ratio")), (Some(seconds as u64 * 24 + 1), None), "{tier} {ratio}: {body}");
+            }
+        }
+    }
+
+    /// What the endpoint a request's images choose takes less of than its row,
+    /// and the vendors' rules across two fields, are refused before any call,
+    /// in the words the quote uses.
+    #[tokio::test]
+    async fn resold_models_on_fal_refuse_what_the_chosen_endpoint_does_not_take() {
+        let server = MockServer::start().await;
+        let p = make_provider(&server.uri());
+        let at = |resolution: &str| {
+            let r = resolution.to_string();
+            lasting(5.0, |e| e.resolution = Some(r))
+        };
+        let hdr_at = |resolution: &str| {
+            let r = resolution.to_string();
+            lasting(5.0, |e| {
+                e.resolution = Some(r);
+                e.extra = Some(json!({ "hdr": true }));
+            })
+        };
+        let seeded = |id: &str| {
+            let mut b = make_base("x", id);
+            b.seed = Some(7);
+            b
+        };
+        let ratio = || lasting(5.0, |e| e.aspect_ratio = Some("16:9".into()));
+        let framed_reference = || with_refs(vec![frame("first_frame", A, None), frame("reference", R1, None)]);
+        let last_alone = || with_refs(vec![frame("last_frame", Z, None)]);
+        let base = |id: &str| make_base("x", id);
+        let silent = |id: &str| make_base("", id);
+        let long = |n: usize| {
+            let mut b = make_base(&"é".repeat(n), "fal/pixverse-c1");
+            b.negative_prompt = None;
+            b
+        };
+        let cases: Vec<(&str, BaseGenerationRequest, VideoExtras, crate::proxy::materializer::MaterializedRequest, &str)> = vec![
+            ("fal/kling-video-v4", base("fal/kling-video-v4"), hdr_at("720p"), empty_materialized(), "makes HDR at 1080p or 4k only, not 720p"),
+            ("fal/kling-video-v4", silent("fal/kling-video-v4"), make_extras(), framed_reference(), "reference images need a prompt"),
+            ("fal/kling-video-v4", base("fal/kling-video-v4"), ratio(), first(), "takes no aspect_ratio with a first frame alone"),
+            ("fal/kling-video-v4", base("fal/kling-video-v4"), make_extras(), last_alone(), "a last frame needs a first frame"),
+            ("fal/kling-video-v4-flash", base("fal/kling-video-v4-flash"), make_extras(), both_ends(), "takes no last frame"),
+            ("fal/kling-video-v4.5-preview", silent("fal/kling-video-v4.5-preview"), make_extras(), both_ends(), "a first and a last frame need a prompt"),
+            ("fal/seedance-2.6", base("fal/seedance-2.6"), make_extras(), framed_reference(), "reference images don't mix with a first or last frame"),
+            ("fal/seedance-2.6", base("fal/seedance-2.6"), lasting(4.5, |_| {}), empty_materialized(), "takes a duration in whole seconds; got 4.5"),
+            ("fal/veo-3.1", base("fal/veo-3.1"), lasting(4.0, |_| {}), two_references(), "makes 8 s clips only with reference images, not 4 s"),
+            ("fal/veo-3.1-fast", seeded("fal/veo-3.1-fast"), lasting(8.0, |_| {}), two_references(), "takes no seed with reference images"),
+            ("fal/veo-3.1", base("fal/veo-3.1"), lasting(5.0, |_| {}), empty_materialized(), "takes duration one of [4, 6, 8]; got 5"),
+            ("fal/gemini-omni-flash-1.2", base("fal/gemini-omni-flash-1.2"), lasting(11.0, |_| {}), both_ends(), "makes clips of 3 to 10 s with a first and a last frame, not 11 s"),
+            ("fal/happy-wan-prime", base("fal/happy-wan-prime"), hdr_at("1080p"), empty_materialized(), "makes HDR at 4k only, not 1080p"),
+            ("fal/wan-2.7-video", base("fal/wan-2.7-video"), lasting(11.0, |_| {}), two_references(), "makes clips of 2 to 10 s with reference images, not 11 s"),
+            ("fal/wan-2.7-video", base("fal/wan-2.7-video"), lasting(5.0, |e| e.extra = Some(json!({ "enable_prompt_expansion": false }))), two_references(), "takes no enable_prompt_expansion with reference images"),
+            ("fal/pixverse-v6", base("fal/pixverse-v6"), ratio(), first(), "takes no aspect_ratio with a first frame alone"),
+            ("fal/pixverse-c1", long(1025), make_extras(), empty_materialized(), "takes a prompt of at most 2048 bytes in UTF-8; this one is 2050"),
+            ("fal/vidu-q4", base("fal/vidu-q4"), lasting(5.0, |e| e.audio = Some(true)), first(), "takes no audio with a first frame alone"),
+            ("fal/vidu-q4", silent("fal/vidu-q4"), make_extras(), two_references(), "reference images need a prompt"),
+            ("fal/vidu-q4", base("fal/vidu-q4"), make_extras(), empty_materialized(), "needs an image"),
+            ("fal/vidu-q3-turbo", base("fal/vidu-q3-turbo"), at("360p"), both_ends(), "makes 540p, 720p or 1080p only with a first and a last frame, not 360p"),
+            ("fal/grok-imagine-video-1.5", base("fal/grok-imagine-video-1.5"), at("1080p"), two_references(), "makes 480p or 720p only with reference images, not 1080p"),
+            ("fal/grok-imagine-video", base("fal/grok-imagine-video"), lasting(11.0, |_| {}), two_references(), "makes clips of 1 to 10 s with reference images, not 11 s"),
+            ("fal/luma-ray-3.2", base("fal/luma-ray-3.2"), lasting(10.0, |_| {}), first(), "makes 5 s clips only with a first frame alone, not 10 s"),
+            ("fal/luma-ray-3.2", base("fal/luma-ray-3.2"), lasting(10.0, |e| e.r#loop = Some(true)), empty_materialized(), "a loop is a 5 s clip with no last frame"),
+            ("fal/luma-ray-3.2", base("fal/luma-ray-3.2"), lasting(5.0, |e| e.r#loop = Some(true)), both_ends(), "a loop is a 5 s clip with no last frame"),
+            ("fal/ltx-2.3-quality", base("fal/ltx-2.3-quality"), lasting(12.0, |_| {}), empty_materialized(), "makes clips over 11 s only at 480p"),
+            ("fal/ltx-2.3-quality", base("fal/ltx-2.3-quality"), lasting(6.0, |e| e.resolution = Some("1080p".into())), empty_materialized(), "makes clips over 5 s only at 480p or 720p"),
+        ];
+        for (id, b, e, refs, says) in cases {
+            let row = ref_schema(id);
+            let roles: Vec<&str> = refs.refs.iter().map(|r| r.role.as_str()).collect();
+            let quoted = p.preflight(&row, &b, &e, &roles).expect_err(says);
+            assert!(matches!(&quoted, ProviderError::InvalidRequest(why) if why == &format!("{id}: {says}")), "{id} at the quote: {quoted:?} (want {says})");
+            let sent = p.generate(&row, &b, &e, &refs).await.expect_err(says);
+            assert_eq!(sent.to_string(), quoted.to_string(), "{id}");
+        }
+        // 1,024 two-byte characters are 2,048 bytes, which it takes.
+        p.preflight(&ref_schema("fal/pixverse-c1"), &long(1024), &make_extras(), &[]).expect("2,048 bytes");
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing was sent");
+    }
+
+    /// The resold operations on a clip send it inline as `video_url`, each with
+    /// its own spelling of the length added: `7s` (Veo), `8` (Omni, PixVerse,
+    /// Vidu), `2.5` (H3 Max Turbo), and `5s` for Luma's edit. H3's clip is
+    /// "1.625 s to 60 s long".
+    #[tokio::test]
+    async fn resold_operations_on_fal_send_the_source_clip_inline() {
+        let on = |seconds: f64, more: fn(&mut VideoExtras)| {
+            lasting(seconds, |e| {
+                e.source = Some(clip(b"MP4".to_vec(), "video/mp4"));
+                e.direction = Some("forward".into());
+                more(e);
+            })
+        };
+        let uri = "data:video/mp4;base64,TVA0";
+        for (id, path, e, body) in [
+            ("fal/veo-3.1-extend-video", "fal-ai/veo3.1/extend-video", on(7.0, |_| {}), json!({ "prompt": "x", "duration": "7s", "resolution": "720p", "generate_audio": true, "video_url": uri })),
+            ("fal/veo-3.1-fast-extend-video", "fal-ai/veo3.1/fast/extend-video", on(7.0, |e| e.audio = Some(false)), json!({ "prompt": "x", "duration": "7s", "resolution": "720p", "generate_audio": false, "video_url": uri })),
+            ("fal/gemini-omni-flash-1.2-extend-video", "google/gemini-omni-flash/v1.2/extend", on(8.0, |e| e.resolution = Some("1080p".into())), json!({ "prompt": "x", "duration": 8, "resolution": "1080p", "video_url": uri })),
+            ("fal/minimax-h3-max-turbo-extend-video", "minimax/h3-max-turbo/extend-video", on(2.5, |e| e.aspect_ratio = Some("16:9".into())), json!({ "prompt": "x", "duration": 2.5, "resolution": "768P", "aspect_ratio": "16:9", "video_url": uri })),
+            ("fal/pixverse-v6-extend-video", "fal-ai/pixverse/v6/extend", on(8.0, |_| {}), json!({ "prompt": "x", "duration": 8, "resolution": "720p", "generate_audio_switch": false, "video_url": uri })),
+            ("fal/vidu-q2-extend-video", "fal-ai/vidu/q2/video-extension/pro", on(4.0, |_| {}), json!({ "prompt": "x", "duration": 4, "resolution": "720p", "video_url": uri })),
+            (
+                "fal/luma-ray-3.2-edit-video",
+                "luma/agent/ray/v3.2/video-to-video",
+                on(5.0, |e| e.extra = Some(json!({ "edit_strength": "flex_2" }))),
+                json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "edit_strength": "flex_2", "video_url": uri }),
+            ),
+            (
+                "fal/wan-2.7-edit-video",
+                "fal-ai/wan/v2.7/edit-video",
+                on(5.0, |e| {
+                    e.aspect_ratio = Some("1:1".into());
+                    e.extra = Some(json!({ "audio_setting": "origin" }));
+                }),
+                json!({ "prompt": "x", "duration": 5, "resolution": "1080p", "aspect_ratio": "1:1", "audio_setting": "origin", "video_url": uri }),
+            ),
+        ] {
+            assert_eq!(submitted(id, &make_base("x", id), &e, empty_materialized()).await, (path.to_string(), body), "{id}");
+        }
+        // Only the source's bytes say how long it is, so these are refused at submit.
+        let lasts = |seconds: f64, source: f64| {
+            let mut e = on(seconds, |_| {});
+            e.source.as_mut().unwrap().duration_s = source;
+            e
+        };
+        for (id, asked, source, why) in [
+            ("fal/minimax-h3-max-turbo-extend-video", 5.0, 1.5, "takes a source of at least 1.625 s; this one is 1.5 s"),
+            ("fal/wan-2.7-edit-video", 2.0, 1.5, "takes a source of at least 2 s; this one is 1.5 s"),
+            // Its length only cuts the source: the rest would be charged and never made.
+            ("fal/wan-2.7-edit-video", 5.0, 3.9, "edits no more than the source has: 5 s asked of 3.9 s"),
+        ] {
+            let e = lasts(asked, source);
+            let err = make_provider("http://127.0.0.1:9").generate(&ref_schema(id), &make_base("x", id), &e, &empty_materialized()).await.expect_err(why);
+            assert!(matches!(&err, ProviderError::InvalidRequest(said) if said == &format!("{id}: {why}")), "{err:?}");
+        }
+        // A clip a fraction short of the whole second asked for is cut nowhere.
+        let id = "fal/wan-2.7-edit-video";
+        let (_, body) = submitted(id, &make_base("x", id), &lasts(5.0, 4.96), empty_materialized()).await;
+        assert_eq!(body["duration"], 5);
     }
 
     /// F10: no arm serves an endpoint the catalog does not carry.

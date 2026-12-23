@@ -93,10 +93,10 @@ models:
     # $0.02654, $0.02658, $0.07312; "Image editing (3 reference images)" $0.03563,
     # $0.04177, $0.07914. The row bills those at list price: "Limited-Time Offer:
     # 50% Off 4K Image Generation" is a promotion. Two references bill the
-    # figure for three, and so do more than three (up to 16), whose further
-    # input tokens are not modelled. An exact `size` bills the smallest tier
-    # that holds it: 1K to 1024 × 1024, 2K to its largest output, `3552x1184`,
-    # 4K past that.
+    # figure for three. Its examples stop there: each image past three (up to
+    # 16) is charged the dearest step between two of them, $0.0076 (from one to three at 2K).
+    # An exact `size` bills the smallest tier that holds it: 1K to
+    # 1024 × 1024, 2K to its largest output, `3552x1184`, 4K past that.
     # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
     # @see https://platform.minimax.io/docs/guides/image-generation.md (2026-12-23)
     pricing:
@@ -116,6 +116,19 @@ models:
         - { when: { size: '*', megapixels: { lte: 1.048576 } }, usd: 0.02179 }
         - { when: { size: '*', megapixels: { lte: 1.048576 }, references: 1 }, usd: 0.02654 }
         - { when: { size: '*', megapixels: { lte: 1.048576 }, references: { gte: 2 } }, usd: 0.03563 }
+        - { when: { references: 4 }, add_usd: 0.0076 }
+        - { when: { references: 5 }, add_usd: 0.0152 }
+        - { when: { references: 6 }, add_usd: 0.0228 }
+        - { when: { references: 7 }, add_usd: 0.0304 }
+        - { when: { references: 8 }, add_usd: 0.038 }
+        - { when: { references: 9 }, add_usd: 0.0456 }
+        - { when: { references: 10 }, add_usd: 0.0532 }
+        - { when: { references: 11 }, add_usd: 0.0608 }
+        - { when: { references: 12 }, add_usd: 0.0684 }
+        - { when: { references: 13 }, add_usd: 0.076 }
+        - { when: { references: 14 }, add_usd: 0.0836 }
+        - { when: { references: 15 }, add_usd: 0.0912 }
+        - { when: { references: 16 }, add_usd: 0.0988 }
     capabilities: { text_to_image: true, image_to_image: true }
     # "up to 32000 characters (counted as Unicode characters, excluding leading
     # and trailing whitespace); an empty or whitespace-only prompt returns 400."
@@ -170,10 +183,10 @@ models:
     # $0.04525, $0.04576, $0.13673; "Image editing (3 reference images)" $0.06037,
     # $0.06069, $0.15407. The row bills those at list price: "Limited-Time Offer:
     # 50% Off 4K Image Generation" is a promotion. Two references bill the
-    # figure for three, and so do more than three (up to 16), whose further
-    # input tokens are not modelled. An exact `size` bills the smallest tier
-    # that holds it: 1K to 1024 × 1024, 2K to its largest output, `3552x1184`,
-    # 4K past that.
+    # figure for three. Its examples stop there: each image past three (up to
+    # 16) is charged the dearest step between two of them, $0.01 (the first at 1K).
+    # An exact `size` bills the smallest tier that holds it: 1K to
+    # 1024 × 1024, 2K to its largest output, `3552x1184`, 4K past that.
     # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
     # @see https://platform.minimax.io/docs/guides/image-generation.md (2026-12-23)
     pricing:
@@ -193,6 +206,19 @@ models:
         - { when: { size: '*', megapixels: { lte: 1.048576 } }, usd: 0.03529 }
         - { when: { size: '*', megapixels: { lte: 1.048576 }, references: 1 }, usd: 0.04525 }
         - { when: { size: '*', megapixels: { lte: 1.048576 }, references: { gte: 2 } }, usd: 0.06037 }
+        - { when: { references: 4 }, add_usd: 0.01 }
+        - { when: { references: 5 }, add_usd: 0.02 }
+        - { when: { references: 6 }, add_usd: 0.03 }
+        - { when: { references: 7 }, add_usd: 0.04 }
+        - { when: { references: 8 }, add_usd: 0.05 }
+        - { when: { references: 9 }, add_usd: 0.06 }
+        - { when: { references: 10 }, add_usd: 0.07 }
+        - { when: { references: 11 }, add_usd: 0.08 }
+        - { when: { references: 12 }, add_usd: 0.09 }
+        - { when: { references: 13 }, add_usd: 0.1 }
+        - { when: { references: 14 }, add_usd: 0.11 }
+        - { when: { references: 15 }, add_usd: 0.12 }
+        - { when: { references: 16 }, add_usd: 0.13 }
     capabilities: { text_to_image: true, image_to_image: true }
     # "up to 32000 characters (counted as Unicode characters, excluding leading
     # and trailing whitespace); an empty or whitespace-only prompt returns 400."

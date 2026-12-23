@@ -26,10 +26,20 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult,
-    ImageExtras, ImageProvider, ProviderError, ProviderInstanceConfig,
+    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, GenerationOutput,
+    ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
 };
+use crate::providers::key_check::Question;
 use crate::types::*;
+
+/// Acme's free question about a key, which every Acme adapter asks (rule 19):
+/// the account's credits.
+///
+/// @see <https://docs.acme.example/reference/get-credits> (2026-12-23) — `GET /v2/credits`
+/// @see <https://docs.acme.example/errors> (2026-12-23) — "401 | The API key is missing or invalid"
+pub(crate) const KEY_QUESTION: Question = Question::get("Acme", "/v2/credits", |a| {
+    a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
+});
 
 /// How long to poll when litegen sets no deadline (the adapter called
 /// directly, as in tests). Under the router, `PollBudget` polls until
@@ -428,12 +438,10 @@ impl ImageProvider for AcmeImageProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        HealthCheckResult {
-            healthy: self.is_configured(),
-            message: if self.is_configured() { "Acme provider configured" } else { "Acme provider not configured" }.into(),
-            latency_ms: None,
-        }
+    /// One line in each of the vendor's adapters. A vendor that already has a
+    /// `KEY_QUESTION` in another family's adapter: ask that one.
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 ```

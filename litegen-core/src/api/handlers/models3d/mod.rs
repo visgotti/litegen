@@ -526,6 +526,10 @@ async fn resolve_source_model(
         crate::types::SourceKind::Base64 => {
             (decode_base64_source(&src.value)?, src.format.clone().unwrap_or_default(), None)
         }
+        crate::types::SourceKind::Upload => {
+            let bytes = crate::api::handlers::uploads::read(state, key_ctx, &src.value).await?;
+            (bytes.to_vec(), src.format.clone().unwrap_or_default(), None)
+        }
     };
     let format = format.to_ascii_lowercase();
     let spec_owned = spec.clone();

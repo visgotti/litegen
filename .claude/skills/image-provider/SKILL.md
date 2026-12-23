@@ -45,8 +45,8 @@ read [Vendors with more than one family](#vendors-with-more-than-one-family).
   | Flow | Vendors | Pattern |
   |---|---|---|
   | Sync JSON returning base64 or a URL | OpenAI `b64_json`, ByteDance Seedream, MiniMax, Recraft | One POST, then decode or download |
-  | Sync multipart | Ideogram, Stability v2, OpenAI `/images/edits` | `reqwest::multipart::Form`; refs arrive as `MultipartField` |
-  | Async submit + poll, inside `generate()` | BFL (`polling_url`), Luma, Kling, Leonardo, Hunyuan, Runway, Replicate | Submit, then poll on a bounded loop, then download |
+  | Sync multipart | Ideogram, OpenAI `/images/edits` | `reqwest::multipart::Form`; refs arrive as `MultipartField` |
+  | Async submit + poll, inside `generate()` | BFL (`polling_url`), Luma, Kling, Leonardo, Hunyuan, Runway, Replicate, fal's resold models (`status_url`, `response_url`) | Submit, then poll on a bounded loop, then download |
 
 ## A. Model on an existing image adapter
 
@@ -125,9 +125,8 @@ specific to images; the shared rules still apply.
 - **Choose the endpoint and mode from the refs.** An `init` or `mask` ref
   means image-to-image or inpainting, which many vendors serve on a separate
   endpoint (OpenAI sends refs to multipart `/v1/images/edits`). Send each
-  mode's fields only in that mode. Stability takes `mode: image-to-image`
-  and `strength` only with an init image, and takes `aspect_ratio` only for
-  text-to-image.
+  mode's fields only in that mode: a `strength` only with an init image, an
+  `aspect_ratio` only where the vendor's edit endpoint takes one.
 - **Decide how size and aspect ratio interact, explicitly.** If a row
   declares both, document which wins (BFL uses `size` as width and height,
   and falls back to `aspect_ratio`). If the vendor takes only ratios, don't
@@ -138,7 +137,7 @@ specific to images; the shared rules still apply.
   in `size: { kind: size, mode: enum, values: [[w, h], …] }`.
 - **Param names vary by model, even within one vendor.** On Replicate, FLUX
   takes `guidance` and SD3 takes `cfg`. fal uses `num_inference_steps`,
-  Recraft `random_seed`, Stability `style_preset` and Ideogram `style_type`.
+  Recraft `random_seed` and Ideogram `style_type`.
   gpt-image takes `quality` values of `low|medium|high|auto`. Gate each
   field per model.
 - **`response_format` is litegen's.** It decides URL or base64 in *our*
@@ -203,8 +202,9 @@ specific to images; the shared rules still apply.
   while the image downloads.
   `every_resumable_image_job_is_read_by_poll_job`
   (`proxy/config_conformance.rs`) holds every polling adapter to it: BFL,
-  Replicate, Kling, Hunyuan, Leonardo, Luma and Runway, and TokenHub for its
-  Kling and Vidu image rows.
+  Replicate, Kling, Hunyuan, Leonardo, Luma and Runway, TokenHub for its
+  Kling and Vidu image rows, and fal for the rows it queues
+  (`image/fal/resold.rs`).
 - Map moderation and failure statuses to non-retryable errors that carry
   the vendor's reason (BFL `Content Moderated`, `Request Moderated`,
   `Error`).

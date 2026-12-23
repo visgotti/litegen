@@ -14,6 +14,16 @@ pub struct CapabilityRegistry {
     runtime: std::sync::RwLock<Runtime>,
     /// Model ids switched off platform-wide (catalog or runtime).
     disabled: std::sync::RwLock<Disabled>,
+    /// The last [`catalog_version`](Self::catalog_version).
+    fingerprint: std::sync::Mutex<Option<Fingerprint>>,
+}
+
+/// A catalog version, and what it was worked out from: how often the runtime
+/// layer and the disabled set had changed, and the day, which retires models.
+#[derive(Debug)]
+struct Fingerprint {
+    of: (u64, u64, chrono::NaiveDate),
+    version: std::sync::Arc<str>,
 }
 
 /// The runtime layer, and how many times it has changed.
@@ -124,15 +134,24 @@ impl CapabilityRegistry {
 
     /// A fingerprint of everything served: it changes whenever any served
     /// model's field does (L14), so a client can cache the listing by it.
-    pub fn catalog_version(&self) -> String {
+    /// Kept until something served changes, since every listing carries it.
+    pub fn catalog_version(&self) -> std::sync::Arc<str> {
         use sha2::Digest;
+        // Read before the models: a change that lands meanwhile moves on from
+        // this key, and the next call works it out again.
+        let now = (self.runtime_version(), self.disabled_version(), chrono::Utc::now().date_naive());
+        if let Some(last) = self.fingerprint.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|last| last.of == now) {
+            return last.version.clone();
+        }
         let mut served = self.served();
         served.sort_by(|a, b| a.id.cmp(&b.id));
         // Over a key-sorted form: several fields are hash maps, whose order
         // differs between processes, and so between replicas.
         let bytes = serde_json::to_vec(&canonical(serde_json::to_value(&served).unwrap_or_default())).unwrap_or_default();
         let digest = sha2::Sha256::digest(&bytes);
-        digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+        let version: std::sync::Arc<str> = digest.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>().into();
+        *self.fingerprint.lock().unwrap_or_else(|p| p.into_inner()) = Some(Fingerprint { of: now, version: version.clone() });
+        version
     }
 
     /// Every served model (catalog + runtime, minus disabled).
@@ -461,12 +480,15 @@ mod ship_tests {
             ("minimax/MiniMax-H3-NC", serde_json::json!({}), references(9), 0.21),
             ("minimax/MiniMax-H3-NC", serde_json::json!({ "resolution": "480P" }), references(6), 0.121),
             // MiniMax-H3-Image's "Example total cost" (list price) by output tier and
-            // reference count: none, 1, and 3 (which 2, and 4 or more, bill too). An
-            // exact size bills the smallest tier it fits, 2K's being 3552x1184.
+            // reference count: none, 1, and 3 (which 2 bills too), then the dearest step
+            // between those examples for each image past three, $0.0076 or the
+            // Highspeed's $0.01. An exact size bills the smallest tier it fits, 2K's
+            // being 3552x1184.
             ("minimax/MiniMax-H3-Image", serde_json::json!({ "resolution": "1K" }), none.clone(), 0.02179),
             ("minimax/MiniMax-H3-Image", serde_json::json!({ "resolution": "2K" }), refs(1), 0.02658),
             ("minimax/MiniMax-H3-Image", serde_json::json!({}), refs(2), 0.07914),
-            ("minimax/MiniMax-H3-Image", serde_json::json!({ "resolution": "1K" }), refs(16), 0.03563),
+            ("minimax/MiniMax-H3-Image", serde_json::json!({ "resolution": "1K" }), refs(16), 0.03563 + 13.0 * 0.0076),
+            ("minimax/MiniMax-H3-Image", serde_json::json!({ "size": "1024x1024" }), refs(4), 0.03563 + 0.0076),
             ("minimax/MiniMax-H3-Image", serde_json::json!({ "size": "1024x1024" }), none.clone(), 0.02179),
             ("minimax/MiniMax-H3-Image", serde_json::json!({ "size": "3552x1184" }), none.clone(), 0.02333),
             ("minimax/MiniMax-H3-Image", serde_json::json!({ "size": "2720x1536" }), refs(3), 0.04177),
@@ -474,6 +496,7 @@ mod ship_tests {
             ("minimax/MiniMax-H3-Image-Highspeed", serde_json::json!({ "resolution": "2K" }), none.clone(), 0.03622),
             ("minimax/MiniMax-H3-Image-Highspeed", serde_json::json!({ "size": "1024x1024" }), refs(1), 0.04525),
             ("minimax/MiniMax-H3-Image-Highspeed", serde_json::json!({}), refs(3), 0.15407),
+            ("minimax/MiniMax-H3-Image-Highspeed", serde_json::json!({ "resolution": "2K" }), refs(6), 0.06069 + 3.0 * 0.01),
             // PixVerse credits at 225 to the dollar (2026-12-23): V7 8 / 16 / 32 / 60 a
             // second, sound and references free; V5.6 and V5.5 a clip, + 45 and + 10 for
             // sound, V5.5 + 30 for its multi-shot mode.
@@ -626,9 +649,14 @@ mod ship_tests {
             ("bfl/flux-3-image-klein", serde_json::json!({ "resolution": "1.5K" }), none.clone(), 0.011),
             // Kling v2.1 image: text-to-image 4 units, image-to-image 8.
             ("kling/kling-v2-1", serde_json::json!({}), serde_json::json!([{ "type": "url", "value": "https://x/a.png" }]), 0.028),
-            // Hunyuan3D 3.1 Pro: $0.375; "Using multi-view images adds $0.15",
-            // and a lone front view is the plain image-to-3D input.
-            ("fal/hunyuan3d-v3.1-pro", serde_json::json!({}), serde_json::json!([{ "type": "url", "value": "https://x/f.png", "role": "view-front" }]), 0.375),
+            // Hunyuan3D 3.1 Pro: "$0.50 per generation, or $0.30 for geometry only. PBR
+            // materials, multi-view images and a custom face count each add $0.20." (fal
+            // raised it from $0.375 on 2026-12-23), and a lone front view is the plain
+            // image-to-3D input.
+            ("fal/hunyuan3d-v3.1-pro", serde_json::json!({ "texture": false }), refs(1), 0.30),
+            ("fal/hunyuan3d-v3.1-pro", serde_json::json!({ "texture": false, "target_polycount": 100000 }), views(&["front", "back"]), 0.70),
+            ("fal/hunyuan3d-v3.1-pro", serde_json::json!({ "pbr": true, "target_polycount": 100000 }), views(&["front", "back"]), 1.10),
+            ("fal/hunyuan3d-v3.1-pro", serde_json::json!({}), serde_json::json!([{ "type": "url", "value": "https://x/f.png", "role": "view-front" }]), 0.50),
             (
                 "fal/hunyuan3d-v3.1-pro",
                 serde_json::json!({}),
@@ -636,7 +664,7 @@ mod ship_tests {
                     { "type": "url", "value": "https://x/f.png", "role": "view-front" },
                     { "type": "url", "value": "https://x/b.png", "role": "view-back" }
                 ]),
-                0.525,
+                0.70,
             ),
             (
                 "fal/hunyuan3d-v3.1-pro",
@@ -646,17 +674,20 @@ mod ship_tests {
                     { "type": "url", "value": "https://x/l.png", "role": "view-left" },
                     { "type": "url", "value": "https://x/r.png", "role": "view-right" }
                 ]),
-                0.525,
+                0.70,
             ),
-            // Mesh models read 2026-12-23. Hunyuan3D 3.6: text and views $2.00, or $0.80
-            // untextured; one image $1.40 or $0.60; a lone front view is one image.
-            ("fal/hunyuan3d-v3.6", serde_json::json!({}), none.clone(), 2.00),
-            ("fal/hunyuan3d-v3.6", serde_json::json!({ "texture": false }), none.clone(), 0.80),
+            // Mesh models read 2026-12-23. Hunyuan3D 3.6 (fal lowered it that day): text
+            // $1.40, or $0.60 untextured; one image $1.30 or $0.50; views $1.70 or $0.50; 8K
+            // textures + $0.10; a lone front view is one image.
+            ("fal/hunyuan3d-v3.6", serde_json::json!({}), none.clone(), 1.40),
+            ("fal/hunyuan3d-v3.6", serde_json::json!({ "texture_resolution": 8192 }), none.clone(), 1.50),
+            ("fal/hunyuan3d-v3.6", serde_json::json!({ "texture": false }), none.clone(), 0.60),
             ("fal/hunyuan3d-v3.6", serde_json::json!({ "pbr": true, "texture_resolution": 8192 }), refs(1), 1.40),
-            ("fal/hunyuan3d-v3.6", serde_json::json!({ "texture": false }), refs(1), 0.60),
-            ("fal/hunyuan3d-v3.6", serde_json::json!({}), views(&["front"]), 1.40),
-            ("fal/hunyuan3d-v3.6", serde_json::json!({}), views(&["front", "back"]), 2.00),
-            ("fal/hunyuan3d-v3.6", serde_json::json!({ "texture": false }), views(&["front", "back"]), 0.80),
+            ("fal/hunyuan3d-v3.6", serde_json::json!({ "texture": false, "texture_resolution": 8192 }), refs(1), 0.50),
+            ("fal/hunyuan3d-v3.6", serde_json::json!({}), views(&["front"]), 1.30),
+            ("fal/hunyuan3d-v3.6", serde_json::json!({}), views(&["front", "back"]), 1.70),
+            ("fal/hunyuan3d-v3.6", serde_json::json!({ "texture_resolution": 8192 }), views(&["front", "back"]), 1.80),
+            ("fal/hunyuan3d-v3.6", serde_json::json!({ "texture": false }), views(&["front", "back"]), 0.50),
             // Meshy on fal: 7.5 $1.20, $1.40 at 8K, $0.80 untextured, Ultra + $0.20; 7.1
             // $1.20 or $0.80; T3 $0.80, $1.00 at 8K, $0.40; T2.5 and T2 $0.60 or $0.20.
             ("fal/meshy-v7.5", serde_json::json!({ "texture_resolution": 4096, "pbr": true }), refs(1), 1.20),
@@ -955,12 +986,35 @@ models:
         assert_ne!(a, registry("2999-12-30").catalog_version());
     }
 
+    /// Every model listing carries the version, and working it out reads the
+    /// whole catalog, so it is kept until something served changes: a runtime
+    /// model, the disabled set, or (by date) a retirement.
+    #[test]
+    fn the_catalog_version_is_kept_until_what_is_served_changes() {
+        let r = registry("2999-12-31");
+        let first = r.catalog_version();
+        assert!(std::sync::Arc::ptr_eq(&first, &r.catalog_version()), "worked out again with nothing changed");
+
+        r.set_disabled("x/old", true);
+        let without = r.catalog_version();
+        assert_ne!(without, first);
+        r.set_disabled("x/old", false);
+        assert_eq!(r.catalog_version(), first, "a function of what is served, not of how it got there");
+
+        let mut added = r.get("x/old").unwrap().clone();
+        added.id = "x/added".into();
+        r.upsert_runtime(added);
+        assert_ne!(r.catalog_version(), first);
+        r.remove_runtime("x/added");
+        assert_eq!(r.catalog_version(), first);
+    }
+
     /// Two processes or replicas serving one catalog report one version: the
     /// fingerprint cannot follow a map's per-instance iteration order.
     #[test]
     fn the_catalog_version_is_a_function_of_the_catalog_alone() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let versions: Vec<String> = (0..4).map(|_| CapabilityRegistry::from_dir(&dir).unwrap().catalog_version()).collect();
+        let versions: Vec<std::sync::Arc<str>> = (0..4).map(|_| CapabilityRegistry::from_dir(&dir).unwrap().catalog_version()).collect();
         assert!(versions.windows(2).all(|w| w[0] == w[1]), "{versions:?}");
     }
 }

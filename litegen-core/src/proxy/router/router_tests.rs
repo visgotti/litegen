@@ -15,7 +15,7 @@ mod tests {
     use crate::proxy::router::{OrgCredentials, ProxyRouter};
     use crate::proxy::storage::{ImageStore, ImageStoreError, LocalStore};
     use crate::providers::{
-        GenerationOutput, HealthCheckResult, ImageExtras, ImageProvider,
+        GenerationOutput, ImageExtras, ImageProvider, KeyCheck,
         ProviderError, ProviderInstanceConfig, build_cost_estimate,
     };
     use crate::types::*;
@@ -134,12 +134,8 @@ mod tests {
             ))
         }
 
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult {
-                healthy: false,
-                message: "Always failing provider".to_string(),
-                latency_ms: None,
-            }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::unknown("Always failing provider")
         }
     }
 
@@ -189,8 +185,8 @@ mod tests {
             Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
 
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: Some(0) }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
         }
     }
 
@@ -250,8 +246,8 @@ mod tests {
             Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
 
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: Some(0) }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
         }
     }
 
@@ -675,8 +671,8 @@ mod tests {
             Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
 
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: Some(0) }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
         }
     }
 
@@ -916,8 +912,8 @@ mod tests {
         async fn estimate_cost(&self, model: &ModelSchema, _request: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
             Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: String::new(), latency_ms: None }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("")
         }
     }
 
@@ -1084,8 +1080,8 @@ mod tests {
         async fn estimate_cost(&self, model: &ModelSchema, _r: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
             Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: None }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
         }
     }
 
@@ -1115,8 +1111,8 @@ mod tests {
         async fn estimate_cost(&self, model: &ModelSchema, _r: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
             Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: None }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
         }
     }
 
@@ -1237,8 +1233,8 @@ mod tests {
         async fn estimate_cost(&self, model: &ModelSchema, _request: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
             Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: String::new(), latency_ms: None }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("")
         }
     }
 
@@ -1349,7 +1345,7 @@ mod tests {
         async fn estimate_cost(&self, _m: &ModelSchema, _r: &crate::types::VideoGenerationRequest) -> Result<CostEstimate, ProviderError> {
             unreachable!()
         }
-        async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        async fn check_key(&self) -> crate::providers::KeyCheck {
             unreachable!()
         }
     }

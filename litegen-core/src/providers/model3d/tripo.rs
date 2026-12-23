@@ -61,14 +61,26 @@ use std::time::{Duration, Instant};
 
 use super::download::AssetError;
 use crate::capabilities::ModelSchema;
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, HealthCheckResult, Model3dExtras, Model3dFile,
+    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, Model3dExtras, Model3dFile,
     Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError,
     ProviderInstanceConfig, SourceDelivery, SourceInput,
 };
 use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
 use crate::types::*;
+
+/// Tripo's free question about a key: the account's balance.
+/// @see <https://developers.tripo3d.ai/en/docs/account.md> (2026-12-23) — `GET /account/balance`
+/// @see <https://developers.tripo3d.ai/en/docs/error-handling.md> (2026-12-23) — "401 | Unauthenticated | The API Key is missing
+///   or invalid"; "403 | … or your credits are insufficient", told apart by code 2010. A made-up key got 401, code 2
+///   "Invalid API key" (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("Tripo", "/account/balance", |a| match a.body["code"].as_i64() {
+    Some(0) => Some(if a.body["data"]["balance"].as_f64().is_some_and(|credits| credits <= 0.0) { a.no_credit() } else { a.accepted() }),
+    Some(2010) => Some(a.no_credit()),
+    _ => (a.status == 200).then(|| a.unclear()),
+});
 
 /// Tripo's v3 API for international accounts. `api_base` overrides it.
 const DEFAULT_API_BASE: &str = "https://openapi.tripo3d.ai/v3";
@@ -992,20 +1004,8 @@ impl Model3dProvider for TripoModel3dProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
     }
 
-    /// Reports configuration only. `GET /v3/account/balance` would prove the
-    /// key (<https://developers.tripo3d.ai/en/docs/billing>, 2026-12-23), but
-    /// `/health` does not call it yet.
-    async fn health_check(&self) -> HealthCheckResult {
-        let configured = self.is_configured();
-        HealthCheckResult {
-            healthy: configured,
-            message: if configured {
-                "Tripo key configured (not checked with Tripo)".into()
-            } else {
-                "Tripo not configured".into()
-            },
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -1878,5 +1878,31 @@ mod tests {
         let err = provider(&server).generate(&ref_schema("tripo/texture"), &b, &paint(Some("gen-9")), &no_refs()).await.unwrap_err();
         assert!(err.to_string().contains("insufficient"), "{err}");
         assert!(received(&server, "/v3/files").await.is_empty());
+    }
+
+    /// Both Tripo adapters check a key by asking for the account's balance. A
+    /// 403 can be an empty account, and code 2010 says so: "HTTP 403 —
+    /// Insufficient balance".
+    /// @see <https://developers.tripo3d.ai/en/docs/account.md> (2026-12-23)
+    /// @see <https://developers.tripo3d.ai/en/docs/error-handling.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_the_balance() {
+        use crate::providers::key_check::testing::{answer, image, mesh, reads};
+        use crate::providers::KeyVerdict::*;
+        let balance = |credits: f64| json!({ "code": 0, "data": { "balance": credits, "frozen": 0.0, "currency": "USD" } });
+        reads(
+            &[image::<crate::providers::image::tripo::TripoImageProvider>(), mesh::<TripoModel3dProvider>()],
+            "GET /account/balance",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, balance(10000.0)), Accepted, ""),
+                (answer(200, balance(0.0)), Accepted, "no credit"),
+                // What a made-up key got on 2026-12-23.
+                (answer(401, json!({ "code": 2, "status": "error", "message": "Invalid API key", "suggestion": "Check if your credentials is valid" })), Refused, "Invalid API key"),
+                (answer(403, json!({ "code": 2010, "status": "error", "message": "Insufficient balance" })), Accepted, "no credit: Insufficient balance"),
+                (answer(200, json!({ "code": 1000, "message": "Unknown error on server side" })), Unknown, "Unknown error"),
+            ],
+        )
+        .await;
     }
 }

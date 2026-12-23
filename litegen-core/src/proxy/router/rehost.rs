@@ -208,24 +208,21 @@ pub async fn rehost_video(
         }
         // Streamed to a spool file on disk, hashed as it arrives, then handed
         // to the store from there: the video is never held in memory.
-        let spool = SpoolFile::create(store.spool_dir().unwrap_or_else(crate::proxy::storage::video_spool_dir)).await?;
-        // The path is the log's (payloads review #3), as in `SpoolFile::create`.
-        let mut file = tokio::fs::File::create(&spool.0).await.map_err(|e| {
-            tracing::warn!(dir = %spool.dir().display(), error = %e, "could not open a video spool file");
-            RehostError::Transient("could not open a spool file for the video".into())
-        })?;
+        let (spool, mut file) = crate::proxy::storage::SpoolFile::create(store.spool_dir())
+            .await
+            .map_err(|e| RehostError::Transient(format!("could not make a spool file for the video ({e})")))?;
         let got = crate::util::ssrf::download_to_file(&vendor_download_client(), url, MAX_VIDEO_BYTES as u64, &mut file)
             .await
             .map_err(download_failure)?;
         drop(file);
         let ct = got.content_type.or_else(|| content_type.map(str::to_string)).unwrap_or_else(|| "video/mp4".into());
         let format = format_of(&ct);
-        let path = spool.0.clone();
+        let path = spool.path().to_path_buf();
         let media = tokio::task::spawn_blocking(move || crate::proxy::video_probe::probe_file(&path))
             .await
             .map_err(|e| RehostError::Transient(format!("could not read the video: {e}")))?;
         let url = store
-            .put_file(&key_of(format), &spool.0, crate::proxy::storage::model3d_content_type(format, &ct))
+            .put_file(&key_of(format), spool.path(), crate::proxy::storage::model3d_content_type(format, &ct))
             .await
             .map_err(|e| RehostError::Transient(format!("could not store the video: {e}")))?;
         return Ok(StoredVideo { asset: kept_video_asset(format, &url, got.len, got.sha256, media), url });
@@ -270,36 +267,3 @@ fn kept_video_asset(format: &str, url: &str, size: u64, sha256: String, media: c
     }
 }
 
-/// A file a kept video waits in between its download and the store
-/// (`litegen-video-<uuid>.part` in the spool), removed when dropped: on every
-/// path, a failure included. After a rename into place there is nothing left
-/// to remove. A crash leaves it to `proxy::storage::sweep_spool`.
-struct SpoolFile(std::path::PathBuf);
-
-impl SpoolFile {
-    async fn create(dir: std::path::PathBuf) -> Result<Self, RehostError> {
-        // The path is the log's: this text can end up as the generation's
-        // stored error, which its caller reads (payloads review #3).
-        tokio::fs::create_dir_all(&dir).await.map_err(|e| {
-            tracing::warn!(dir = %dir.display(), error = %e, "could not make the video spool directory");
-            RehostError::Transient("could not make the spool directory for the video".into())
-        })?;
-        let name = format!(
-            "{}{}{}",
-            crate::proxy::storage::SPOOL_FILE_PREFIX,
-            uuid::Uuid::new_v4().simple(),
-            crate::proxy::storage::SPOOL_FILE_SUFFIX
-        );
-        Ok(Self(dir.join(name)))
-    }
-
-    fn dir(&self) -> &std::path::Path {
-        self.0.parent().unwrap_or(&self.0)
-    }
-}
-
-impl Drop for SpoolFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}

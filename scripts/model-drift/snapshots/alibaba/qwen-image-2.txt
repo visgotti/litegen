@@ -1,0 +1,34 @@
+models: qwen-image-2.0-pro
+model `string` (required)
+Model. Example value: `qwen-image-2.0-pro`.
+input `object` (required)
+messages `array` (required)
+role`string` (required)
+The role of the message. This parameter must be set to `user`.
+content `array` (Required)
+text `string` (Required)
+Both Chinese and English are supported. For qwen-image-2.0 series models, the maximum length is 1300 Tokens; for other models, it is 800 Tokens. Any excess will be automatically truncated.
+parameters `object` (Optional)
+negative_prompt `string` (Optional)
+Both Chinese and English are supported. The length must not exceed 500 characters. Any excess will be automatically truncated.
+size `string` (Optional)
+The resolution of the output image, in the format `width*height`.
+For qwen-image-2.0 series models, the total pixels of the output image must be between `512*512` and `2048*2048`, and the default resolution is `2048*2048`. Recommended resolutions:
+- `2688*1536`: 16:9
+- `1536*2688`: 9:16
+- `2048*2048` (Default): 1:1
+- `2368*1728`: 4:3
+- `1728*2368`: 3:4
+n `integer` (Optional)
+The number of output images. The default value is 1.
+For qwen-image-2.0 series models, you can choose to output 1-6 images.
+prompt_extend `bool` (Optional)
+- `true`: Default, intelligent rewriting is enabled. If you want more diverse image content with details filled in by the model, it is recommended to enable this option.
+- `false`: Intelligent rewriting is disabled. If you want more controllable image details, it is recommended to disable this option and refer to the Text-to-Image Prompt Guide for optimization,
+Actual prompt (actual_prompt): Photorealistic wildlife portrait: A sitting ginger cat with lush, sun-kissed fur and a vibrant, joyful expression, eyes sparkling with curiosity and warmth. The cat's head is slightly tilted, ears perked forward, mouth gently open in a contented, lively pose—exuding adorable charm and incredible lifelike detail. Soft natural lighting enhances the texture of each individual whisker and fur strand, with subtle highlights on the muzzle and inner ears. Background: a softly blurred autumn garden at golden hour—warm tones of amber leaves, dappled sunlight filtering through trees, and faint hints of mossy stone steps. Composition emphasizes the cat as the central focal point, captured in sharp focus with shallow depth of field. Style: ultra-realistic photography, National Geographic-level detail, 8K resolution, Canon EOS R5, f/1.2 aperture, cinematic lighting, true-to-life color grading, minimal post-processing. No text or overlays.
+watermark `bool` (Optional)
+Whether to add a "Qwen-Image" watermark to the bottom-right corner of the image. The default value is `false`. Watermark style:
+seed `integer` (Optional)
+The random number seed, in the range `[0,2147483647]`.
+Using the same `seed` parameter value keeps the generated content relatively stable. If not provided, the algorithm automatically uses a random seed.
+Note: The model generation process is probabilistic. Even with the same `seed`, identical results for each generation are not guaranteed.

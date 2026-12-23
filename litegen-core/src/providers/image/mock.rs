@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::{
-    BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras, ImageProvider,
-    ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask, build_cost_estimate,
+    BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider,
+    KeyCheck, ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask, build_cost_estimate,
 };
 use crate::types::*;
 use super::visual_mock::generate_visual_image_png;
@@ -698,16 +698,8 @@ impl ImageProvider for MockProvider {
         segment_masks(input)
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        HealthCheckResult {
-            healthy: self.configured,
-            message: if self.configured {
-                "Mock provider ready".into()
-            } else {
-                "Mock provider not configured".into()
-            },
-            latency_ms: Some(0),
-        }
+    async fn check_key(&self) -> KeyCheck {
+        if self.configured { KeyCheck::accepted("Mock provider ready") } else { KeyCheck::unknown("Mock provider not configured") }
     }
 }
 

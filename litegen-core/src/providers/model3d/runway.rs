@@ -40,7 +40,7 @@ use crate::capabilities::ModelSchema;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::image::runway::{cancel_task, runway_uri, submit_task, RUNWAY_VERSION};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, CancelOutcome, Fetch, HealthCheckResult, Model3dExtras, Model3dFile,
+    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, CancelOutcome, Fetch, KeyCheck, Model3dExtras, Model3dFile,
     Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig,
 };
 use crate::proxy::materializer::MaterializedRequest;
@@ -446,14 +446,8 @@ impl Model3dProvider for RunwayModel3dProvider {
         cancel_task(self.request(Method::GET, &path)?, self.request(Method::DELETE, &path)?).await
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        let configured = self.is_configured();
-        HealthCheckResult {
-            healthy: configured,
-            // Runway has no cheap unauthenticated ping; report configured.
-            message: if configured { "Runway 3D provider configured".into() } else { "Runway 3D provider not configured".into() },
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::runway::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 

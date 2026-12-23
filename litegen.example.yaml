@@ -76,8 +76,6 @@ providers:
     # model_mapping:                         # the name the vendor sees
     #   openai/gpt-image-2: "my-deployment"
     # Every provider takes these fields: docs/provider-config.md
-  stability:
-    api_key: ""  # or set STABILITY_API_KEY env var; no model uses it since Stability AI's image API shut down (2026-12-10)
   replicate:
     api_key: ""  # or set REPLICATE_API_TOKEN env var
   google:
@@ -115,6 +113,13 @@ providers:
     api_key: ""  # or VIDU_API_KEY (Authorization: Token)
   pixverse:
     api_key: ""  # or PIXVERSE_API_KEY (API-KEY header)
+  xai:
+    api_key: ""  # or XAI_API_KEY (Grok Imagine; Authorization: Bearer)
+    # api_base: "https://api.grok.com/v1"  # the default; or XAI_API_BASE
+  alibaba:
+    api_key: ""  # or DASHSCOPE_API_KEY (Alibaba Cloud Model Studio: Qwen-Image, Wan, HappyWan; Authorization: Bearer)
+    # region: "ap-southeast-1"  # the key's own (Singapore is the default); or DASHSCOPE_REGION
+    # credentials_extra: { workspace_id: "llm-..." }  # the key's workspace, which HappyWan needs; or DASHSCOPE_WORKSPACE
   kling:
     api_key: ""     # or KLING_API_KEY (Authorization: Bearer) — the old access/secret key pair works only on Kling's legacy API
   tokenhub:

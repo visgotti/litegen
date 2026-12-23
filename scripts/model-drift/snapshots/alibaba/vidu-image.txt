@@ -1,0 +1,31 @@
+models: vidu/vidu-image_reference2image
+model `string` (Required)
+- `vidu/vidu-image_reference2image`
+input `object` (Required)
+messages `array` (Required)
+Message list. The server extracts the first non-empty `text` as the prompt and extracts all `image` fields as reference images. The array contains exactly one object with `role` and `content` properties.
+role`string` (Optional)
+Role of the message. Recommended value: `user`.
+content`array` (Required)
+text`string`(Conditionally Required)
+Supports both Chinese and English. Maximum length is 5,000 characters, where each character (Chinese, letter, digit, or symbol) counts as one.
+image `string` (Optional)
+URL of a reference image. Multiple images are supported. All models support up to 14 reference images.
+- Aspect ratio: Between 1:4 and 4:1.
+- File size: Total size of all images must not exceed 50 MB.
+- Quantity: Up to 14 reference images.
+parameters `object` (Optional)
+size `string` (Optional)
+Image size in the format `width*height` (e.g., `2048*2048`). Defaults to `1024*1024` if not specified.
+n `integer` (Optional)
+Number of images to generate. Currently only `1` is supported. Other values will return a parameter error.
+seed `integer` (Optional)
+Random number seed. Valid range: `[0,2147483647]`. `0` means random.
+Using the same `seed` yields similar outputs. If omitted, the algorithm uses a random seed.
+watermark `bool` (Optional)
+- `false`: Default. No watermark.
+- `true`: Add watermark.
+Supported by all Vidu models. Up to 14 reference images can be provided.
+1K | 1024*1024, 720*1440, 1440*720, 1024*768, 768*1024, 1920*1088, 1088*1920, 1536*1024, 1024*1536, 1920*816, 816*1920
+2K | 2048*2048, 1088*2160, 2160*1088, 2736*2048, 2048*2736, 2560*1440, 1440*2560, 3072*2048, 2048*3072, 2560*1104, 1104*2560
+4K | 2880*2880, 1440*2880, 2880*1440, 3312*2480, 2480*3312, 3840*2160, 2160*3840, 3520*2352, 2352*3520, 3840*1648, 1648*3840

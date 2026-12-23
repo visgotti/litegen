@@ -14,6 +14,17 @@ pub struct TenantFileDeletion {
     pub attempts: i32,
 }
 
+/// What asking for room for an upload came to ([`FileStore::reserve_upload`](super::FileStore::reserve_upload)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadReservation {
+    /// Its row, which holds the room and says when the file is deleted.
+    Reserved(i64),
+    /// This upload has been sent already, or is arriving now.
+    Used,
+    /// Its owner's uploads leave too little room.
+    Full,
+}
+
 /// The URLs of the files litegen kept for a generation, from its stored
 /// `result_url` and `metadata`: each recorded asset's (`metadata.assets`)
 /// that isn't `kept: false`; for a row that records no assets (from before

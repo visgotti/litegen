@@ -1,0 +1,1070 @@
+models:
+  # Alibaba Cloud Model Studio, also called DashScope and Bailian: Qwen-Image,
+  # Wan and Z-Image for images; HappyWan, Wan and HappyHorse for video; and
+  # PixVerse's and Vidu's models, resold.
+  # Authorization: Bearer <DASHSCOPE_API_KEY>.
+  #
+  # Regions. "Each region has its own access domain, API Key, and model list,
+  # which cannot be used across regions." litegen calls Singapore
+  # (ap-southeast-1) unless the credential names another `region`, and the prices
+  # here are Singapore's, International scope. No other region, and no Singapore
+  # workspace of the Global scope, charges more for any of these models, and most
+  # charge less (qwen-image-3.0-pro at 1k: $0.034380 against $0.04).
+  # Hosts. A key works on the host its region's workspaces share
+  # (dashscope-intl.aliyuncs.com) or on its own workspace's, which HappyWan needs:
+  # `workspace_id` beside the key (docs/provider-config.md).
+  # @see https://www.alibabacloud.com/help/en/model-studio/regions.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/base-url.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+  #
+  # Alibaba rewrites prompts (`prompt_extend`) unless told not to, and signs
+  # HappyHorse's videos with a watermark. litegen sends the prompt as written and
+  # no watermark; the extras turn either on.
+  #
+  # Not carried: the ids that go offline on March 1, 2027 (Wan 2.1 to 2.6 and
+  # HappyHorse 1.0 but for two), video editing and extension (billed by the
+  # source clip's length too), reference videos and audio.
+  # @see https://www.alibabacloud.com/help/en/model-studio/model-depreciation.md (2026-12-23)
+
+  # ─── Images ───────────────────────────────────────────────────────────────
+  # Qwen-Image 3.0 and 2.1: one endpoint makes and edits. `messages` holds the
+  # images, then one text; 1 to 6 images come back and litegen asks for one.
+  #   - `size`: "The pixel area ranges from 512*512 to 2048*2048, and the aspect
+  #     ratio ranges from 1:8 to 8:1." The side bounds are that rule's extremes.
+  #     Left out, "the model automatically recommends a resolution based on the
+  #     prompt", at either price; litegen always sends one: the exact size, or the
+  #     largest of the ratio (else the last image's shape, else a square) at 1K
+  #     (1024*1024 pixels) or 2K (2048*2048). Its images are fetched and sent as
+  #     Base64, to be measured.
+  #   - `prompt_extend`: "The default value is `true` (recommended)." litegen
+  #     sends false unless asked. `prompt_extend_mode` turns it on too: "`agent`:
+  #     Agentic Prompt Enhancement (APE), which provides more refined rewriting.
+  #     Only text-to-image (T2I) is supported".
+  #   - "We recommend keeping the prompt within 4,500 tokens.", which no
+  #     character limit says.
+  # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference.md (2026-12-23)
+  - id: alibaba/qwen-image-3.0-pro
+    provider: alibaba
+    media_type: image
+    display_name: Qwen-Image 3.0 Pro
+    description: Alibaba's Qwen-Image 3.0 Pro makes and edits images with dense layouts and small, exact text in many languages, from a prompt and up to 3 images, at 1K or 2K.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference
+    # "qwen-image-3.0-pro | International | 1k | $0.003/image | $0.04/image", then
+    # "2k | $0.075/image": per input image and per output image. The tier is the
+    # output's: "area ≤ 2,250,000 is `qima_output_1k`, and area > 2,250,000 is
+    # `qima_output_2k`". The default request is one 1K image: $0.04.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.04
+      variable_pricing:
+        - { when: { resolution: 2K }, usd: 0.075 }
+        - { when: { size: '*', megapixels: { gt: 2.25 } }, usd: 0.075 }
+        - { when: { references: 1 }, add_usd: 0.003 }
+        - { when: { references: 2 }, add_usd: 0.006 }
+        - { when: { references: 3 }, add_usd: 0.009 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      size:
+        kind: size
+        mode: freeform
+        min_width: 182
+        max_width: 5792
+        min_height: 182
+        max_height: 5792
+        min_pixels: 262144
+        max_pixels: 4194304
+        max_aspect: 8.0
+      resolution: { kind: string, enum_values: [1K, 2K], default: 1K }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      # "Only the qwen-image-3.0 series supports this parameter."
+      # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference.md (2026-12-23)
+      negative_prompt: { kind: string }
+    ref_inputs:
+      # "the qwen-image-3.0 series contains 1-3"; "no more than 10 MB" each.
+      # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference.md (2026-12-23)
+      max_total: 3
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 3 }
+    extra_allowlist: [prompt_extend, prompt_extend_mode, enable_thinking, watermark]
+    extra_params:
+      prompt_extend: { kind: bool, default: false }
+      prompt_extend_mode: { kind: string, enum_values: [direct, agent] }
+      # "It only takes effect when prompt_extend=true"; Alibaba's default is true.
+      # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference.md (2026-12-23)
+      enable_thinking: { kind: bool }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image, premium]
+
+  - id: alibaba/qwen-image-3.0
+    provider: alibaba
+    media_type: image
+    display_name: Qwen-Image 3.0
+    description: Alibaba's Qwen-Image 3.0, the faster model of the pair, makes and edits images with dense layouts and exact text from a prompt and up to 3 images, at 1K or 2K.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference
+    # "qwen-image-3.0 | International | 1k | $0.003/image | $0.03/image", and "2k |
+    # $0.03/image": one price at either size, plus the input images.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.03
+      variable_pricing:
+        - { when: { references: 1 }, add_usd: 0.003 }
+        - { when: { references: 2 }, add_usd: 0.006 }
+        - { when: { references: 3 }, add_usd: 0.009 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      size:
+        kind: size
+        mode: freeform
+        min_width: 182
+        max_width: 5792
+        min_height: 182
+        max_height: 5792
+        min_pixels: 262144
+        max_pixels: 4194304
+        max_aspect: 8.0
+      resolution: { kind: string, enum_values: [1K, 2K], default: 1K }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      negative_prompt: { kind: string }
+    ref_inputs:
+      max_total: 3
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 3 }
+    extra_allowlist: [prompt_extend, prompt_extend_mode, enable_thinking, watermark]
+    extra_params:
+      # As on alibaba/qwen-image-3.0-pro.
+      prompt_extend: { kind: bool, default: false }
+      prompt_extend_mode: { kind: string, enum_values: [direct, agent] }
+      enable_thinking: { kind: bool }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image]
+
+  # Qwen-Image 2.1: 3.0's API with up to 10 images and no negative prompt. "it can
+  # automatically decide whether to output a normal image or an image with an
+  # alpha channel based on the prompt": a transparent background is asked for in
+  # words, so the row has no `background`.
+  # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference.md (2026-12-23)
+  - id: alibaba/qwen-image-2.1-pro
+    provider: alibaba
+    media_type: image
+    display_name: Qwen-Image 2.1 Pro
+    description: Alibaba's Qwen-Image 2.1 Pro makes and edits images from a prompt and up to 10 images, at 1K or 2K, with a transparent background when the prompt asks for one.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference
+    # "qwen-image-2.1-pro | International | $0.04/image": output only, at any size.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      size:
+        kind: size
+        mode: freeform
+        min_width: 182
+        max_width: 5792
+        min_height: 182
+        max_height: 5792
+        min_pixels: 262144
+        max_pixels: 4194304
+        max_aspect: 8.0
+      resolution: { kind: string, enum_values: [1K, 2K], default: 1K }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [prompt_extend, prompt_extend_mode, enable_thinking, watermark]
+    extra_params:
+      # As on alibaba/qwen-image-3.0-pro.
+      prompt_extend: { kind: bool, default: false }
+      prompt_extend_mode: { kind: string, enum_values: [direct, agent] }
+      enable_thinking: { kind: bool }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image, transparent]
+
+  - id: alibaba/qwen-image-2.1-turbo
+    provider: alibaba
+    media_type: image
+    display_name: Qwen-Image 2.1 Turbo
+    description: Alibaba's Qwen-Image 2.1 Turbo, the cheapest of the series, makes and edits images from a prompt and up to 10 images, at 1K or 2K, with a transparent background when the prompt asks for one.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference
+    # "qwen-image-2.1-turbo | International | $0.016/image"
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.016 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      size:
+        kind: size
+        mode: freeform
+        min_width: 182
+        max_width: 5792
+        min_height: 182
+        max_height: 5792
+        min_pixels: 262144
+        max_pixels: 4194304
+        max_aspect: 8.0
+      resolution: { kind: string, enum_values: [1K, 2K], default: 1K }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [prompt_extend, prompt_extend_mode, enable_thinking, watermark]
+    extra_params:
+      # As on alibaba/qwen-image-3.0-pro.
+      prompt_extend: { kind: bool, default: false }
+      prompt_extend_mode: { kind: string, enum_values: [direct, agent] }
+      enable_thinking: { kind: bool }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image, transparent, fast]
+
+  # Qwen-Image 2.0: "the total pixels of the output image must be between `512*512`
+  # and `2048*2048`, and the default resolution is `2048*2048`"; no shape limit is
+  # given, so 3.0's 8:1 is kept. Any other size it "adjusts the dimensions of the
+  # actual output image to the nearest multiples of 16", so only those are taken.
+  # "For qwen-image-2.0 series models, the maximum length is 1300 Tokens" and
+  # Alibaba cuts a longer prompt off, which no character limit says.
+  # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-api.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-edit-api.md (2026-12-23)
+  - id: alibaba/qwen-image-2.0-pro
+    provider: alibaba
+    media_type: image
+    display_name: Qwen-Image 2.0 Pro
+    description: Alibaba's Qwen-Image 2.0 Pro makes and edits images from a prompt and up to 3 images, at 1K or 2K.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/qwen-image-api
+    # "qwen-image-2.0-pro | International | $0.075/image"
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.075 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      size:
+        kind: size
+        mode: freeform
+        min_width: 192
+        max_width: 5792
+        min_height: 192
+        max_height: 5792
+        multiple_of: 16
+        min_pixels: 262144
+        max_pixels: 4194304
+        max_aspect: 8.0
+      resolution: { kind: string, enum_values: [1K, 2K], default: 2K }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      # "The length must not exceed 500 characters."
+      # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-api.md (2026-12-23)
+      negative_prompt: { kind: string, max_length: 500 }
+    ref_inputs:
+      # "You can provide one to three images."
+      # @see https://www.alibabacloud.com/help/en/model-studio/qwen-image-edit-api.md (2026-12-23)
+      max_total: 3
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 3 }
+    extra_allowlist: [prompt_extend, watermark]
+    extra_params:
+      # Alibaba's own default for prompt_extend is true.
+      prompt_extend: { kind: bool, default: false }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image]
+
+  - id: alibaba/qwen-image-2.0
+    provider: alibaba
+    media_type: image
+    display_name: Qwen-Image 2.0
+    description: Alibaba's Qwen-Image 2.0, faster than its Pro version, makes and edits images from a prompt and up to 3 images, at 1K or 2K.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/qwen-image-api
+    # "qwen-image-2.0 | International | $0.035/image"
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.035 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      size:
+        kind: size
+        mode: freeform
+        min_width: 192
+        max_width: 5792
+        min_height: 192
+        max_height: 5792
+        multiple_of: 16
+        min_pixels: 262144
+        max_pixels: 4194304
+        max_aspect: 8.0
+      resolution: { kind: string, enum_values: [1K, 2K], default: 2K }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      negative_prompt: { kind: string, max_length: 500 }
+    ref_inputs:
+      max_total: 3
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 3 }
+    extra_allowlist: [prompt_extend, watermark]
+    extra_params:
+      # As on alibaba/qwen-image-2.0-pro.
+      prompt_extend: { kind: bool, default: false }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image, fast]
+
+  # Wan 2.7's image models, run as tasks. `size` is a tier, "1K: 1024*1024, 2K:
+  # 2048*2048, 4K: 4096*4096", which keeps the last image's shape or makes a
+  # square, or exact pixels: "Total pixels range from [768*768, 4096*4096], and the
+  # aspect ratio range is [1:8, 8:1].", though "The pixel values of the output image
+  # may differ slightly from the specified pixel values." A ratio goes as the
+  # largest size of that shape at the tier. Not carried: image sets
+  # (`enable_sequential`), box edits (`bbox_list`) and weighted palettes
+  # (`color_palette`).
+  # @see https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference.md (2026-12-23)
+  - id: alibaba/wan2.7-image-pro
+    provider: alibaba
+    media_type: image
+    display_name: Wan 2.7 Image Pro
+    description: Alibaba's Wan 2.7 Image Pro makes images from text at up to 4K, and edits or combines up to 9 images at up to 2K.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference
+    # "wan2.7-image-pro | International | $0.075/image": output only, at any size.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.075 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "with a maximum length of 5,000 characters"
+    # @see https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference.md (2026-12-23)
+    prompt: { required: true, max_length: 5000 }
+    params:
+      # "wan2.7-image-pro supports 4K resolution only in text-to-image scenarios":
+      # the adapter refuses more than 2048*2048 pixels with an image.
+      # @see https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference.md (2026-12-23)
+      size:
+        kind: size
+        mode: freeform
+        min_width: 272
+        max_width: 11584
+        min_height: 272
+        max_height: 11584
+        min_pixels: 589824
+        max_pixels: 16777216
+        max_aspect: 8.0
+      resolution: { kind: string, enum_values: [1K, 2K, 4K], default: 2K }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      # "You can pass in 0 to 9 images."; "no more than 20 MB" each.
+      # @see https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference.md (2026-12-23)
+      max_total: 9
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 9 }
+    extra_allowlist: [thinking_mode, watermark]
+    extra_params:
+      # "Whether to enable thinking mode. The default is `true` (enabled). Only
+      # effective when group image mode is disabled and no image is input."
+      # @see https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference.md (2026-12-23)
+      thinking_mode: { kind: bool, default: true }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image, premium]
+
+  - id: alibaba/wan2.7-image
+    provider: alibaba
+    media_type: image
+    display_name: Wan 2.7 Image
+    description: Alibaba's Wan 2.7 Image, faster than its Pro version, makes images from text and edits or combines up to 9 images, at 1K or 2K.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference
+    # "wan2.7-image | International | $0.03/image"
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.03 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true, max_length: 5000 }
+    params:
+      # "In all scenarios, total pixels range from [768*768, 2048*2048], and the
+      # aspect ratio range is [1:8, 8:1]."
+      # @see https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference.md (2026-12-23)
+      size:
+        kind: size
+        mode: freeform
+        min_width: 272
+        max_width: 5792
+        min_height: 272
+        max_height: 5792
+        min_pixels: 589824
+        max_pixels: 4194304
+        max_aspect: 8.0
+      resolution: { kind: string, enum_values: [1K, 2K], default: 2K }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 9
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 9 }
+    extra_allowlist: [thinking_mode, watermark]
+    extra_params:
+      # As on alibaba/wan2.7-image-pro.
+      thinking_mode: { kind: bool, default: true }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image, fast]
+
+  # Z-Image Turbo: text to image only, one image a call. "Max 800 characters";
+  # `size` "Range: 512×512 to 2048×2048", read as each side's; its own default is
+  # 1024*1536. The tiers' sizes fall inside what it recommends, "1024×1024 to
+  # 1536×1536".
+  # @see https://www.alibabacloud.com/help/en/model-studio/z-image-api-reference.md (2026-12-23)
+  - id: alibaba/z-image-turbo
+    provider: alibaba
+    media_type: image
+    display_name: Z-Image Turbo
+    description: Alibaba's Z-Image Turbo is a small, fast text-to-image model for photorealistic pictures with Chinese and English text.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/z-image-api-reference
+    # "Prompt rewriting disabled (prompt_extend=false): $0.015/image" and "Prompt
+    # rewriting enabled (prompt_extend=true): $0.03/image". Off by default, here and
+    # at Alibaba: $0.015.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.015
+      variable_pricing:
+        - { when: { extra.prompt_extend: true }, usd: 0.03 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 800 }
+    params:
+      size:
+        kind: size
+        mode: freeform
+        min_width: 512
+        max_width: 2048
+        min_height: 512
+        max_height: 2048
+      resolution: { kind: string, enum_values: [1K, 1.5K], default: 1K }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "9:7", "7:9", "16:9", "9:16", "21:9", "9:21"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    extra_allowlist: [prompt_extend]
+    extra_params:
+      prompt_extend: { kind: bool, default: false }
+    tags: [text-to-image, fast]
+
+  # Vidu's image model, resold; the Singapore region only, once switched on in the
+  # console ("search for "Vidu", find the corresponding model card, and click
+  # Activate Now"). Run as a task at a size of "Supported Image Sizes": eleven
+  # shapes at 1K, 2K and 4K. An image is a link ("Supports HTTP or HTTPS
+  # protocols."), so litegen publishes an upload at a URL of its own first.
+  # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-generation-api-reference.md (2026-12-23)
+  - id: alibaba/vidu-image
+    provider: alibaba
+    media_type: image
+    display_name: Vidu Image (Alibaba)
+    description: Vidu's image model through Alibaba makes images from text and edits or combines up to 14 images, with exact Chinese and English text, at 1K, 2K or 4K.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/vidu-image-generation-api-reference
+    # "vidu/vidu-image_reference2image | 1K | $0.1/image", "2K | $0.16/image", "4K |
+    # $0.24/image": per image made, whatever images it is given.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.1
+      variable_pricing:
+        - { when: { resolution: 2K }, usd: 0.16 }
+        - { when: { resolution: 4K }, usd: 0.24 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "Maximum length is 5,000 characters"
+    # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-generation-api-reference.md (2026-12-23)
+    prompt: { required: true, max_length: 5000 }
+    params:
+      resolution: { kind: string, enum_values: [1K, 2K, 4K], default: 1K }
+      # "Defaults to `1024*1024` if not specified."
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-generation-api-reference.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21", "2:1", "1:2"]
+        default: "1:1"
+      # "Valid range: `[0,2147483647]`. `0` means random.": a seed starts at 1.
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-generation-api-reference.md (2026-12-23)
+      seed: { kind: seed, min: 1, max: 2147483647 }
+    ref_inputs:
+      # "Up to 14 reference images."
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-generation-api-reference.md (2026-12-23)
+      max_total: 14
+      default_role: init
+      provider_format: { form: url }
+      data_uri: false
+      roles:
+        init: { required: false, min_count: 0, max_count: 14 }
+    extra_allowlist: [watermark]
+    extra_params:
+      watermark: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image]
+
+  # ─── Video ────────────────────────────────────────────────────────────────
+  # Every video model runs as a task at one endpoint: POST
+  # /services/aigc/video-generation/video-synthesis, then GET /tasks/{task_id}.
+  # The images go in `media`, each with its type: a caller's link as it is, an
+  # upload as Base64 ("Do not use Base64 encoding for large files."). A finished
+  # clip's link works for 24 hours.
+  # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+
+  # HappyWan: "`first_frame`/`last_frame` are mutually exclusive with
+  # `reference_image`/`reference_video`/`reference_audio`", and a last frame may
+  # come alone. "The HappyWan series models can only be called through the
+  # workspace-specific domain": the adapter asks for `workspace_id` first.
+  #   - `ratio`: "Defaults to `adaptive`", which none named leaves.
+  #   - `duration`: "use an integer within [2, 45]"; "-1", as long as the model
+  #     likes, isn't offered, since the price follows it.
+  #   - No seed and no negative prompt.
+  # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+  - id: alibaba/happywan
+    provider: alibaba
+    media_type: video
+    display_name: HappyWan
+    description: Alibaba's HappyWan makes video with sound from text, from a first and/or last frame, or from up to 50 reference images; 2 to 45 s, 480P to 1080P.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    # Per second of output: "happywan | International | 480P | $0.05/s | $0.05/s",
+    # "720P | $0.1/s | $0.1/s", "1080P | $0.2/s | $0.2/s" (the first rate is an input
+    # video's, which litegen sends none of). "The price is the same with audio
+    # enabled or disabled." The default request, 5 s at 1080P: 5 × $0.2 = $1.00.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 1.0
+      variable_pricing:
+        - { per_second_usd: 0.2 }
+        - { when: { resolution: 720P }, per_second_usd: 0.1 }
+        - { when: { resolution: 480P }, per_second_usd: 0.05 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "The maximum length is 25,000 characters."; "At least one of `prompt` or
+    # `media` is required."
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    prompt: { required: false, required_for_text_to_video: true, max_length: 25000 }
+    params:
+      duration_seconds: { kind: int, min: 2, max: 45, default: 5 }
+      resolution: { kind: string, enum_values: [480P, 720P, 1080P], default: 1080P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+      audio: { kind: bool, default: true }
+    ref_inputs:
+      max_total: 50
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        last_frame: { required: false, min_count: 0, max_count: 1 }
+        # A prompt calls them "Image 1", "Image 2" and so on, in the order sent.
+        reference: { required: false, min_count: 0, max_count: 50, not_with: [first_frame, last_frame] }
+    extra_allowlist: [watermark]
+    extra_params:
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  # HappyWan Prime, "The fast version, which completes tasks faster, has the same
+  # capabilities as the standard version, and additionally supports 4K resolution
+  # and HDR dynamic range output." 4K comes as 10-bit H.265. The adapter refuses
+  # two mixes: "You can select `hdr` only when `resolution` is set to `4K`", and
+  # "Image-to-video tasks do not support UHD 4K or DCI 4K output", where 16:9 at 4K
+  # is UHD. The `DCI` (17:9) ratio isn't offered. In Virginia the same model also
+  # has a United States-only id, `happywan-prime-us` (`model_mapping`).
+  # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+  - id: alibaba/happywan-prime
+    provider: alibaba
+    media_type: video
+    display_name: HappyWan Prime
+    description: Alibaba's HappyWan Prime, the fast HappyWan, makes video with sound from text, from a first and/or last frame, or from up to 50 reference images; 2 to 45 s, 480P to 4K, with HDR at 4K.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    # Per second of output, the second rate: "happywan-prime | International | 480P |
+    # $0.0408/s | $0.068/s", "720P | $0.084/s | $0.14/s", "1080P | $0.168/s | $0.28/s",
+    # "4K | $0.31/s | $0.51/s", "4K HDR | $0.31/s | $0.59/s". The default request, 5 s
+    # at 1080P: 5 × $0.28 = $1.40.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 1.4
+      variable_pricing:
+        - { per_second_usd: 0.28 }
+        - { when: { resolution: 480P }, per_second_usd: 0.068 }
+        - { when: { resolution: 720P }, per_second_usd: 0.14 }
+        - { when: { resolution: 4K }, per_second_usd: 0.51 }
+        - { when: { resolution: 4K, extra.dynamic_range: hdr }, per_second_usd: 0.59 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true, max_length: 25000 }
+    params:
+      duration_seconds: { kind: int, min: 2, max: 45, default: 5 }
+      resolution: { kind: string, enum_values: [480P, 720P, 1080P, 4K], default: 1080P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+      audio: { kind: bool, default: true }
+    ref_inputs:
+      max_total: 50
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        last_frame: { required: false, min_count: 0, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 50, not_with: [first_frame, last_frame] }
+    extra_allowlist: [dynamic_range, watermark]
+    extra_params:
+      dynamic_range: { kind: string, enum_values: [sdr, hdr], default: sdr }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video, fast]
+
+  # Wan 3.0, "Currently in preview": first frame, first and last frame, or
+  # references; "Only the following specific material combinations are supported",
+  # and a last frame alone isn't one. `ratio` is `adaptive` unless named.
+  # Reference videos and audio, documents and web pages aren't carried.
+  # @see https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference.md (2026-12-23)
+  - id: alibaba/wan3.0-video
+    provider: alibaba
+    media_type: video
+    display_name: Wan 3.0
+    description: Alibaba's Wan 3.0 (preview) makes video with sound from text, from a first frame with or without a last one, or from up to 10 reference images; 2 to 30 s, 480P to 1080P.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference
+    # Per second: "wan3.0-video | International | 480P | $0.05/s", "720P | $0.1/s",
+    # "1080P | $0.2/s". "Enabling or disabling audio does not affect pricing." The
+    # default request, 5 s at 1080P: 5 × $0.2 = $1.00.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 1.0
+      variable_pricing:
+        - { per_second_usd: 0.2 }
+        - { when: { resolution: 720P }, per_second_usd: 0.1 }
+        - { when: { resolution: 480P }, per_second_usd: 0.05 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "with a maximum of 20,000 characters"
+    # @see https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference.md (2026-12-23)
+    prompt: { required: false, required_for_text_to_video: true, max_length: 20000 }
+    params:
+      # "an integer in the range [2, 30]"
+      # @see https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference.md (2026-12-23)
+      duration_seconds: { kind: int, min: 2, max: 30, default: 5 }
+      resolution: { kind: string, enum_values: [480P, 720P, 1080P], default: 1080P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+      audio: { kind: bool, default: true }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # "Reference image. Maximum 10 images."
+        # @see https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference.md (2026-12-23)
+        reference: { required: false, min_count: 0, max_count: 10, not_with: [first_frame, last_frame] }
+    extra_allowlist: [prompt_extend, watermark]
+    extra_params:
+      # Alibaba's own default for prompt_extend is true.
+      prompt_extend: { kind: bool, default: false }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video, preview]
+
+  # Wan 3.0 Prime, the same model run faster. "When resources are tight, individual
+  # wan3.0-video-prime tasks may be downgraded to wan3.0-video for inference" and
+  # billed at its price: the poll's metadata then says `served_model`, and litegen
+  # keeps the Prime price it quoted.
+  # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+  - id: alibaba/wan3.0-video-prime
+    provider: alibaba
+    media_type: video
+    display_name: Wan 3.0 Prime
+    description: Alibaba's Wan 3.0 Prime (preview), the fast Wan 3.0, makes video with sound from text, from a first frame with or without a last one, or from up to 10 reference images; 2 to 30 s, 480P to 1080P.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference
+    # Per second: "wan3.0-video-prime | International | 480P | $0.068/s", "720P |
+    # $0.14/s", "1080P | $0.28/s". The default request, 5 s at 1080P: 5 × $0.28 = $1.40.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 1.4
+      variable_pricing:
+        - { per_second_usd: 0.28 }
+        - { when: { resolution: 720P }, per_second_usd: 0.14 }
+        - { when: { resolution: 480P }, per_second_usd: 0.068 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true, max_length: 20000 }
+    params:
+      duration_seconds: { kind: int, min: 2, max: 30, default: 5 }
+      resolution: { kind: string, enum_values: [480P, 720P, 1080P], default: 1080P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+      audio: { kind: bool, default: true }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        reference: { required: false, min_count: 0, max_count: 10, not_with: [first_frame, last_frame] }
+    extra_allowlist: [prompt_extend, watermark]
+    extra_params:
+      # As on alibaba/wan3.0-video.
+      prompt_extend: { kind: bool, default: false }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video, fast, preview]
+
+  # HappyHorse 1.1, three models in one row: happyhorse-1.1-t2v from text,
+  # happyhorse-1.1-i2v from a first frame, happyhorse-1.1-r2v from reference
+  # images, at one price with the same lengths and resolutions.
+  #   - `ratio` on text and references: "`16:9`: Default value." From a frame,
+  #     "The aspect ratio of the output video is approximately consistent with that
+  #     of the input first frame.", and there is no such field.
+  #   - `watermark`: "`true`: Default value, add watermark." litegen sends false.
+  #   - A prompt's limit is "5,000 non-Chinese characters or 2,500 Chinese
+  #     characters"; past it Alibaba cuts the prompt off, so the adapter refuses it.
+  # @see https://www.alibabacloud.com/help/en/model-studio/happyhorse-text-to-video-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/happyhorse-image-to-video-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/happyhorse-reference-to-video-api-reference.md (2026-12-23)
+  - id: alibaba/happyhorse-1.1
+    provider: alibaba
+    media_type: video
+    display_name: HappyHorse 1.1
+    description: Alibaba's HappyHorse 1.1 makes video with sound from text, from a first frame, or from up to 9 reference images; 3 to 15 s, 480P to 1080P.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/happyhorse-text-to-video-api-reference
+    # Per second of output: "happyhorse-1.1-t2v | International | 480P | $0.07/s",
+    # "720P | $0.14/s", "1080P | $0.18/s", and the same for "happyhorse-1.1-i2v |
+    # International | 480P | $0.07/s" and "happyhorse-1.1-r2v | International | 480P |
+    # $0.07/s". The default request, 5 s at 1080P: 5 × $0.18 = $0.90.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.9
+      variable_pricing:
+        - { per_second_usd: 0.18 }
+        - { when: { resolution: 720P }, per_second_usd: 0.14 }
+        - { when: { resolution: 480P }, per_second_usd: 0.07 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true, max_length: 5000 }
+    params:
+      # "An integer in the range [3, 15]. The default value is `5`."
+      # @see https://www.alibabacloud.com/help/en/model-studio/happyhorse-text-to-video-api-reference.md (2026-12-23)
+      duration_seconds: { kind: int, min: 3, max: 15, default: 5 }
+      resolution: { kind: string, enum_values: [480P, 720P, 1080P], default: 1080P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "5:4", "9:21", "21:9"]
+        default: "16:9"
+        frames_set_shape: without_references
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 9
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # "Number of reference images: 1 to 9."
+        # @see https://www.alibabacloud.com/help/en/model-studio/happyhorse-reference-to-video-api-reference.md (2026-12-23)
+        reference: { required: false, min_count: 0, max_count: 9, not_with: [first_frame] }
+    extra_allowlist: [watermark]
+    extra_params:
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  # Wan 2.7, three models in one row: wan2.7-t2v-2026-06-12 from text,
+  # wan2.7-i2v-2026-04-25 from frames, wan2.7-r2v-2026-06-12 from reference images,
+  # at one price. The plain wan2.7-t2v and wan2.7-r2v go offline on March 1, 2027;
+  # these dated ones aren't on that list.
+  #   - References "can be passed together with" a first frame; not with a last
+  #     one, which wan2.7-r2v has no type for, and never without a prompt (the
+  #     adapter refuses both).
+  #   - `ratio`: "If a first frame image is provided: the `ratio` parameter is
+  #     automatically ignored", with references or without.
+  #   - Every clip has sound; there is no switch.
+  # Not carried: a driving audio track, continuing a clip, reference videos.
+  # @see https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/image-to-video-general-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/wan-video-to-video-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/model-depreciation.md (2026-12-23)
+  - id: alibaba/wan2.7-video
+    provider: alibaba
+    media_type: video
+    display_name: Wan 2.7
+    description: Alibaba's Wan 2.7 makes video with sound from text, from a first frame with or without a last one, or from up to 5 reference images beside an optional first frame; 2 to 15 s, 720P or 1080P.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference
+    # Per second of output: "wan2.7-t2v-2026-06-12 | International | 720P | $0.10/s",
+    # "wan2.7-i2v-2026-04-25 | International | Video with audio | 720P | $0.10/s",
+    # "wan2.7-r2v-2026-06-12 | International | Video with audio | 720P | $0.10/s", each
+    # "1080P | $0.15/s". The default request, 5 s at 1080P: 5 × $0.15 = $0.75.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.75
+      variable_pricing:
+        - { per_second_usd: 0.15 }
+        - { when: { resolution: 720P }, per_second_usd: 0.1 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true, max_length: 5000 }
+    params:
+      # "An integer between [2, 15]. Default value is 5."
+      # @see https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference.md (2026-12-23)
+      duration_seconds: { kind: int, min: 2, max: 15, default: 5 }
+      resolution: { kind: string, enum_values: [720P, 1080P], default: 1080P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+        default: "16:9"
+        frames_set_shape: always
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      # "The length must not exceed 500 characters"
+      # @see https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference.md (2026-12-23)
+      negative_prompt: { kind: string, max_length: 500 }
+    ref_inputs:
+      # "reference images + reference videos ≤ 5", beside "at most 1" first frame.
+      # @see https://www.alibabacloud.com/help/en/model-studio/wan-video-to-video-api-reference.md (2026-12-23)
+      max_total: 6
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        reference: { required: false, min_count: 0, max_count: 5 }
+    extra_allowlist: [prompt_extend, watermark]
+    extra_params:
+      # Alibaba's own default for prompt_extend is true.
+      prompt_extend: { kind: bool, default: false }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  # ─── Video, resold ────────────────────────────────────────────────────────
+  # Other vendors' models, on the same endpoint with the same key, in the
+  # Singapore region only ("This document applies only to the Singapore region")
+  # and each switched on once in the console ("find the PixVerse model card, and
+  # click Activate Now"). An image "must be a URL accessible from the public
+  # network", so litegen publishes an upload at a URL of its own first.
+  #
+  # Not carried: viduq3-drama, "Billing is based on the actual output duration",
+  # which it may make longer than asked.
+  # @see https://www.alibabacloud.com/help/en/model-studio/pixverse-text-to-video-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-to-video-api-reference.md (2026-12-23)
+
+  # PixVerse V6, four models in one row at one price: pixverse/pixverse-v6-t2v
+  # from text, -it2v from a first frame, -kf2v from a first and last one, -r2v
+  # from reference images.
+  #   - `size` stands for the tier and ratio of a video from text or references,
+  #     at the sizes the page lists; from a frame only `resolution` goes.
+  #   - Prompts are "no more than 5,000 characters", but "no more than 2048
+  #     characters" with references, and cut off past that: the adapter refuses
+  #     a longer one, and a last frame or references without a prompt.
+  #   - `shot_type` (single or multi) goes only from text or a first frame.
+  #   - A prompt names a reference as `@image1`, `@image2`, in the order sent and
+  #     with a space after it: its `ref_name`.
+  # @see https://www.alibabacloud.com/help/en/model-studio/pixverse-text-to-video-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/pixverse-image-to-video-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/pixverse-keyframe-to-video-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/pixverse-reference-to-video-api-reference.md (2026-12-23)
+  - id: alibaba/pixverse-v6
+    provider: alibaba
+    media_type: video
+    display_name: PixVerse V6 (Alibaba)
+    description: PixVerse V6 through Alibaba makes video from text, from a first frame with or without a last one, or from up to 7 reference images, with sound on request; 1 to 15 s, 360P to 1080P.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/pixverse-text-to-video-api-reference
+    # Per second of output, the same for all four. With audio: "360P | $0.032/ s",
+    # "540P | $0.04/ s", "720P | $0.054/ s", "1080P | $0.103/ s". Without: "360P |
+    # $0.023/ s", "540P | $0.032/ s", "720P | $0.04/ s", "1080P | $0.08/s". The
+    # default request, 5 s at 540P without sound: 5 × $0.032 = $0.16.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.16
+      variable_pricing:
+        - { per_second_usd: 0.032 }
+        - { when: { resolution: 360P }, per_second_usd: 0.023 }
+        - { when: { resolution: 720P }, per_second_usd: 0.04 }
+        - { when: { resolution: 1080P }, per_second_usd: 0.08 }
+        - { when: { audio: true }, per_second_usd: 0.04 }
+        - { when: { resolution: 360P, audio: true }, per_second_usd: 0.032 }
+        - { when: { resolution: 720P, audio: true }, per_second_usd: 0.054 }
+        - { when: { resolution: 1080P, audio: true }, per_second_usd: 0.103 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true, max_length: 5000 }
+    params:
+      # "an integer in the range [1, 15]", which Alibaba requires; so is the tier.
+      # @see https://www.alibabacloud.com/help/en/model-studio/pixverse-image-to-video-api-reference.md (2026-12-23)
+      duration_seconds: { kind: int, min: 1, max: 15, default: 5 }
+      resolution: { kind: string, enum_values: [360P, 540P, 720P, 1080P], default: 540P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9"]
+        default: "16:9"
+        frames_set_shape: without_references
+      # "`false`: the default value. A silent video is output."
+      # @see https://www.alibabacloud.com/help/en/model-studio/pixverse-text-to-video-api-reference.md (2026-12-23)
+      audio: { kind: bool, default: false }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      # "Asset quantity limit: up to 7 images."
+      # @see https://www.alibabacloud.com/help/en/model-studio/pixverse-reference-to-video-api-reference.md (2026-12-23)
+      max_total: 7
+      default_role: first_frame
+      provider_format: { form: url }
+      data_uri: false
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        reference: { required: false, min_count: 0, max_count: 7, not_with: [first_frame, last_frame] }
+    extra_allowlist: [shot_type, watermark]
+    extra_params:
+      shot_type: { kind: string, enum_values: [single, multi] }
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  # Vidu Q3's two reference-to-video models that bill the length asked. A tier and
+  # a ratio go as `resolution` and the `size` the page lists for the two.
+  # @see https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference.md (2026-12-23)
+  - id: alibaba/viduq3-mix
+    provider: alibaba
+    media_type: video
+    display_name: Vidu Q3 Mix (Alibaba)
+    description: Vidu Q3 Mix through Alibaba, the general model of its series, makes video from 1 to 7 reference images and a prompt, with sound on request; 1 to 16 s, 540P to 1080P.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference
+    # Per second of output: "vidu/viduq3-mix_reference2video | 540P | $0.08/s", "720P |
+    # $0.12/s", "1080P | $0.145/s", with sound or without. The default request, 5 s
+    # at 720P: 5 × $0.12 = $0.60.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.6
+      variable_pricing:
+        - { per_second_usd: 0.12 }
+        - { when: { resolution: 540P }, per_second_usd: 0.08 }
+        - { when: { resolution: 1080P }, per_second_usd: 0.145 }
+    capabilities: { image_to_video: true }
+    # "Supports Chinese and English, up to 5000 characters"
+    # @see https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference.md (2026-12-23)
+    prompt: { required: true, max_length: 5000 }
+    params:
+      # "The value is an integer in the range [1, 16]. The default value is `5`."
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference.md (2026-12-23)
+      duration_seconds: { kind: int, min: 1, max: 16, default: 5 }
+      # "Options are 540P, 720P, and 1080P. The default value is 720P."
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference.md (2026-12-23)
+      resolution: { kind: string, enum_values: [540P, 720P, 1080P], default: 720P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+        default: "16:9"
+      audio: { kind: bool, default: false }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      # "Asset limits: the number of images is 1 to 7."
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference.md (2026-12-23)
+      max_total: 7
+      default_role: reference
+      provider_format: { form: url }
+      data_uri: false
+      roles:
+        reference: { required: true, min_count: 1, max_count: 7 }
+    extra_allowlist: [watermark]
+    extra_params:
+      watermark: { kind: bool, default: false }
+    tags: [reference-to-video]
+
+  - id: alibaba/viduq3-ad
+    provider: alibaba
+    media_type: video
+    display_name: Vidu Q3 Ad (Alibaba)
+    description: Vidu Q3 Ad through Alibaba makes advertising clips from 1 to 7 product images and a prompt, cutting between shots, with sound on request; 3 to 15 s, 720P or 1080P.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference
+    # Per second of output: "vidu/viduq3-ad_reference2video | 720P | $0.125/s", "1080P |
+    # $0.15/s". The default request, 5 s at 720P: 5 × $0.125 = $0.625.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.625
+      variable_pricing:
+        - { per_second_usd: 0.125 }
+        - { when: { resolution: 1080P }, per_second_usd: 0.15 }
+    capabilities: { image_to_video: true }
+    prompt: { required: true, max_length: 5000 }
+    params:
+      # "The value is an integer in the range [3, 15]. The default value is `5`."
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference.md (2026-12-23)
+      duration_seconds: { kind: int, min: 3, max: 15, default: 5 }
+      # "Options are 720P and 1080P. The default value is 720P."
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference.md (2026-12-23)
+      resolution: { kind: string, enum_values: [720P, 1080P], default: 720P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+        default: "16:9"
+      audio: { kind: bool, default: false }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 7
+      default_role: reference
+      provider_format: { form: url }
+      data_uri: false
+      roles:
+        reference: { required: true, min_count: 1, max_count: 7 }
+    extra_allowlist: [watermark]
+    extra_params:
+      watermark: { kind: bool, default: false }
+    tags: [reference-to-video]
+
+  # Vidu Q2 Pro Fast: one image, the first frame, whose shape the clip keeps, so
+  # there is no ratio. `audio` is on the page with no word about it: not offered.
+  # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-to-video-api-reference.md (2026-12-23)
+  - id: alibaba/viduq2-pro-fast
+    provider: alibaba
+    media_type: video
+    display_name: Vidu Q2 Pro Fast (Alibaba)
+    description: Vidu Q2 Pro Fast through Alibaba animates a first frame, quickly and cheaply; 1 to 10 s, 720P or 1080P.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/vidu-image-to-video-api-reference
+    # Per second of output: "vidu/viduq2-pro-fast_img2video | 720P | $0.016/ s", "1080P |
+    # $0.032/ s". The default request, 5 s at 720P: 5 × $0.016 = $0.08.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.08
+      variable_pricing:
+        - { per_second_usd: 0.016 }
+        - { when: { resolution: 1080P }, per_second_usd: 0.032 }
+    capabilities: { image_to_video: true }
+    # "the length cannot exceed 5,000 characters"; the prompt is "(Optional)".
+    # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-to-video-api-reference.md (2026-12-23)
+    prompt: { required: false, max_length: 5000 }
+    params:
+      # "An integer in the range [1, 10]. The default value is 5."
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-to-video-api-reference.md (2026-12-23)
+      duration_seconds: { kind: int, min: 1, max: 10, default: 5 }
+      # "Valid values: 720P and 1080P. The default value is `720P`."
+      # @see https://www.alibabacloud.com/help/en/model-studio/vidu-image-to-video-api-reference.md (2026-12-23)
+      resolution: { kind: string, enum_values: [720P, 1080P], default: 720P }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 1
+      default_role: first_frame
+      provider_format: { form: url }
+      data_uri: false
+      roles:
+        first_frame: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [watermark]
+    extra_params:
+      watermark: { kind: bool, default: false }
+    tags: [image-to-video, fast]

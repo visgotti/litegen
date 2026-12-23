@@ -48,8 +48,11 @@ sees one.
    ```
 
 4. **Ask for it.** "Import my provider keys into litegen, then make a square
-   picture of a red lighthouse." Claude shows what an import would do before it
-   runs it, then lists the models your keys opened and generates.
+   picture of a red lighthouse." Claude shows what an import would do, with
+   what each vendor says of its key, before it runs it, then lists the models
+   your keys opened and generates. To change a picture you have, name its
+   path: "Make ~/Desktop/photo.png look like night"
+   ([uploads](../uploads.md)).
 
 The master key can do everything. For an agent that should only generate,
 create a key with the **AI** preset, and connect `/mcp` alone with it
@@ -99,7 +102,8 @@ The endpoints are `{public_base_url}/mcp` and `{public_base_url}/admin/mcp`.
   to 230 seconds, and image generation can take minutes. Proxy read timeouts
   under that cut calls off.
 - **Allow 16 MiB bodies** on the MCP paths if your agents send meshes to
-  `convert_3d_model` as base64.
+  `convert_3d_model` as base64, and **256 MiB on `/v1/uploads/`**, unbuffered,
+  so they can send files from their users' machines ([uploads](../uploads.md)).
 - **Pass the visitor's address in `X-Forwarded-For`.** When the proxy is on
   the same machine or a private network, LiteGen counts each sign-in request
   against the last address in that header (see [OAuth](#oauth)); without
@@ -129,6 +133,13 @@ location /api/ {
     proxy_buffering off;
     proxy_read_timeout 300s;
     client_max_body_size 16m;
+}
+
+location /api/v1/uploads/ {
+    proxy_pass http://litegen:4000/v1/uploads/;
+    proxy_set_header Host $host;
+    proxy_request_buffering off;    # the file goes through as it arrives
+    client_max_body_size 256m;
 }
 
 location /.well-known/oauth- {

@@ -105,6 +105,12 @@ mod tests {
         .await;
     }
 
+    /// Uploads hold room until they are deleted (migration 045).
+    #[tokio::test]
+    async fn uploads_hold_room_until_they_are_deleted() {
+        crate::db::conformance::uploads_hold_room_until_they_are_deleted(&in_memory_db().await, "sqlite").await;
+    }
+
     /// Migration 044 deletes the sessions stored before it, which were kept
     /// by their plain token (SQLite has no SHA-256 to hash them in place):
     /// everyone signs in again once. The accounts stay.
@@ -2779,7 +2785,7 @@ mod tests {
 
         // Assert: no other provider's cred leaks into this one.
         assert!(
-            db.get_org_provider_credential(&org_id, "stability")
+            db.get_org_provider_credential(&org_id, "recraft")
                 .await
                 .unwrap()
                 .is_none(),

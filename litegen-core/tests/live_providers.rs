@@ -239,6 +239,159 @@ async fn live_vidu_image() {
     assert!(!out.data.is_empty());
 }
 
+/// What a row quotes for a request, in xAI's unit ("one US dollar equals
+/// 10,000,000,000 ticks"): xAI's answers say what it charged in the same.
+/// @see <https://docs.grok.com/openapi.json> (MediaUsage, 2026-12-23)
+fn xai_quote(id: &str, mut request: serde_json::Value, roles: &[&str]) -> serde_json::Value {
+    use litegen::capabilities::pricing::{unit_price_usd, PriceFacts};
+    request["model"] = id.into();
+    request["prompt"] = "x".into();
+    request["reference_images"] = roles.iter().map(|role| serde_json::json!({ "type": "url", "value": "a", "role": role })).collect();
+    let base: BaseGenerationRequest = serde_json::from_value(request.clone()).unwrap();
+    let m = schema(id);
+    let usd = unit_price_usd(&m, &PriceFacts::new(&m, &base, &request));
+    serde_json::json!((usd * 1e10).round() as i64)
+}
+
+/// A drawn picture for each `(role, time_s)`.
+fn xai_images(images: &[(&str, Option<f64>)]) -> MaterializedRequest {
+    use base64::Engine;
+    use litegen::proxy::materializer::{MaterializedRef, MaterializedRefForm};
+    let refs = images
+        .iter()
+        .enumerate()
+        .map(|(i, (role, time_s))| {
+            let png = litegen::providers::image::visual_mock::generate_visual_image_png(&format!("picture {i}"));
+            let form = MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(png));
+            MaterializedRef { role: role.to_string(), form, time_s: *time_s }
+        })
+        .collect();
+    MaterializedRequest { refs, cleanup: Cleanup::empty() }
+}
+
+/// The key, asked about for free; then each image model at 1K from text, from
+/// one image and from two. Image 1.0's three cost $0.066 and 2.0's $0.15.
+#[tokio::test]
+#[ignore = "live: set XAI_API_KEY"]
+async fn live_xai_images() {
+    skip_if_missing!("XAI_API_KEY");
+    let mut p = litegen::providers::image::xai::XaiImageProvider::new();
+    p.configure(api_key_cfg(&env("XAI_API_KEY").unwrap()));
+    let key = p.check_key().await;
+    assert_eq!(key.verdict, litegen::providers::key_check::KeyVerdict::Accepted, "{}", key.message);
+    for id in ["xai/grok-imagine-image", "xai/grok-imagine-image-2.0"] {
+        for count in 0..=2 {
+            // An edit of one image keeps its shape.
+            let extras = ImageExtras { aspect_ratio: (count != 1).then(|| "1:1".to_string()), ..img_extras() };
+            let out = p
+                .generate(&schema(id), &base("a paper boat on a pond", id), &extras, &xai_images(&vec![("init", None); count]))
+                .await
+                .unwrap_or_else(|e| panic!("{id} from {count} images: {e:?}"));
+            assert!(!out.data.is_empty() && out.content_type.starts_with("image/"), "{id} from {count} images: {}", out.content_type);
+            assert_eq!(out.metadata["xai_usage"]["cost_in_usd_ticks"], xai_quote(id, serde_json::json!({}), &vec!["init"; count]), "{id} from {count} images");
+        }
+    }
+}
+
+/// Alibaba's key, with its region and workspace where they are set.
+fn alibaba_cfg() -> ProviderInstanceConfig {
+    let mut credential = serde_json::json!({ "api_key": env("DASHSCOPE_API_KEY").unwrap() });
+    for (field, var) in [("region", "DASHSCOPE_REGION"), ("workspace_id", "DASHSCOPE_WORKSPACE")] {
+        if let Some(value) = env(var) {
+            credential[field] = value.into();
+        }
+    }
+    ProviderInstanceConfig::default().with_credentials(litegen::providers::ProviderCredentials::from_json(&credential))
+}
+
+/// The key, asked about for free; then one image from each of Alibaba's image
+/// APIs, at the size litegen asked for: Qwen-Image 2.1 Turbo and Z-Image from
+/// text, Qwen-Image 3.0 from two images at 2K, and Wan 2.7 as a task. $0.097 in all.
+#[tokio::test]
+#[ignore = "live: set DASHSCOPE_API_KEY"]
+async fn live_alibaba_images() {
+    skip_if_missing!("DASHSCOPE_API_KEY");
+    let mut p = litegen::providers::image::alibaba::AlibabaImageProvider::new();
+    p.configure(alibaba_cfg());
+    let key = p.check_key().await;
+    assert_eq!(key.verdict, litegen::providers::key_check::KeyVerdict::Accepted, "{}", key.message);
+    for (id, ratio, tier, count, size) in [
+        ("alibaba/qwen-image-2.1-turbo", "16:9", "1K", 0, (1360, 768)),
+        ("alibaba/z-image-turbo", "2:3", "1K", 0, (832, 1248)),
+        ("alibaba/qwen-image-3.0", "1:1", "2K", 2, (2048, 2048)),
+        ("alibaba/wan2.7-image", "4:3", "1K", 0, (1168, 880)),
+    ] {
+        let extras = ImageExtras { aspect_ratio: Some(ratio.into()), resolution: Some(tier.into()), ..img_extras() };
+        let out = p
+            .generate(&schema(id), &base("a paper boat on a pond", id), &extras, &xai_images(&vec![("init", None); count]))
+            .await
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let made = image::load_from_memory(&out.data).unwrap_or_else(|e| panic!("{id}, {}: {e}", out.content_type));
+        // Wan's "may differ slightly from the specified pixel values".
+        let off = made.width().abs_diff(size.0).max(made.height().abs_diff(size.1));
+        assert!(off <= 16, "{id} {ratio} {tier}: {}x{}, not {size:?}", made.width(), made.height());
+        assert!(!out.metadata.contains_key("revised_prompt"), "{id}: the prompt went as written");
+    }
+}
+
+/// What fal resells, run as jobs on its queue, as cheap as it comes: Z-Image
+/// Turbo from text ($0.005) and inside a mask ($0.01), Nano Banana Lite
+/// ($0.0421), Pixelcut's expand ($0.02) and Nano Banana 3's cutout ($0.0632).
+/// $0.14 in all. The mask's half also says which color Z-Image edits, which
+/// its schema doesn't.
+#[tokio::test]
+#[ignore = "live: set FAL_KEY"]
+async fn live_fal_resold_images() {
+    use base64::Engine;
+    use litegen::proxy::materializer::MaterializedRefForm;
+    skip_if_missing!("FAL_KEY");
+    let mut p = litegen::providers::image::fal::FalProvider::new();
+    p.configure(ProviderInstanceConfig { api_key: env("FAL_KEY").unwrap(), ..Default::default() });
+    let key = p.check_key().await;
+    assert_eq!(key.verdict, litegen::providers::key_check::KeyVerdict::Accepted, "{}", key.message);
+    let png = |mask: image::GrayImage| {
+        let mut bytes = Vec::new();
+        mask.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    };
+    let plain = || ImageExtras { aspect_ratio: None, ..img_extras() };
+    // The left half white, which is to change, and the right half black, which is to stay.
+    let mut masked = xai_images(&[("init", None), ("mask", None)]);
+    let half = png(image::GrayImage::from_fn(512, 512, |x, _| image::Luma([if x < 256 { 255 } else { 0 }])));
+    masked.refs[1].form = MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(half));
+    let sides = litegen::types::Expand { left: 64, top: 0, right: 64, bottom: 0 };
+    let mut made = Vec::new();
+    for (id, prompt, extras, images) in [
+        ("fal/z-image-turbo", "a paper boat on a pond", ImageExtras { size: Some("768x1024".into()), ..plain() }, empty_mat()),
+        ("fal/z-image-turbo", "a basket of red apples", plain(), masked),
+        ("fal/nano-banana-lite", "a paper boat on a pond", img_extras(), empty_mat()),
+        ("fal/pixelcut-expand", "", ImageExtras { expand: Some(sides), ..plain() }, xai_images(&[("init", None)])),
+    ] {
+        let out = p.generate(&schema(id), &base(prompt, id), &extras, &images).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        made.push(image::load_from_memory(&out.data).unwrap_or_else(|e| panic!("{id}, {}: {e}", out.content_type)).to_rgb8());
+    }
+    let sizes: Vec<(u32, u32)> = made.iter().map(|m| m.dimensions()).collect();
+    assert_eq!((sizes[0], sizes[1], sizes[3]), ((768, 1024), (1024, 1024), (640, 512)), "{sizes:?}");
+    assert_eq!(sizes[2].0, sizes[2].1, "1:1: {sizes:?}");
+
+    let picture = litegen::providers::image::visual_mock::generate_visual_image_png("picture 0");
+    let before = image::load_from_memory(&picture).unwrap().to_rgb8();
+    let after = image::imageops::resize(&made[1], 512, 512, image::imageops::FilterType::Triangle);
+    let change = |from: u32| {
+        let near = |x: u32, y: u32| before.get_pixel(x, y).0.iter().zip(after.get_pixel(x, y).0).map(|(a, b)| f64::from(a.abs_diff(b))).sum::<f64>();
+        (0..512).flat_map(|y| (from..from + 256).map(move |x| (x, y))).map(|(x, y)| near(x, y)).sum::<f64>() / (512.0 * 256.0 * 3.0)
+    };
+    assert!(change(0) > 2.0 * change(256), "white changed by {:.1}, black by {:.1}", change(0), change(256));
+
+    let id = "fal/nano-banana-3-segment";
+    let prompts = vec![litegen::types::SegmentationPrompt::Text { text: "the larger circle".into() }];
+    let input = litegen::providers::SegmentationInput { image: picture.into(), content_type: "image/png".into(), width: 512, height: 512, prompts, max_masks: 1 };
+    let masks = p.segment(&schema(id), &input).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+    let mask = image::load_from_memory(&masks.first().expect("one mask").bytes).unwrap().to_luma8();
+    let selected = mask.pixels().filter(|p| p[0] >= 128).count() as f64 / f64::from(mask.width() * mask.height());
+    assert!(selected > 0.005 && selected < 0.6, "the circle is {selected} of the mask");
+}
+
 #[tokio::test]
 #[ignore = "live: set BYTEDANCE_API_KEY"]
 async fn live_bytedance_seedream_image() {
@@ -353,6 +506,87 @@ async fn live_vidu_video() {
     p.configure(api_key_cfg(&env("VIDU_API_KEY").unwrap()));
     let h = p.generate(&schema("vidu/viduq1"), &base("a hummingbird in slow motion", "vidu/viduq1"), &vid_extras(), &empty_mat()).await.expect("vidu submit");
     assert!(drive_video(&p, h).await.is_some());
+}
+
+/// One short clip a mode, at 480p: Lite from text and from a frame, 1.0 from
+/// two references, and 1.5 with three frames pinned and with a voice. $0.374 in
+/// all. Each link is fetched without the key, as litegen and a caller would.
+#[tokio::test]
+#[ignore = "live: set XAI_API_KEY"]
+async fn live_xai_videos() {
+    skip_if_missing!("XAI_API_KEY");
+    let mut p = litegen::providers::video::xai::XaiVideoProvider::new();
+    p.configure(api_key_cfg(&env("XAI_API_KEY").unwrap()));
+    let voice = serde_json::json!({ "reference_audios": [{ "voice_id": "eve" }] });
+    for (id, seconds, images, extra) in [
+        ("xai/grok-imagine-video-1.5-lite", 1, vec![], None),
+        ("xai/grok-imagine-video-1.5-lite", 1, vec![("first_frame", None)], None),
+        ("xai/grok-imagine-video", 1, vec![("reference", None), ("reference", None)], None),
+        ("xai/grok-imagine-video-1.5", 2, vec![("first_frame", None), ("keyframe", Some(1.0)), ("last_frame", None)], None),
+        ("xai/grok-imagine-video-1.5", 1, vec![], Some(voice)),
+    ] {
+        let what = format!("{id}, {seconds} s, {images:?}, {extra:?}");
+        // The clip takes a first frame's shape.
+        let ratio = (images.first() != Some(&("first_frame", None))).then(|| "16:9".to_string());
+        let extras = VideoExtras { duration_seconds: f64::from(seconds), aspect_ratio: ratio, extra, ..vid_extras() };
+        let handle = p
+            .generate(&schema(id), &base("a paper boat drifts across a pond", id), &extras, &xai_images(&images))
+            .await
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let mut polls = 0;
+        let done = loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let poll = p.poll_status(&handle).await.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            polls += 1;
+            assert!(polls < 120, "{what}: still {:?} after ten minutes", poll.status);
+            if poll.status.is_terminal() {
+                break poll;
+            }
+        };
+        assert_eq!(done.status, GenerationStatus::Completed, "{what}: {:?}", done.error);
+        let roles: Vec<&str> = images.iter().map(|(role, _)| *role).collect();
+        let quote = xai_quote(id, serde_json::json!({ "duration_seconds": seconds }), &roles);
+        assert_eq!(done.metadata["xai_usage"]["cost_in_usd_ticks"], quote, "{what}");
+        let clip = reqwest::get(done.video_url.expect("a link")).await.expect("the link answers");
+        let kind = clip.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        assert!(clip.status().is_success() && kind.starts_with("video/"), "{what}: HTTP {}, {kind}", clip.status());
+    }
+}
+
+/// Each family's shortest clip at its lowest resolution: HappyHorse from text and
+/// from a frame, Wan 3.0 from two references, Wan 2.7 from two frames, and HappyWan
+/// from its last frame where the key's workspace is named. $0.82 in all, $0.72
+/// without HappyWan. Each link is fetched without the key, as litegen and a
+/// caller would.
+#[tokio::test]
+#[ignore = "live: set DASHSCOPE_API_KEY"]
+async fn live_alibaba_videos() {
+    skip_if_missing!("DASHSCOPE_API_KEY");
+    let mut p = litegen::providers::video::alibaba::AlibabaVideoProvider::new();
+    p.configure(alibaba_cfg());
+    let mut clips = vec![
+        ("alibaba/happyhorse-1.1", 3, "480P", vec![]),
+        ("alibaba/happyhorse-1.1", 3, "480P", vec!["first_frame"]),
+        ("alibaba/wan3.0-video", 2, "480P", vec!["reference", "reference"]),
+        ("alibaba/wan2.7-video", 2, "720P", vec!["first_frame", "last_frame"]),
+    ];
+    match env("DASHSCOPE_WORKSPACE") {
+        Some(_) => clips.push(("alibaba/happywan", 2, "480P", vec!["last_frame"])),
+        None => eprintln!("skip: alibaba/happywan needs DASHSCOPE_WORKSPACE"),
+    }
+    for (id, seconds, resolution, roles) in clips {
+        let what = format!("{id}, {seconds} s, {roles:?}");
+        let images: Vec<(&str, Option<f64>)> = roles.iter().map(|role| (*role, None)).collect();
+        let extras = VideoExtras { duration_seconds: f64::from(seconds), resolution: Some(resolution.into()), ..vid_extras() };
+        let handle = p
+            .generate(&schema(id), &base("a paper boat drifts across a pond", id), &extras, &xai_images(&images))
+            .await
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let link = drive_video(&p, handle).await.unwrap_or_else(|| panic!("{what}: no link"));
+        let clip = reqwest::get(link).await.expect("the link answers");
+        let kind = clip.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        assert!(clip.status().is_success() && kind.starts_with("video/"), "{what}: HTTP {}, {kind}", clip.status());
+    }
 }
 
 #[tokio::test]

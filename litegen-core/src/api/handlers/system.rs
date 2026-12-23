@@ -403,8 +403,8 @@ mod health_tests {
         async fn estimate_cost(&self, model: &crate::capabilities::ModelSchema, _r: &crate::types::ImageGenerationRequest) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
             Ok(crate::providers::build_cost_estimate(model.pricing.base_cost_usd, 0.0, crate::types::CostSource::Estimated, None))
         }
-        async fn health_check(&self) -> crate::providers::HealthCheckResult {
-            crate::providers::HealthCheckResult { healthy: false, message: "the vendor refused the key".into(), latency_ms: None }
+        async fn check_key(&self) -> crate::providers::KeyCheck {
+            crate::providers::KeyCheck::refused("the vendor refused the key")
         }
     }
 

@@ -93,13 +93,26 @@ GenerationStatus = Literal["pending", "processing", "completed", "failed", "canc
 """Lifecycle of an async job. ``completed``, ``failed`` and ``cancelled`` are
 terminal: the job never changes again, and polling stops at the first of them."""
 
-RefImageKind = Literal["base64", "url", "blob", "generation"]
+RefImageKind = Literal["base64", "url", "blob", "generation", "upload"]
 """How :class:`ReferenceImage` ``value`` is encoded. ``generation`` is a stored
-litegen image generation's id, read back by the server."""
+litegen image generation's id and ``upload`` an :class:`Upload`'s, both read
+back by the server."""
 
-SourceKind = Literal["generation", "url", "base64"]
+SourceKind = Literal["generation", "url", "base64", "upload"]
 """How :class:`SourceRef` ``value`` is to be read: a litegen generation id, a
-public URL, or base64 bytes."""
+public URL, base64 bytes, or an :class:`Upload`'s id."""
+
+UploadKind = Literal["image", "video", "model3d", "unknown"]
+"""What an uploaded file is, by its first bytes. ``unknown`` is anything
+litegen can't tell, such as a mesh as text (OBJ, ASCII STL)."""
+
+SourceFormat = Literal[
+    "glb", "gltf", "obj", "stl", "ply", "fbx", "usdz", "usda", "usdc", "3mf", "dae", "mp4", "mov", "webm", "gif"
+]
+"""A source file's container: any mesh format, or a clip's."""
+
+KeyVerdict = Literal["accepted", "refused", "unknown"]
+"""What a vendor said about a provider key. ``unknown``: it couldn't be asked."""
 
 CostSource = Literal["dynamic", "estimated"]
 """``dynamic``: the vendor reported the cost. ``estimated``: from LiteGen's pricing table."""
@@ -348,18 +361,57 @@ class ReferenceImage(TypedDict):
 
 
 class SourceRef(TypedDict):
-    """The mesh an operation (``rig``, ``animate``, …) works on.
+    """The mesh an operation (``rig``, ``animate``, …) works on, or a
+    ``source_video``'s clip.
 
     ``{"type": "generation", "value": "litegen-3d-…"}`` chains a step onto an
-    earlier one; ``url`` and ``base64`` bring your own mesh and must name its
-    ``format``. The server reads the source, refuses one the model's vendor
+    earlier one; ``upload``, ``url`` and ``base64`` bring your own mesh and must
+    name its ``format``. The server reads the source, refuses one the model's vendor
     would refuse before anything is billed (``source_too_many_faces``,
     ``source_not_rigged``, …), and converts it to a container the vendor takes.
     """
 
     type: SourceKind
     value: str
-    format: NotRequired[Model3dFormat | None]
+    format: NotRequired[SourceFormat | None]
+
+
+class UploadLink(TypedDict):
+    """A link that takes one file from your machine (``uploads.create``)."""
+
+    id: str
+    object: str
+    upload_url: str
+    """Where the file goes, raw. The link is its own permission and takes one file."""
+    upload_url_expires_at: str
+    """15 minutes after it was made."""
+    max_bytes: int
+
+
+class UploadReference(TypedDict):
+    """How to name an upload as an input: an entry of ``reference_images`` (add a
+    ``role``), a ``source_video`` or a ``source_model``."""
+
+    type: SourceKind
+    value: str
+    format: NotRequired[SourceFormat | None]
+    """A clip's or a mesh's container, when litegen could tell."""
+
+
+class Upload(TypedDict):
+    """A file litegen received (``uploads.send``)."""
+
+    id: str
+    object: str
+    kind: UploadKind
+    content_type: NotRequired[str | None]
+    format: NotRequired[str | None]
+    size_bytes: int
+    width: NotRequired[int | None]
+    height: NotRequired[int | None]
+    expires_at: str
+    """When litegen deletes the file: 24 hours after it was sent."""
+    reference: UploadReference
 
 
 class AnimationRequest(TypedDict):
@@ -955,6 +1007,9 @@ class PatchProviderConfigRequest(TypedDict, total=False):
     extra_headers: dict[str, str] | None
     options: Any
     region: str | None
+    credentials_extra: dict[str, str] | None
+    """What the vendor needs to know beside the key, by name: Alibaba's
+    ``workspace_id``. It is shown back, so never a secret."""
     enabled: bool | None
     """``False`` takes the provider out of service until re-enabled."""
 
@@ -976,18 +1031,31 @@ class ImportProviderKeysRequest(TypedDict, total=False):
     """Replace a different key that is already stored."""
     dry_run: bool
     """Say what an import would do, and store nothing."""
+    check: bool
+    """Show each key to its vendor first, for free, and don't store one the
+    vendor refuses. On unless ``False``."""
+
+
+class VendorKeyCheck(TypedDict):
+    """What a vendor said about a key an import read."""
+
+    verdict: KeyVerdict
+    message: str
+    """One sentence, with the vendor's own words where it gave any. Never a key."""
 
 
 class ImportedProviderKey(TypedDict):
     """One provider's outcome in an import. Never its key."""
 
     provider: str
-    status: Literal["imported", "replaced", "unchanged", "kept", "incomplete"]
+    status: Literal["imported", "replaced", "unchanged", "kept", "incomplete", "refused"]
     variables: list[str]
     """The file's variables it was read from."""
     key_hint: NotRequired[str | None]
     """Last 4 characters of the file's key, e.g. ``…a1b2``."""
     detail: NotRequired[str | None]
+    vendor: NotRequired[VendorKeyCheck | None]
+    """What the vendor said about the file's key. Left out when it wasn't asked."""
 
 
 class ImportProviderKeysResponse(TypedDict):
@@ -1025,6 +1093,8 @@ class ProviderConfigView(TypedDict):
     options: NotRequired[Any]
     """The options in force, with ``[redacted]`` for the user info of each URL."""
     region: NotRequired[str | None]
+    credentials_extra: dict[str, str]
+    """What the vendor is told beside the key, such as Alibaba's ``workspace_id``."""
     enabled: bool
     updated_at: NotRequired[str | None]
 

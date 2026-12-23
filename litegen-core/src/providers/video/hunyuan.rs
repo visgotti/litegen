@@ -7,7 +7,7 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{tc3, AuthSpec, ProviderCredentials};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, HealthCheckResult, ProviderError, ProviderInstanceConfig, VideoExtras,
+    BaseGenerationRequest, CredentialPool, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
     VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
@@ -41,6 +41,74 @@ const I2V_DESCRIBE_ACTION: &str = "DescribeImageToVideoGeneralJob";
 const I2V_DEFAULT_RESOLUTION: &str = "720p";
 /// "生成视频的帧率，从16, 24, 30中选择" (the row's `values` say it too).
 const I2V_FPS: [u32; 3] = [16, 24, 30];
+
+/// `api_base` (a proxy, or a test's mock), else the vclm product's own host.
+fn vclm_endpoint(config: Option<&ProviderInstanceConfig>) -> String {
+    config.and_then(|c| c.api_base.clone()).unwrap_or_else(|| "https://vclm.tencentcloudapi.com/".to_string())
+}
+
+/// The credential's region, else the one Tencent's examples use.
+fn vclm_region(creds: &ProviderCredentials) -> String {
+    creds.region.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "ap-guangzhou".to_string())
+}
+
+/// One TC3-signed vclm call: `POST /`, its action in `X-TC-Action`.
+fn vclm_request(
+    client: &Client,
+    endpoint: &str,
+    creds: &ProviderCredentials,
+    region: &str,
+    action: &str,
+    body: &Value,
+) -> Result<reqwest::RequestBuilder, ProviderError> {
+    let body_bytes = serde_json::to_vec(body).map_err(|e| ProviderError::InvalidRequest(e.to_string()))?;
+    let url = reqwest::Url::parse(endpoint).map_err(|e| ProviderError::InvalidRequest(format!("bad vclm url: {e}")))?;
+    let signed = tc3::sign(creds, "vclm", &url, TC3_CONTENT_TYPE, &body_bytes)?;
+    let request = client
+        .post(url)
+        .header("Content-Type", TC3_CONTENT_TYPE)
+        .header("X-TC-Action", action)
+        .header("X-TC-Version", VCLM_VERSION)
+        .header("X-TC-Region", region);
+    Ok(signed.into_iter().fold(request, |request, (name, value)| request.header(name, value)).body(body_bytes))
+}
+
+/// Check a Tencent Cloud credential, for both Hunyuan adapters: ask vclm about
+/// a job that can't exist. vclm has no call that reads an account. This one
+/// starts nothing, isn't billed, and needs only the permission a video's own
+/// polls need. Tencent answers every call 200 and checks the signature first
+/// (a made-up SecretId got `AuthFailure.SecretIdNotFound` for this very job,
+/// 2026-12-23), so a job it can't find means a credential it took. (The image
+/// product's own host closed on 2026-09-30.)
+/// @see <https://cloud.tencent.com/document/api/1616/126162> (2026-12-23) — `DescribeHunyuanToVideoJob`, 查询混元生视频任务
+/// @see <https://cloud.tencent.com/document/api/1616/107794> (2026-12-23) — `AuthFailure.SecretIdNotFound` "密钥不存在",
+///   `AuthFailure.SignatureFailure` "签名错误", `AuthFailure.SignatureExpire` "请检查本地时间是否和标准时间同步",
+///   `AuthFailure.UnauthorizedOperation` "请求未授权", `UnauthorizedOperation` "未授权操作", `FailedOperation.JobNotExist`
+///   "任务不存在", `ResourcesSoldOut.ChargeStatusException` "账号已欠费"
+/// @see <https://cloud.tencent.com/document/product/1616/118994> (2026-12-23) — "调用接口失败不计费" (a call that fails isn't billed)
+pub(crate) async fn check_key(client: &Client, config: Option<&ProviderInstanceConfig>, creds: Result<ProviderCredentials, ProviderError>) -> KeyCheck {
+    let request = creds.and_then(|creds| {
+        let request = vclm_request(client, &vclm_endpoint(config), &creds, &vclm_region(&creds), DESCRIBE_ACTION, &json!({ "JobId": "0" }))?;
+        Ok((request, creds))
+    });
+    crate::providers::key_check::ask("Tencent Cloud", request, |a| {
+        if a.status != 200 {
+            return None;
+        }
+        Some(match a.body["Response"]["Error"]["Code"].as_str() {
+            Some(c) if c.starts_with("UnauthorizedOperation") || c == "AuthFailure.UnauthorizedOperation" => {
+                a.not_permitted("read a video job (vclm:DescribeHunyuanToVideoJob)")
+            }
+            Some("AuthFailure.SignatureExpire") => a.wrong_time(),
+            Some(c) if c.starts_with("AuthFailure") || c.starts_with("IpInBlacklist") || c.starts_with("IpNotInWhitelist") => a.refused(),
+            Some(c) if c.starts_with("FailedOperation.JobNot") || c.starts_with("InvalidParameter") || c.starts_with("ResourceNotFound") => a.accepted(),
+            Some("ResourcesSoldOut.ChargeStatusException") => a.no_credit(),
+            None if a.body["Response"].is_object() => a.accepted(),
+            _ => a.unclear(),
+        })
+    })
+    .await
+}
 
 /// Tencent Hunyuan video generation provider (Video Creation Large Model / vclm).
 ///
@@ -88,14 +156,6 @@ impl HunyuanVideoProvider {
         }
     }
 
-    fn endpoint(&self) -> String {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "https://vclm.tencentcloudapi.com/".to_string())
-    }
-
     fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
         let base = self
             .config
@@ -108,26 +168,9 @@ impl HunyuanVideoProvider {
         Ok(base)
     }
 
-    fn region(&self, creds: &ProviderCredentials) -> String {
-        creds.region.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "ap-guangzhou".to_string())
-    }
-
     async fn rpc(&self, creds: &ProviderCredentials, region: &str, action: &str, body: &Value) -> Result<Value, ProviderError> {
-        let body_bytes = serde_json::to_vec(body).map_err(|e| ProviderError::InvalidRequest(e.to_string()))?;
-        let url = reqwest::Url::parse(&self.endpoint()).map_err(|e| ProviderError::InvalidRequest(format!("bad vclm url: {e}")))?;
-        let signed = tc3::sign(creds, "vclm", &url, TC3_CONTENT_TYPE, &body_bytes)?;
-
-        let mut req = self
-            .client
-            .post(url)
-            .header("Content-Type", TC3_CONTENT_TYPE)
-            .header("X-TC-Action", action)
-            .header("X-TC-Version", VCLM_VERSION)
-            .header("X-TC-Region", region);
-        for (k, v) in &signed {
-            req = req.header(k, v);
-        }
-        let resp = crate::providers::inject_trace_headers(req.body(body_bytes))
+        let request = vclm_request(&self.client, &vclm_endpoint(self.config.as_ref()), creds, region, action, body)?;
+        let resp = crate::providers::inject_trace_headers(request)
             .send()
             .await
             .map_err(|e| ProviderError::RequestFailed {
@@ -219,7 +262,7 @@ impl VideoProvider for HunyuanVideoProvider {
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
         let creds = self.creds()?;
-        let region = self.region(&creds);
+        let region = vclm_region(&creds);
         // The quote asked the same before anything was reserved.
         let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
         self.preflight(model, base, extras, &roles)?;
@@ -285,7 +328,7 @@ impl VideoProvider for HunyuanVideoProvider {
         handle: &VideoGenerationHandle,
     ) -> Result<VideoGenerationPollResult, ProviderError> {
         let creds = self.creds()?;
-        let region = self.region(&creds);
+        let region = vclm_region(&creds);
         // The handle carries the catalog id, which picks the job's Describe action.
         let describe = if handle.model == I2V_MODEL_ID { I2V_DESCRIBE_ACTION } else { DESCRIBE_ACTION };
         let q = self.rpc(&creds, &region, describe, &json!({ "JobId": handle.provider_job_id })).await?;
@@ -333,15 +376,8 @@ impl VideoProvider for HunyuanVideoProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Hunyuan video provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "Hunyuan video provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        check_key(&self.client, self.config.as_ref(), self.creds()).await
     }
 }
 
@@ -823,6 +859,43 @@ mod tests {
             assert_eq!((body["Prompt"].as_str(), body["Resolution"].as_str()), (Some("a cat"), Some("720p")), "{model}: {body}");
             assert_ne!(body["Image"]["Url"], "https://evil/x.png", "{model}: {body}");
             assert_eq!(body["LogoAdd"], 0, "{model}: a knob litegen doesn't set still passes: {body}");
+        }
+    }
+
+    /// Both Hunyuan adapters check a credential by asking vclm about a job that
+    /// can't exist. Tencent answers every call 200, and its codes tell the
+    /// cases apart: a job it can't find ("任务不存在") from a key it doesn't know
+    /// ("密钥不存在") and from one that may not ask ("请求未授权").
+    /// @see <https://cloud.tencent.com/document/api/1616/126162> (2026-12-23) — `DescribeHunyuanToVideoJob`
+    /// @see <https://cloud.tencent.com/document/api/1616/107794> (2026-12-23) — the error codes
+    #[tokio::test]
+    async fn a_credential_is_checked_by_asking_about_a_job_that_cannot_exist() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let error = |code: &str, message: &str| answer(200, json!({ "Response": { "Error": { "Code": code, "Message": message }, "RequestId": "r" } }));
+        let sent = reads(
+            &[image::<crate::providers::image::hunyuan::HunyuanImageProvider>(), video::<HunyuanVideoProvider>()],
+            "POST /",
+            ("authorization", "TC3-HMAC-SHA256 Credential=AKIDTHEKEY/…"),
+            &[
+                (error("FailedOperation.JobNotExist", "任务不存在。"), Accepted, ""),
+                (error("InvalidParameterValue", "JobId"), Accepted, ""),
+                // What a made-up SecretId got on 2026-12-23.
+                (error("AuthFailure.SecretIdNotFound", "The SecretId is not found, please ensure that your SecretId is correct."), Refused, "Tencent Cloud refused the key: The SecretId is not found"),
+                (error("AuthFailure.SignatureFailure", "The provided credentials could not be validated."), Refused, "could not be validated"),
+                // "请检查本地时间是否和标准时间同步": a clock that is off is no bad key.
+                (error("AuthFailure.SignatureExpire", "The provided credentials have expired."), Unknown, "clock"),
+                (error("AuthFailure.UnauthorizedOperation", "you are not authorized"), Accepted, "vclm:DescribeHunyuanToVideoJob"),
+                (error("UnauthorizedOperation", "未授权操作。"), Accepted, "vclm:DescribeHunyuanToVideoJob"),
+                (error("ResourcesSoldOut.ChargeStatusException", "账号已欠费。"), Accepted, "no credit"),
+                (error("InternalError", "内部错误。"), Unknown, "内部错误"),
+            ],
+        )
+        .await;
+        for r in sent {
+            assert_eq!(r.headers.get("x-tc-action").unwrap(), DESCRIBE_ACTION, "never a Submit");
+            assert_eq!(r.headers.get("x-tc-region").unwrap(), "eu-west-1", "the credential's region, as a generation's");
+            assert_eq!(serde_json::from_slice::<Value>(&r.body).unwrap(), json!({ "JobId": "0" }));
         }
     }
 }

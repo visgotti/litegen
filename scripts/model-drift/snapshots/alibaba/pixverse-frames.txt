@@ -1,0 +1,29 @@
+models: pixverse/pixverse-v6-kf2v
+model `string` (required)
+- pixverse/pixverse-v6-kf2v
+input `object` (required)
+prompt `string` (required)
+Both Chinese and English are supported. Each Chinese character or letter counts as one character. The character encoding is UTF-8, and any excess is automatically truncated.
+- pixverse/pixverse-v6-kf2v: No more than 5,000 characters.
+media `array` (required)
+Each element of the array is a media object that contains the `type` and `url` fields.
+type `string` (required)
+- `first_frame`: First frame image.
+- `last_frame`: End frame image.
+url `string` (required)
+- Resolution: Width and height must not exceed 10,000 pixels.
+- File size: No more than 20 MB.
+parameters `object` (required)
+resolution `string` (required)
+Valid values: `360P`, `540P`, `720P`, `1080P`.
+duration `integer` (required)
+- pixverse/pixverse-v6-kf2v: an integer in the range [1, 15].
+audio `boolean` (Optional)
+- `false`: default value, outputs a video without audio.
+- `true`: outputs a video with audio.
+watermark `boolean` (Optional)
+- `false`: default value, no watermark added.
+- `true`: adds a watermark.
+seed`integer`(Optional)
+Random seed, in the range `[0, 2147483647]`.
+Supported model: pixverse/pixverse-v6-kf2v.

@@ -6,6 +6,9 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.provider_settings_credentials_extra_type_0 import (
+        ProviderSettingsCredentialsExtraType0,
+    )
     from ..models.provider_settings_extra_headers_type_0 import (
         ProviderSettingsExtraHeadersType0,
     )
@@ -26,6 +29,9 @@ class ProviderSettings:
 
         Attributes:
             api_base (Union[None, Unset, str]):
+            credentials_extra (Union['ProviderSettingsCredentialsExtraType0', None, Unset]): What the vendor needs to know
+                beside the key, by name: Alibaba's
+                `workspace_id`. It is shown back, so never a secret.
             enabled (Union[None, Unset, bool]): False takes the provider out of service until re-enabled.
             extra_headers (Union['ProviderSettingsExtraHeadersType0', None, Unset]):
             model_mapping (Union['ProviderSettingsModelMappingType0', None, Unset]):
@@ -34,6 +40,9 @@ class ProviderSettings:
     """
 
     api_base: Union[None, Unset, str] = UNSET
+    credentials_extra: Union["ProviderSettingsCredentialsExtraType0", None, Unset] = (
+        UNSET
+    )
     enabled: Union[None, Unset, bool] = UNSET
     extra_headers: Union["ProviderSettingsExtraHeadersType0", None, Unset] = UNSET
     model_mapping: Union["ProviderSettingsModelMappingType0", None, Unset] = UNSET
@@ -42,6 +51,9 @@ class ProviderSettings:
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        from ..models.provider_settings_credentials_extra_type_0 import (
+            ProviderSettingsCredentialsExtraType0,
+        )
         from ..models.provider_settings_extra_headers_type_0 import (
             ProviderSettingsExtraHeadersType0,
         )
@@ -54,6 +66,14 @@ class ProviderSettings:
             api_base = UNSET
         else:
             api_base = self.api_base
+
+        credentials_extra: Union[Dict[str, Any], None, Unset]
+        if isinstance(self.credentials_extra, Unset):
+            credentials_extra = UNSET
+        elif isinstance(self.credentials_extra, ProviderSettingsCredentialsExtraType0):
+            credentials_extra = self.credentials_extra.to_dict()
+        else:
+            credentials_extra = self.credentials_extra
 
         enabled: Union[None, Unset, bool]
         if isinstance(self.enabled, Unset):
@@ -90,6 +110,8 @@ class ProviderSettings:
         field_dict.update({})
         if api_base is not UNSET:
             field_dict["api_base"] = api_base
+        if credentials_extra is not UNSET:
+            field_dict["credentials_extra"] = credentials_extra
         if enabled is not UNSET:
             field_dict["enabled"] = enabled
         if extra_headers is not UNSET:
@@ -105,6 +127,9 @@ class ProviderSettings:
 
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
+        from ..models.provider_settings_credentials_extra_type_0 import (
+            ProviderSettingsCredentialsExtraType0,
+        )
         from ..models.provider_settings_extra_headers_type_0 import (
             ProviderSettingsExtraHeadersType0,
         )
@@ -122,6 +147,29 @@ class ProviderSettings:
             return cast(Union[None, Unset, str], data)
 
         api_base = _parse_api_base(d.pop("api_base", UNSET))
+
+        def _parse_credentials_extra(
+            data: object,
+        ) -> Union["ProviderSettingsCredentialsExtraType0", None, Unset]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                credentials_extra_type_0 = (
+                    ProviderSettingsCredentialsExtraType0.from_dict(data)
+                )
+
+                return credentials_extra_type_0
+            except:  # noqa: E722
+                pass
+            return cast(
+                Union["ProviderSettingsCredentialsExtraType0", None, Unset], data
+            )
+
+        credentials_extra = _parse_credentials_extra(d.pop("credentials_extra", UNSET))
 
         def _parse_enabled(data: object) -> Union[None, Unset, bool]:
             if data is None:
@@ -183,6 +231,7 @@ class ProviderSettings:
 
         provider_settings = cls(
             api_base=api_base,
+            credentials_extra=credentials_extra,
             enabled=enabled,
             extra_headers=extra_headers,
             model_mapping=model_mapping,

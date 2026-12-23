@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fal from '../providers/fal.mjs';
-import { evaluateSource } from '../lib.mjs';
+import { classify, evaluateSource } from '../lib.mjs';
 
 const source = fal.sources.find((s) => s.key === 'carried-image');
 const ours = Object.values(fal.models).flat();
@@ -88,4 +88,26 @@ test("fal's carried snapshot shows a shutdown date and a replacement once fal an
   ]), { ours });
   assert.equal(r.ok, true, r.error);
   assert.match(r.snapshot, /^## fal-ai\/aura-flow — deprecated text-to-image.*retires_at 2027-01-31T00:00:00Z.*replacement fal-ai\/flux-2$/m);
+});
+
+test("a new version of any image family litegen carries from fal reads as new, whatever its maker calls it", () => {
+  const catalog = fal.sources.find((s) => s.key === 'catalog-1');
+  const next = [
+    'alibaba/qwen-image-4/text-to-image', 'baidu/ernie-image-2/text-to-image', 'bytedance/seedream/v6/text-to-image', 'fal-ai/ernie-image-2',
+    'fal-ai/hidream-o2-image', 'fal-ai/hunyuan-image/v4/text-to-image', 'fal-ai/minimax/image-02', 'fal-ai/vidu/q3/text-to-image',
+    'fal-ai/wan/v3.0/text-to-image', 'fal-ai/z-image/v2/turbo', 'google/imagen-5', 'google/nano-banana-4', 'ideogram/v5', 'kling/v5/text-to-image',
+    'krea/v4/text-to-image', 'luma/agent/uni-2/v1/text-to-image', 'meta/muse-image-3', 'microsoft/mai-image-3/text-to-image',
+    'minimax/h4-image/text-to-image', 'openai/chatgpt-image-3/text-to-image', 'pixelcut/uncrop', 'topaz/upscale/image/natural',
+    'xai/grok-imagine-image/v3.0/text-to-image',
+  ];
+  const page = (ids, category) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({
+    // One endpoint litegen carries, so the page reads as fal's.
+    models: ['fal-ai/flux/dev', ...ids].map((endpoint_id) => ({ endpoint_id, metadata: { status: 'active', category } })), has_more: true,
+  }) });
+  const fresh = (ids, category) => classify(fal, [evaluateSource(catalog, page(ids, category), { ours })]).new;
+  assert.deepEqual(fresh(next, 'text-to-image'), next);
+  assert.deepEqual(fresh(next, 'image-to-image'), next);
+  // The endpoints read on 2026-12-23 and left out stay quiet.
+  const leftOut = ['krea/v3/text-to-image/lora', 'ideogram/v4.6/layerize', 'bytedance/seedream/v5/pro/us/edit', 'fal-ai/minimax/image-01', 'baidu/unlimited-svg', 'fal-ai/ideogram/v3/edit'];
+  assert.deepEqual(fresh(leftOut, 'image-to-image'), []);
 });

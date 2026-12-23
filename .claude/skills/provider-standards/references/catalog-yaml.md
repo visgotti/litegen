@@ -200,7 +200,7 @@ How validation treats a param:
   `promptText`, and their shots can carry the prompts in
   `providerSettings.multiPrompt`.
 - `expand` takes `required: true` on a row that grows a canvas and nothing
-  else (an outpaint endpoint: `stability/outpaint`,
+  else (an outpaint endpoint: `recraft/outpaint`,
   `fal/flux-2-pro-outpaint`): a request without `expand` is then refused
   with `param_required` (param `expand`), in either mode, before anything is
   quoted or reserved. No other param kind takes `required`; the loader
@@ -272,8 +272,9 @@ request with a `last_frame` and no `first_frame` (or `init`) image is then
 refused with `ref_role_required` before anything is quoted or reserved
 (`check_video_request`), ahead of the prompt check, since a prompt wouldn't
 help. Keep the adapter's refusal as a backstop. Today that is every row of
-BytePlus, fal's FLUX 3, Ideogram, Kling, PixVerse, Runway's resold models,
-TokenHub and Vidu. Leave it off where the vendor takes a last frame alone:
+BytePlus, fal (but HappyWan and MiniMax H3), Ideogram, Kling, PixVerse,
+Runway's resold models, TokenHub and Vidu. Leave it off where the vendor
+takes a last frame alone: HappyWan's and MiniMax H3's `end_image_url` on fal,
 Luma's `frame1`, Ray 2 on Bedrock, MiniMax's first-last-frame endpoint
 (`required: model, last_frame_image`) and its V2 API, whose create page lists
 "Image-to-video, last frame: `text` + 1 `image_url` (`role=last_frame`)."
@@ -317,16 +318,16 @@ of every video row whose vendor takes first/last frames or reference images,
 never both: Vidu's rows, direct and on TokenHub; BytePlus's Seedance 2.x;
 Ideogram's MiniMax H3 and Seedance rows; TokenHub's WAND-Vega, MiniMax H3 and
 PixVerse; Runway's
-resold models whose image-to-video branch takes no `references`; and
-MiniMax's H3 family. Each names every frame role its row declares, so
+resold models whose image-to-video branch takes no `references`; fal's FLUX
+3.1 and every resold model but Kling's; and MiniMax's H3 family. Each names every frame role its row declares, so
 `[first_frame]` where the row takes no last frame (viduq4-preview, TokenHub's
 vidu-video-q4-preview, Runway's grok_imagine_1_5). In
 `catalog_conformance.rs`, `every_vidu_row_keeps_its_frames_and_references_apart`
 and `every_other_row_whose_vendor_takes_frames_or_references_keeps_them_apart`
 pin those rows. The second fails on a new video row with a `reference` role
 beside a frame role until you list it as apart or together (Kling's own 3.0
-Omni, O1, 4.0 and 4.0 Flash, and Runway's Kling 4, Kling 4 Flash and Kling O3,
-send references with the frame). On a
+Omni, O1, 4.0 and 4.0 Flash, fal's Kling 4.0, 4.0 Flash and O3, and Runway's
+Kling 4, Kling 4 Flash and Kling O3, send references with the frame). On a
 `without_references` row, name all of the row's frame roles or none of them:
 the landing page (`sync-models`) can say that a reference image lifts the
 frame rule, or that it never does, and stops on a row where it lifts it for
@@ -366,7 +367,7 @@ Choose the form like this:
   client. Leonardo's `upload_init_image` takes a `public_only` argument for
   this (SEC-LEONARDO).
 - **`multipart`** when the vendor endpoint is `multipart/form-data` (Ideogram,
-  Stability, OpenAI edits). `field_map` maps each role to its form field.
+  OpenAI edits). `field_map` maps each role to its form field.
 
 Validation applies roles as follows: a ref without a role gets
 `default_role`; an unknown role is rejected in strict mode and dropped in

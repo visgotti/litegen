@@ -275,8 +275,11 @@ curl -X PUT http://localhost:4000/v1/apps/$APP_ID/access \
   vendor ([the cache](gateway-settings.md#the-cache)). A cache hit's own
   entry in the request log names the generation it was served
   (`output_kind: "generation"`) and never holds a copy of the image.
-- **Deleting an org or an app** deletes its files in litegen's own store.
-  Files in the app's own bucket are yours, so they stay.
+- **A file you upload** to use as an input ([uploads](uploads.md)) is kept in
+  litegen's own store for 24 hours, whatever the app's retention or
+  `keep_outputs`, and is never served.
+- **Deleting an org or an app** deletes its files in litegen's own store, its
+  uploads too. Files in the app's own bucket are yours, so they stay.
   - The delete records each file litegen kept for its generations in the
     transaction that deletes their rows (migration 031). So once it has
     answered, the files are deleted whatever happens next: a stop, a crash or

@@ -1,0 +1,48 @@
+models: wan2.7-t2v, wan2.7-t2v-2026-06-12
+model `string` (Required)
+input `object` (Required)
+prompt `string` (Required)
+- wan2.7-t2v, wan2.7-t2v-2026-06-12: no more than 5000 characters.
+For prompt usage tips, see the T2V/I2V Prompt Guide.
+negative_prompt `string` (Optional)
+Both Chinese and English are supported. The length must not exceed 500 characters, and any excess is automatically truncated.
+audio_url `string` (Optional)
+1. Public URL:
+- Format: wav, mp3.
+- Duration: 2 to 30 s.
+- File size: no more than 15 MB.
+- Exceeding the limit: If the audio length exceeds the `duration` value (for example, 5 seconds), the first 5 seconds are automatically captured and the rest is discarded. If the audio is shorter than the video duration, the part beyond the audio length is silent video. For example, if the audio is 3 seconds and the video duration is 5 seconds, the first 3 seconds of the output video have sound and the last 2 seconds are silent.
+parameters `object` (Optional)
+resolution `string` (Optional)
+- wan2.7-t2v, wan2.7-t2v-2026-06-12: Available values: 720P, 1080P. Default value is `1080P`.
+ratio `string` (Optional)
+- `16:9` (default)
+- `9:16`
+- `1:1`
+- `4:3`
+- `3:4`
+720P | 16:9 | 1280*720
+9:16 | 720*1280
+1:1 | 960*960
+4:3 | 1104*832
+3:4 | 832*1104
+1080P | 16:9 | 1920*1080
+9:16 | 1080*1920
+1:1 | 1440*1440
+4:3 | 1648*1248
+3:4 | 1248*1648
+duration `integer` (Optional)
+- wan2.7-t2v, wan2.7-t2v-2026-06-12: An integer between [2, 15]. Default value is 5.
+prompt_extend`boolean` (Optional)
+- `true`: Default value, intelligent rewriting enabled.
+- `false`: Intelligent rewriting disabled.
+watermark `boolean` (Optional)
+- `false`: Default value, no watermark added.
+- `true`: Add a watermark.
+seed`integer` (Optional)
+The random seed, with a value range of `[0, 2147483647]`.
+The shot structure is controlled through natural language in the `prompt`. The `shot_type` parameter is not required, and it has no effect even if configured.
+- Multiple shots: Enter "Generate a multi-shot video", or use timestamps to describe the shots (for example, "Shot 1 [0-3 seconds] Wide shot: a rainy night street in New York")
+- Default: If not specified, the model interprets on its own based on the `prompt` content.
+You can pass the URL of a custom audio through the `input.audio_url` parameter.
+If `input.audio_url` is not provided, the model will automatically generate matching background music or sound effects based on the video content.

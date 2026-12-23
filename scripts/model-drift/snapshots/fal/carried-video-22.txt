@@ -1,0 +1,599 @@
+## fal-ai/kandinsky6-pro/image-to-video — active image-to-video
+{
+  "POST /fal-ai/kandinsky6-pro/image-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1",
+              "4:3",
+              "3:4"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "auto",
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "enable_prompt_expansion": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "guidance_scale": {
+        "default": 5,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "number"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "num_inference_steps": {
+        "default": 50,
+        "maximum": 50,
+        "minimum": 8,
+        "type": "integer"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "enum": [
+          2,
+          2.25,
+          4,
+          null
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/kandinsky6-pro/text-to-video — active text-to-video
+{
+  "POST /fal-ai/kandinsky6-pro/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "1:1",
+          "4:3",
+          "3:4"
+        ],
+        "type": "string"
+      },
+      "enable_prompt_expansion": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "guidance_scale": {
+        "default": 5,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "number"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "num_inference_steps": {
+        "default": 50,
+        "maximum": 50,
+        "minimum": 8,
+        "type": "integer"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "enum": [
+          2,
+          2.25,
+          4,
+          null
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/wan/v2.7/edit-video — active video-to-video (spec written for fal-ai/wan-27-video-edit)
+{
+  "POST /fal-ai/wan-27-video-edit (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1",
+              "4:3",
+              "3:4"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "audio_setting": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "origin"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 0,
+        "enum": [
+          0,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_image_url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## heygen/heygen-video/image-to-video — active image-to-video (spec written for fal-ai/heygen-video/image-to-video)
+{
+  "POST /fal-ai/heygen-video/image-to-video (application/json)": {
+    "properties": {
+      "duration": {
+        "default": 5,
+        "maximum": 30,
+        "minimum": 5,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "prompt_enhancement": {
+        "default": "turbo",
+        "enum": [
+          "turbo",
+          "quality",
+          "ultraquality",
+          "disabled"
+        ],
+        "type": "string"
+      },
+      "resolution": {
+        "default": "768p",
+        "enum": [
+          "480p",
+          "768p",
+          "1080p",
+          "2k"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## heygen/heygen-video/reference-to-video — active image-to-video (spec written for fal-ai/heygen-video/reference-to-video)
+{
+  "POST /fal-ai/heygen-video/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "adaptive",
+        "enum": [
+          "adaptive",
+          "21:9",
+          "16:9",
+          "4:3",
+          "1:1",
+          "3:4",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 30,
+        "minimum": 5,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "prompt_enhancement": {
+        "default": "turbo",
+        "enum": [
+          "turbo",
+          "quality",
+          "ultraquality",
+          "disabled"
+        ],
+        "type": "string"
+      },
+      "reference_audio_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 3,
+        "type": "array"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 9,
+        "type": "array"
+      },
+      "reference_video_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 3,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "768p",
+        "enum": [
+          "480p",
+          "768p",
+          "1080p",
+          "2k"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## heygen/heygen-video/text-to-video — active text-to-video (spec written for fal-ai/heygen-video/text-to-video)
+{
+  "POST /fal-ai/heygen-video/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "21:9",
+          "16:9",
+          "4:3",
+          "1:1",
+          "3:4",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 30,
+        "minimum": 5,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "prompt_enhancement": {
+        "default": "turbo",
+        "enum": [
+          "turbo",
+          "quality",
+          "ultraquality",
+          "disabled"
+        ],
+        "type": "string"
+      },
+      "resolution": {
+        "default": "768p",
+        "enum": [
+          "480p",
+          "768p",
+          "1080p",
+          "2k"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## tbc/mischief/mischief-2/image-to-video — active image-to-video (spec written for TBC/mischief/mischief-2/image-to-video)
+{
+  "POST /TBC/mischief/mischief-2/image-to-video (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": 5,
+        "enum": [
+          5,
+          10,
+          15
+        ],
+        "type": "integer"
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_transform": {
+        "default": "center_crop",
+        "enum": [
+          "center_crop",
+          "resize"
+        ],
+        "type": "string"
+      },
+      "image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "default": "Keep the opening frame exactly as given: the same woman, the same setting, the same lighting and color grade. Photographic, live-action, natural and understated, like a real person filmed on a cinema camera.\n\nSingle continuous shot, no cuts, 5 seconds.\n\n0–1s: She holds the white bottle up beside her face, steady, looking straight into the camera with a calm, neutral expression. A natural blink.\n\n1–3.5s: She speaks directly to the camera, relaxed and sincere, with a slight knowing smile and small, natural mouth movements.\nWoman (warm, calm, low-key, confident voice, conversational, not salesy): \"Trust me, it works!\"\n\n3.5–5s: She finishes the line with a small, assured nod and a subtle smile, then holds still, eyes on the camera, with the bottle in the same position.\n\nCamera: locked off at eye level, static, medium close-up framing exactly as in the source image. No camera movement.\n\nAudio: her line, clear and close-miked, over quiet ambient room tone that suits the setting. No music.\n\nStyle lock: photorealistic, the same face, hair, sweater and bottle as the first frame. The bottle stays blank white, with no label or text. The color grade, exposure and softness match the source image. Subtle, realistic performance.\n\nAvoid: camera movement, exaggerated expressions, big smiles, hand gestures, moving the bottle, changing her face, adding text or logos to the bottle, oversaturated colors, CGI look, cartoon.",
+        "maxLength": 2000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "prompt_processing": {
+        "default": "enhanced",
+        "enum": [
+          "original",
+          "enhanced"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "type": "object"
+  }
+}

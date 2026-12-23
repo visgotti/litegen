@@ -166,7 +166,7 @@ fn max_items_bounds_what_the_provider_must_produce_not_what_may_be_asked_for() {
 
 #[test]
 fn a_derivable_format_is_accepted_even_when_the_model_does_not_emit_it() {
-    // The GLB-only vendor case — fal, Replicate, Stability. Without this,
+    // The GLB-only vendor case — fal, Replicate. Without this,
     // `output_formats` on exactly those models could only ever mean ["glb"].
     let schema = schema_with(HashMap::from([
         ("output_formats".to_string(), formats_param(&["glb"], None)),

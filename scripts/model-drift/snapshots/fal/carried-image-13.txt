@@ -1,0 +1,3032 @@
+## fal-ai/nano-banana-2 — active text-to-image
+{
+  "POST /fal-ai/nano-banana-2 (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto",
+              "21:9",
+              "16:9",
+              "3:2",
+              "4:3",
+              "5:4",
+              "1:1",
+              "4:5",
+              "3:4",
+              "2:3",
+              "9:16",
+              "4:1",
+              "1:4",
+              "8:1",
+              "1:8"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "auto"
+      },
+      "context": {
+        "items": {
+          "discriminator": {
+            "mapping": {
+              "document": "#/components/schemas/GeminiDocumentPart",
+              "image": "#/components/schemas/GeminiImagePart",
+              "signature": "#/components/schemas/GeminiSignaturePart",
+              "text": "#/components/schemas/GeminiTextPart",
+              "video": "#/components/schemas/GeminiVideoPart"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "text"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "image_url": {
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "image_url"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "file_url": {
+                  "type": "string"
+                },
+                "mime_type": {
+                  "enum": [
+                    "application/pdf",
+                    "text/plain"
+                  ],
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "document",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "file_url",
+                "mime_type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "video_url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "video_url"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": {
+                  "const": "signature",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "thought_signature",
+                "type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "type": "array"
+      },
+      "enable_image_search": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_web_search": {
+        "default": false,
+        "type": "boolean"
+      },
+      "history": {
+        "items": {
+          "properties": {
+            "parts": {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "audio": "#/components/schemas/GeminiAudioPart",
+                    "document": "#/components/schemas/GeminiDocumentPart",
+                    "image": "#/components/schemas/GeminiImagePart",
+                    "signature": "#/components/schemas/GeminiSignaturePart",
+                    "text": "#/components/schemas/GeminiTextPart",
+                    "video": "#/components/schemas/GeminiVideoPart"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "properties": {
+                      "text": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "text",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "image_url": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "image",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "image_url"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "file_url": {
+                        "type": "string"
+                      },
+                      "mime_type": {
+                        "enum": [
+                          "application/pdf",
+                          "text/plain"
+                        ],
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "document",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "file_url",
+                      "mime_type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "video",
+                        "type": "string"
+                      },
+                      "video_url": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "video_url"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": {
+                        "const": "signature",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "thought_signature",
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "audio_url": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "audio",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "audio_url"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "role": {
+              "enum": [
+                "user",
+                "model"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "role",
+            "parts"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "include_thoughts": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "limit_generations": {
+        "default": true,
+        "type": "boolean"
+      },
+      "max_output_tokens": {
+        "anyOf": [
+          {
+            "maximum": 32768,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 50000,
+        "minLength": 3,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1K",
+        "enum": [
+          "0.5K",
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "type": "string"
+      },
+      "return_history": {
+        "default": false,
+        "type": "boolean"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "system_prompt": {
+        "default": "",
+        "maxLength": 50000,
+        "type": "string"
+      },
+      "temperature": {
+        "anyOf": [
+          {
+            "maximum": 2,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "thinking_level": {
+        "anyOf": [
+          {
+            "enum": [
+              "minimal",
+              "high"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "top_p": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/nano-banana-2/edit — active image-to-image
+{
+  "POST /fal-ai/nano-banana-2/edit (application/json)": {
+    "anyOf": [
+      {
+        "properties": {
+          "image_urls": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "image_urls"
+        ]
+      },
+      {
+        "properties": {
+          "history": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "history"
+        ]
+      },
+      {
+        "properties": {
+          "context": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "context"
+        ]
+      },
+      {
+        "properties": {
+          "video_url": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_url"
+        ]
+      },
+      {
+        "properties": {
+          "audio_url": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "audio_url"
+        ]
+      },
+      {
+        "properties": {
+          "pdf_url": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "pdf_url"
+        ]
+      }
+    ],
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto",
+              "21:9",
+              "16:9",
+              "3:2",
+              "4:3",
+              "5:4",
+              "1:1",
+              "4:5",
+              "3:4",
+              "2:3",
+              "9:16",
+              "4:1",
+              "1:4",
+              "8:1",
+              "1:8"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "auto"
+      },
+      "audio_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "context": {
+        "items": {
+          "discriminator": {
+            "mapping": {
+              "document": "#/components/schemas/GeminiDocumentPart",
+              "image": "#/components/schemas/GeminiImagePart",
+              "signature": "#/components/schemas/GeminiSignaturePart",
+              "text": "#/components/schemas/GeminiTextPart",
+              "video": "#/components/schemas/GeminiVideoPart"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "text"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "image_url": {
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "image_url"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "file_url": {
+                  "type": "string"
+                },
+                "mime_type": {
+                  "enum": [
+                    "application/pdf",
+                    "text/plain"
+                  ],
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "document",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "file_url",
+                "mime_type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "video_url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "video_url"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": {
+                  "const": "signature",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "thought_signature",
+                "type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "type": "array"
+      },
+      "enable_image_search": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_web_search": {
+        "default": false,
+        "type": "boolean"
+      },
+      "history": {
+        "items": {
+          "properties": {
+            "parts": {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "audio": "#/components/schemas/GeminiAudioPart",
+                    "document": "#/components/schemas/GeminiDocumentPart",
+                    "image": "#/components/schemas/GeminiImagePart",
+                    "signature": "#/components/schemas/GeminiSignaturePart",
+                    "text": "#/components/schemas/GeminiTextPart",
+                    "video": "#/components/schemas/GeminiVideoPart"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "properties": {
+                      "text": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "text",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "image_url": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "image",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "image_url"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "file_url": {
+                        "type": "string"
+                      },
+                      "mime_type": {
+                        "enum": [
+                          "application/pdf",
+                          "text/plain"
+                        ],
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "document",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "file_url",
+                      "mime_type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "video",
+                        "type": "string"
+                      },
+                      "video_url": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "video_url"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": {
+                        "const": "signature",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "thought_signature",
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "audio_url": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "audio",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "audio_url"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "role": {
+              "enum": [
+                "user",
+                "model"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "role",
+            "parts"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "include_thoughts": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "limit_generations": {
+        "default": true,
+        "type": "boolean"
+      },
+      "max_output_tokens": {
+        "anyOf": [
+          {
+            "maximum": 32768,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "pdf_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 50000,
+        "minLength": 3,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1K",
+        "enum": [
+          "0.5K",
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "type": "string"
+      },
+      "return_history": {
+        "default": false,
+        "type": "boolean"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "system_prompt": {
+        "default": "",
+        "maxLength": 50000,
+        "type": "string"
+      },
+      "temperature": {
+        "anyOf": [
+          {
+            "maximum": 2,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "thinking_level": {
+        "anyOf": [
+          {
+            "enum": [
+              "minimal",
+              "high"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "top_p": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "video_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/nano-banana-pro — active text-to-image
+{
+  "POST /fal-ai/nano-banana-pro (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto",
+              "21:9",
+              "16:9",
+              "3:2",
+              "4:3",
+              "5:4",
+              "1:1",
+              "4:5",
+              "3:4",
+              "2:3",
+              "9:16",
+              "4:1",
+              "1:4",
+              "8:1",
+              "1:8"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "1:1"
+      },
+      "context": {
+        "items": {
+          "discriminator": {
+            "mapping": {
+              "document": "#/components/schemas/GeminiDocumentPart",
+              "image": "#/components/schemas/GeminiImagePart",
+              "signature": "#/components/schemas/GeminiSignaturePart",
+              "text": "#/components/schemas/GeminiTextPart"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "text"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "image_url": {
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "image_url"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "file_url": {
+                  "type": "string"
+                },
+                "mime_type": {
+                  "enum": [
+                    "application/pdf",
+                    "text/plain"
+                  ],
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "document",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "file_url",
+                "mime_type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": {
+                  "const": "signature",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "thought_signature",
+                "type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "type": "array"
+      },
+      "enable_web_search": {
+        "default": false,
+        "type": "boolean"
+      },
+      "history": {
+        "items": {
+          "properties": {
+            "parts": {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "document": "#/components/schemas/GeminiDocumentPart",
+                    "image": "#/components/schemas/GeminiImagePart",
+                    "signature": "#/components/schemas/GeminiSignaturePart",
+                    "text": "#/components/schemas/GeminiTextPart"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "properties": {
+                      "text": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "text",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "image_url": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "image",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "image_url"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "file_url": {
+                        "type": "string"
+                      },
+                      "mime_type": {
+                        "enum": [
+                          "application/pdf",
+                          "text/plain"
+                        ],
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "document",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "file_url",
+                      "mime_type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": {
+                        "const": "signature",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "thought_signature",
+                      "type"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "role": {
+              "enum": [
+                "user",
+                "model"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "role",
+            "parts"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "include_thoughts": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "limit_generations": {
+        "default": true,
+        "type": "boolean"
+      },
+      "max_output_tokens": {
+        "anyOf": [
+          {
+            "maximum": 32768,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 50000,
+        "minLength": 3,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1K",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "type": "string"
+      },
+      "return_history": {
+        "default": false,
+        "type": "boolean"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "system_prompt": {
+        "default": "",
+        "maxLength": 50000,
+        "type": "string"
+      },
+      "temperature": {
+        "anyOf": [
+          {
+            "maximum": 2,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "thinking_level": {
+        "anyOf": [
+          {
+            "const": "high",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "top_p": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/nano-banana-pro/edit — active image-to-image
+{
+  "POST /fal-ai/nano-banana-pro/edit (application/json)": {
+    "anyOf": [
+      {
+        "properties": {
+          "image_urls": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "image_urls"
+        ]
+      },
+      {
+        "properties": {
+          "history": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "history"
+        ]
+      },
+      {
+        "properties": {
+          "context": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "context"
+        ]
+      }
+    ],
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto",
+              "21:9",
+              "16:9",
+              "3:2",
+              "4:3",
+              "5:4",
+              "1:1",
+              "4:5",
+              "3:4",
+              "2:3",
+              "9:16",
+              "4:1",
+              "1:4",
+              "8:1",
+              "1:8"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "auto"
+      },
+      "context": {
+        "items": {
+          "discriminator": {
+            "mapping": {
+              "document": "#/components/schemas/GeminiDocumentPart",
+              "image": "#/components/schemas/GeminiImagePart",
+              "signature": "#/components/schemas/GeminiSignaturePart",
+              "text": "#/components/schemas/GeminiTextPart"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "text"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "image_url": {
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "image_url"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "file_url": {
+                  "type": "string"
+                },
+                "mime_type": {
+                  "enum": [
+                    "application/pdf",
+                    "text/plain"
+                  ],
+                  "type": "string"
+                },
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "document",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "file_url",
+                "mime_type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "thought": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_signature": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": {
+                  "const": "signature",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "thought_signature",
+                "type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "type": "array"
+      },
+      "enable_web_search": {
+        "default": false,
+        "type": "boolean"
+      },
+      "history": {
+        "items": {
+          "properties": {
+            "parts": {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "document": "#/components/schemas/GeminiDocumentPart",
+                    "image": "#/components/schemas/GeminiImagePart",
+                    "signature": "#/components/schemas/GeminiSignaturePart",
+                    "text": "#/components/schemas/GeminiTextPart"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "properties": {
+                      "text": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "text",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "image_url": {
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "image",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "image_url"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "file_url": {
+                        "type": "string"
+                      },
+                      "mime_type": {
+                        "enum": [
+                          "application/pdf",
+                          "text/plain"
+                        ],
+                        "type": "string"
+                      },
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "const": "document",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "file_url",
+                      "mime_type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "thought": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_signature": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": {
+                        "const": "signature",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "thought_signature",
+                      "type"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "role": {
+              "enum": [
+                "user",
+                "model"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "role",
+            "parts"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "include_thoughts": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "limit_generations": {
+        "default": true,
+        "type": "boolean"
+      },
+      "max_output_tokens": {
+        "anyOf": [
+          {
+            "maximum": 32768,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 50000,
+        "minLength": 3,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1K",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "type": "string"
+      },
+      "return_history": {
+        "default": false,
+        "type": "boolean"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "system_prompt": {
+        "default": "",
+        "maxLength": 50000,
+        "type": "string"
+      },
+      "temperature": {
+        "anyOf": [
+          {
+            "maximum": 2,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "thinking_level": {
+        "anyOf": [
+          {
+            "const": "high",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "top_p": {
+        "anyOf": [
+          {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## openai/gpt-image-2.6/flare/edit — active image-to-image (spec written for fal-ai/gpt-image-2.6-flare/edit)
+{
+  "POST /fal-ai/gpt-image-2.6-flare/edit (application/json)": {
+    "properties": {
+      "background": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "frame_count": {
+        "default": 9,
+        "maximum": 16,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "frame_duration_ms": {
+        "default": 200,
+        "maximum": 2000,
+        "minimum": 20,
+        "type": "integer"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9",
+              "auto"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+      },
+      "markup_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "mask_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_compression": {
+        "anyOf": [
+          {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp",
+          "gif"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "quality": {
+        "default": "high",
+        "enum": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "type": "string"
+      },
+      "reasoning_effort": {
+        "default": "high",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## openai/gpt-image-2.6/flare/text-to-image — active text-to-image (spec written for fal-ai/gpt-image-2.6-flare)
+{
+  "POST /fal-ai/gpt-image-2.6-flare (application/json)": {
+    "properties": {
+      "background": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "frame_count": {
+        "default": 9,
+        "maximum": 16,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "frame_duration_ms": {
+        "default": 200,
+        "maximum": 2000,
+        "minimum": 20,
+        "type": "integer"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9",
+              "auto"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "landscape_4_3"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_compression": {
+        "anyOf": [
+          {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp",
+          "gif",
+          "svg"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "quality": {
+        "default": "high",
+        "enum": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "type": "string"
+      },
+      "reasoning_effort": {
+        "default": "high",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "svg_model": {
+        "default": "gpt-6-astra",
+        "enum": [
+          "gpt-6-astra",
+          "gpt-5.5",
+          "gpt-5.4",
+          "gpt-5.6-terra",
+          "gpt-6-luna",
+          "gpt-6-sol"
+        ],
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## openai/gpt-image-2.6/sunburst/edit — active image-to-image (spec written for fal-ai/gpt-image-2.6-sunburst/edit)
+{
+  "POST /fal-ai/gpt-image-2.6-sunburst/edit (application/json)": {
+    "properties": {
+      "background": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "frame_count": {
+        "default": 9,
+        "maximum": 16,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "frame_duration_ms": {
+        "default": 200,
+        "maximum": 2000,
+        "minimum": 20,
+        "type": "integer"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9",
+              "auto"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 16,
+        "type": "array"
+      },
+      "markup_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "mask_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_compression": {
+        "anyOf": [
+          {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp",
+          "gif"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "quality": {
+        "default": "high",
+        "enum": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "type": "string"
+      },
+      "reasoning_effort": {
+        "default": "high",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## openai/gpt-image-2.6/sunburst/text-to-image — active text-to-image (spec written for fal-ai/gpt-image-2.6-sunburst)
+{
+  "POST /fal-ai/gpt-image-2.6-sunburst (application/json)": {
+    "properties": {
+      "background": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "transparent",
+          "opaque"
+        ],
+        "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "frame_count": {
+        "default": 9,
+        "maximum": 16,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "frame_duration_ms": {
+        "default": 200,
+        "maximum": 2000,
+        "minimum": 20,
+        "type": "integer"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9",
+              "auto"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "landscape_4_3"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_compression": {
+        "anyOf": [
+          {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp",
+          "gif",
+          "svg"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "quality": {
+        "default": "high",
+        "enum": [
+          "auto",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "type": "string"
+      },
+      "reasoning_effort": {
+        "default": "high",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "svg_model": {
+        "default": "gpt-6-astra",
+        "enum": [
+          "gpt-6-astra",
+          "gpt-5.5",
+          "gpt-5.4",
+          "gpt-5.6-terra",
+          "gpt-6-luna",
+          "gpt-6-sol"
+        ],
+        "type": "string"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}

@@ -208,3 +208,50 @@ pub(crate) async fn sessions_are_kept_by_their_tokens_hash(db: &dyn DatabaseStor
     db.delete_session(&first_id).await.unwrap();
     assert!(stored_ids(&user.id).await.is_empty(), "deleted by the stored id");
 }
+
+/// Uploads (migration 045, docs/uploads.md): a reservation takes its room out
+/// of its owner's cap and marks the upload used; giving it back frees both; a
+/// settled one holds the file's own size and is due when it was said to be.
+/// An owner deleted meanwhile makes it due at once, as its own, and a file
+/// that then turns up is not settled, so the caller deletes it. Shared by the
+/// SQLite and Postgres tests; `tag` keeps one run's rows apart.
+#[cfg(test)]
+pub(crate) async fn uploads_hold_room_until_they_are_deleted(db: &dyn DatabaseStore, tag: &str) {
+    use super::traits::UploadReservation::{Full, Reserved, Used};
+    let day = chrono::Duration::hours(24);
+    let now = chrono::Utc::now();
+    let org = Organization { id: format!("org-up-{tag}"), name: "Up".into(), slug: format!("up-{tag}"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    db.create_organization(&org).await.unwrap();
+    let mut apps = Vec::new();
+    for n in 0..2 {
+        let app = Application { id: format!("app-up-{tag}-{n}"), org_id: org.id.clone(), name: "a".into(), slug: format!("up-{tag}-{n}"), status: "active".into(), created_at: now, updated_at: now };
+        db.create_application(&app).await.unwrap();
+        apps.push(app.id);
+    }
+    let reserve = async |app: &str, id: &str, size: i64| db.reserve_upload("app", app, id, &format!("http://h/{id}"), size, day, 100).await.unwrap();
+    let due = async |scope: &str, id: &str| {
+        let mut got: Vec<_> = db.claim_tenant_file_deletions(Some((scope, id)), 100, chrono::Duration::seconds(60)).await.unwrap().into_iter().map(|d| (d.id, d.url)).collect();
+        got.sort_by(|a, b| a.1.cmp(&b.1));
+        got
+    };
+
+    let Reserved(first) = reserve(&apps[0], "u1", 60).await else { panic!("room for the first") };
+    assert_eq!(reserve(&apps[0], "u1", 1).await, Used, "a link takes one file");
+    assert_eq!(reserve(&apps[0], "u2", 41).await, Full, "60 of 100 are held");
+    assert!(matches!(reserve(&apps[1], "u1", 100).await, Reserved(_)), "another app's room, and its own ids");
+    assert!(db.settle_upload(first, 10).await.unwrap());
+    let Reserved(second) = reserve(&apps[0], "u2", 90).await else { panic!("the first turned out to be 10 bytes") };
+    assert!(db.finish_tenant_file_deletion(second).await.unwrap(), "given back");
+    let Reserved(third) = reserve(&apps[0], "u2", 90).await else { panic!("with its room and its link") };
+    assert!(due("app", &apps[0]).await.is_empty(), "none is due for a day");
+
+    assert!(db.delete_application(&apps[0]).await.unwrap());
+    assert_eq!(due("app", &apps[0]).await, [(first, "http://h/u1".to_string()), (third, "http://h/u2".to_string())], "due with the app");
+    assert!(!db.settle_upload(third, 90).await.unwrap(), "a file that arrives now is the caller's to delete");
+
+    assert!(db.delete_organization(&org.id).await.unwrap());
+    assert_eq!(due("org", &org.id).await.into_iter().map(|(_, url)| url).collect::<Vec<_>>(), ["http://h/u1"], "an org takes its apps' uploads");
+    for id in [first, third] {
+        db.finish_tenant_file_deletion(id).await.unwrap();
+    }
+}

@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Generator, Mapping
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from typing_extensions import Unpack
@@ -63,6 +64,8 @@ from .types import (
     Role,
     SpendLogPage,
     UpdateApiKeyRequest,
+    Upload,
+    UploadLink,
     WebhookDeliveryPage,
     WebhookDeliveryState,
 )
@@ -110,6 +113,7 @@ class AsyncLiteGenClient:
         self.videos = _AsyncVideos(self)
         self.models3d = _AsyncModels3d(self)
         self.generations = _AsyncGenerations(self)
+        self.uploads = _AsyncUploads(self)
         self.models = _AsyncModels(self)
         self.health = _AsyncHealth(self)
         self.stats = _AsyncStats(self)
@@ -573,6 +577,47 @@ class _AsyncModels3d:
         return await self._c._request("GET", "/v1/utils/models3d/formats")
 
 
+class _AsyncUploads:
+    """Files from your machine, to use as inputs."""
+
+    def __init__(self, client: AsyncLiteGenClient) -> None:
+        self._c = client
+
+    async def send(self, file: bytes | str | os.PathLike[str]) -> Upload:
+        """Send a file (a path, or its bytes) to use as an input: makes a link
+        (:meth:`create`) and puts the file on it (:meth:`put`). The answer's
+        ``reference`` is a reference image, a source clip or a source mesh as
+        it stands::
+
+            photo = await client.uploads.send("photo.png")
+            await client.images.generate(
+                model="fal/flux-2-pro",
+                prompt="make it night",
+                reference_images=[{**photo["reference"], "role": "init"}],
+            )
+
+        Only your own app can use it, and litegen deletes it 24 hours later.
+        """
+        return await self.put(await self.create(), file)
+
+    async def create(self) -> UploadLink:
+        """Make a link that takes one file within 15 minutes
+        (``POST /v1/uploads``), to send it from elsewhere."""
+        return await self._c._request("POST", "/v1/uploads")
+
+    async def put(self, link: UploadLink, file: bytes | str | os.PathLike[str]) -> Upload:
+        """Send ``file``, raw, to a link :meth:`create` made
+        (``PUT /v1/uploads/{id}``), at the address this client reaches the
+        server by. A try that failed can be made again; a link that has taken
+        its file raises a 409 ``upload_already_used``."""
+        upload_id, query = quote(link["id"], safe=""), urlsplit(link["upload_url"]).query
+        content = file if isinstance(file, bytes) else await asyncio.to_thread(Path(file).read_bytes)
+        body, _ = await self._c._request_with_headers(
+            "PUT", f"/v1/uploads/{upload_id}?{query}", content=content, headers=_OCTET_STREAM
+        )
+        return body
+
+
 class _AsyncGenerations:
     """Generation rows, shared by every media type (image, video and 3D)."""
 
@@ -652,15 +697,20 @@ class _AsyncModels:
     def __init__(self, c: AsyncLiteGenClient) -> None:
         self._c = c
 
-    async def list(self, *, media_type: MediaType | None = None, all: bool = False, available: bool = False) -> Any:
+    async def list(
+        self, *, media_type: MediaType | None = None, provider: str | None = None, all: bool = False, available: bool = False
+    ) -> Any:
         """The models the caller may use (``GET /v1/models``), optionally of one
-        ``media_type``. ``available=True`` leaves out the ones whose provider
-        isn't set up. ``all=True`` lists every model the gateway serves, not only
-        the ones the org pool, app access and limits allow (generations still
-        enforce all three)."""
+        ``media_type`` or one ``provider`` (its name in an id: ``"fal"``).
+        ``available=True`` leaves out the ones whose provider isn't set up.
+        ``all=True`` lists every model the gateway serves, not only the ones the
+        org pool, app access and limits allow (generations still enforce all
+        three)."""
         params: dict[str, str] = {}
         if media_type is not None:
             params["media_type"] = media_type
+        if provider is not None:
+            params["provider"] = provider
         if all:
             params["all"] = "true"
         if available:
@@ -1129,7 +1179,8 @@ class _AsyncAdminProviders:
 
     async def configure(self, name: str, **config: Any) -> Any:
         """Set ``api_key``, ``api_keys``, ``key_id``, ``key_secret``, ``api_base``,
-        ``model_mapping``, ``extra_headers``, ``options``, ``region`` or ``enabled``,
+        ``model_mapping``, ``extra_headers``, ``options``, ``region``,
+        ``credentials_extra`` or ``enabled``,
         replacing the runtime config. To change some fields and keep the rest,
         use :meth:`patch`."""
         return await self._c._request("PUT", f"/v1/admin/providers/{_q(name)}", json=config)

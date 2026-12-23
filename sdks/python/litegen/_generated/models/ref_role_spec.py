@@ -26,7 +26,7 @@ class RefRoleSpec:
         convention (Union[MaskConvention, None, Unset]):
         max_time_s (Union[None, Unset, float]): The latest a `keyframe` may sit, for a model with no duration param
             to bound its clip: the longest clip it makes or prices.
-        native_grow (Union[Unset, bool]): The mask role's vendor grows masks itself (Stability's `grow_mask`):
+        native_grow (Union[Unset, bool]): The mask role's vendor grows masks itself (FLUX erase's `dilate_pixels`):
             `mask_grow_px` goes to it, explicitly, instead of litegen dilating.
         needs_first_frame (Union[Unset, bool]): On a video model's `last_frame` or `reference` role: its vendor takes
             an image of this role only in a clip that starts from a first frame

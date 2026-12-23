@@ -1,0 +1,57 @@
+models: wan2.7-image, wan2.7-image-pro
+model `string` (Required)
+Model. Valid values: `wan2.7-image-pro`, `wan2.7-image`.
+input `object` (Required)
+messages `array` (Required)
+role `string` (Required)
+The role of the message. This parameter is fixed to `user`.
+content `array` (Required)
+text `string`
+The prompt entered by the user. Both Chinese and English are supported, with a maximum length of 5,000 characters. Each Chinese character, letter, digit, or symbol counts as one character, and any part exceeding the limit is automatically truncated.
+image `string`
+The URL or Base64-encoded string of the input image.
+- Image resolution: both the width and height of the image are in the range of [240, 8000] pixels, and the aspect ratio is in the range of [1:8, 8:1].
+- File size: no more than 20 MB.
+- You can pass in 0 to 9 images.
+- When multiple images are input, you need to pass multiple `image` objects in the `content` array, and define the image order according to the array order.
+1. Use a publicly accessible URL
+2. Pass in a Base64-encoded image string
+- Format: data:{MIME_type};base64,{base64_data}
+- For the Base64 encoding specifications, see Image input methods.
+parameters `object` (Optional)
+bbox_list `array[array[array[integer]]]` (Optional)
+- Correspondence: The list length must match the number of input images. If an image does not need editing, pass an empty list `[]` at the corresponding position.
+- Coordinate format: `[x1, y1, x2, y2]` (top-left x, top-left y, bottom-right x, bottom-right y), using absolute pixel coordinates of the original image, with the top-left corner at (0, 0).
+- Constraints: A maximum of 2 bounding boxes are supported per image.
+enable_sequential `boolean` (Optional)
+size `string` (Optional)
+Model: wan2.7-image-pro
+- Method 1: Specify the output image resolution (recommended)
+- 1K, 2K (default), and 4K are supported
+- Text-to-image (no image input, non-group image generation): 1K, 2K, and 4K are supported.
+- Other scenarios: 1K and 2K are supported.
+- Total pixels per specification: 1K: 1024*1024, 2K: 2048*2048, 4K: 4096*4096
+- Method 2: Specify the width and height pixel values of the generated image
+- Text-to-image: Total pixels range from [768*768, 4096*4096], and the aspect ratio range is [1:8, 8:1].
+- Other scenarios: Total pixels range from [768*768, 2048*2048], and the aspect ratio range is [1:8, 8:1].
+Model: wan2.7-image
+- Method 1: Specify the output image resolution (recommended)
+- 1K and 2K (default) specifications are supported; 4K is not supported.
+- Method 2: Specify the width and height pixel values of the generated image
+- In all scenarios, total pixels range from [768*768, 2048*2048], and the aspect ratio range is [1:8, 8:1].
+n `integer` (Optional)
+- When group image mode is disabled, this value represents the number of images to generate, with a range of 1-4 and a default of 1;
+- When group image mode is enabled, this value represents the maximum number of images to generate, with a range of 1-12 and a default of 12. The actual number is determined by the model and does not exceed n.
+thinking_mode `boolean` (Optional)
+Whether to enable thinking mode. The default is `true` (enabled). Only effective when group image mode is disabled and no image is input. When enabled, the model enhances its reasoning capability to improve image quality, but generation takes longer.
+color_palette `array` (Optional)
+Custom color theme. An array of objects containing color (hex) and ratio, which must include 3 to 10 colors, with 8 recommended.
+Only available when group image mode is disabled (`enable_sequential=false`).
+hex `string` (Required)
+ratio `string` (required)
+The percentage occupied by the color, accurate to two decimal places (for example, `"25.00%"`). The sum of all ratio values must equal 100.00%.
+watermark `bool` (optional)
+seed `integer` (optional)
+Random number seed. Value range: `[0,2147483647]`.
+Using the same `seed` parameter value keeps the generated content relatively stable. If not provided, the algorithm automatically uses a random number seed.
+Note: The model generation process is probabilistic. Even with the same `seed`, identical results are not guaranteed for each generation.

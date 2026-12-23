@@ -6,10 +6,12 @@ use std::collections::HashMap;
 
 pub mod auth;
 pub mod image;
+pub mod key_check;
 pub mod model3d;
 pub mod video;
 
 pub use auth::{AuthSpec, ProviderCredentials};
+pub use key_check::{KeyCheck, KeyVerdict};
 
 // ─── W3C Trace Context Propagation ──────────────────────────────────────────
 
@@ -409,14 +411,6 @@ fn headers_digest(headers: &HashMap<String, String>) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// Health check result for a provider.
-#[derive(Debug, Clone)]
-pub struct HealthCheckResult {
-    pub healthy: bool,
-    pub message: String,
-    pub latency_ms: Option<u64>,
-}
-
 /// Error from a provider.
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -749,10 +743,10 @@ pub struct VideoExtras {
     pub r#loop: Option<bool>,
 }
 
-/// The core trait that every provider (OpenAI, Stability, Replicate, etc.) implements.
+/// The core trait that every provider (OpenAI, Recraft, Replicate, etc.) implements.
 #[async_trait]
 pub trait ImageProvider: Send + Sync {
-    /// Unique provider name (e.g. "openai", "stability", "replicate").
+    /// Unique provider name (e.g. "openai", "recraft", "replicate").
     fn name(&self) -> &str;
 
     /// Configure the provider with credentials and settings.
@@ -777,8 +771,10 @@ pub trait ImageProvider: Send + Sync {
         request: &ImageGenerationRequest,
     ) -> Result<CostEstimate, ProviderError>;
 
-    /// Lightweight health check (validate credentials, check connectivity).
-    async fn health_check(&self) -> HealthCheckResult;
+    /// Ask the vendor, for free, whether it takes this instance's key
+    /// ([`key_check`]): one request, never one that could start or bill a job.
+    /// It has no default, so a new adapter can't go without one.
+    async fn check_key(&self) -> KeyCheck;
 
     /// Refuse, with `InvalidRequest`, what this adapter would refuse at
     /// submit for a reason the catalog can't say (a vendor rule across two of
@@ -879,7 +875,10 @@ pub trait VideoProvider: Send + Sync {
         request: &VideoGenerationRequest,
     ) -> Result<CostEstimate, ProviderError>;
 
-    async fn health_check(&self) -> HealthCheckResult;
+    /// Ask the vendor, for free, whether it takes this instance's key
+    /// ([`key_check`]): one request, never one that could start or bill a job.
+    /// It has no default, so a new adapter can't go without one.
+    async fn check_key(&self) -> KeyCheck;
 
     /// Whether `model`'s finished video comes with a public link litegen can
     /// hand out when the app keeps nothing (docs/storage-access.md). False
@@ -1376,7 +1375,10 @@ pub trait Model3dProvider: Send + Sync {
         request: &Model3dGenerationRequest,
     ) -> Result<CostEstimate, ProviderError>;
 
-    async fn health_check(&self) -> HealthCheckResult;
+    /// Ask the vendor, for free, whether it takes this instance's key
+    /// ([`key_check`]): one request, never one that could start or bill a job.
+    /// It has no default, so a new adapter can't go without one.
+    async fn check_key(&self) -> KeyCheck;
 
     /// Start `stage` of a vendor flow whose previous stage finished — the
     /// call a poll asked for with `next_stage`. Called only by the observer

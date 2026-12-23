@@ -322,9 +322,15 @@ export type ModelTask = components["schemas"]["ModelTask"];
  * naming its `format`. Required by every model whose `task` is not `generate`.
  */
 export type SourceRef = components["schemas"]["SourceRef"];
+/** A source file's container: any mesh format, or a clip's. */
+export type SourceFormat = components["schemas"]["SourceFormat"];
 /** How a {@link SourceRef}'s `value` is read. */
 export type SourceKind = components["schemas"]["SourceKind"];
 export type ReferenceImage = components["schemas"]["ReferenceImage"];
+/** A link that takes one file from your machine (`uploads.create`). */
+export type UploadLink = components["schemas"]["UploadLink"];
+/** A file LiteGen received (`uploads.send`); its `reference` is an input as it stands. */
+export type Upload = components["schemas"]["Upload"];
 export type ModelInfo = components["schemas"]["ModelInfo"];
 /**
  * One model's full schema (`models.get(id)`), also the admin API's input.
@@ -467,6 +473,8 @@ export type PatchProviderConfigRequest = components["schemas"]["PatchProviderCon
 export type ImportProviderKeysRequest = components["schemas"]["ImportProviderKeysRequest"];
 export type ImportProviderKeysResponse = components["schemas"]["ImportProviderKeysResponse"];
 export type ImportedProviderKey = components["schemas"]["ImportedProviderKey"];
+/** What a vendor said about a key an import read. */
+export type VendorKeyCheck = components["schemas"]["VendorKeyCheck"];
 export type ProviderConfigView = components["schemas"]["ProviderConfigView"];
 export type RouteDeployment = components["schemas"]["RouteDeployment"];
 export type RouteSpec = components["schemas"]["RouteSpec"];

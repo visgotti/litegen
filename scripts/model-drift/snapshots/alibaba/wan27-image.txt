@@ -1,0 +1,59 @@
+models: wan2.7-i2v-2026-04-25
+model `string` (Required)
+input `object` (Required)
+prompt `string` (Optional)
+Both Chinese and English are supported, with a maximum length of 5,000 characters. Each Chinese character or letter counts as one character, and any excess is automatically truncated.
+For tips on how to use prompts, see T2V/I2V prompt guide.
+negative_prompt `string` (Optional)
+Both Chinese and English are supported, with a maximum length of 500 characters; any excess is automatically truncated.
+media `array` (Required)
+Each element of the array is a media object that contains the `type` and `url` fields.
+- First frame: `first_frame`
+- First frame + audio: `first_frame+driving_audio`
+- First frame + last frame: `first_frame+last_frame`
+- First frame + last frame + audio: `first_frame+last_frame+driving_audio`
+- First video clip continuation: `first_clip`
+- First video clip + last frame continuation: `first_clip+last_frame`
+type `string` (Required)
+- `first_frame`: first frame.
+- `last_frame`: last frame.
+- `driving_audio`: driving audio.
+- `first_clip`: first video clip.
+Limits: Each `type` can appear at most once in the `media` array (for example, you cannot pass in two `first_frame` at the same time).
+url `string` (Required)
+The URL of the first frame or last frame, or Base64-encoded data. Currently, first-frame-to-video and first-and-last-frame-to-video are supported.
+- Resolution: The width and height range from [240, 8000] pixels.
+- Aspect ratio: 1:8 to 8:1.
+- File size: no more than 20MB.
+1. Public URL:
+2. String of the Base64-encoded image:
+- Data format: `data:{MIME_type};base64,{base64_data}`.
+Format: `data:{MIME_type};base64,{base64_data}`.
+- {base64_data}: the string of the image file after Base64 encoding.
+- Format: wav, mp3.
+- Duration: 2 to 30s.
+- File size: no more than 15MB.
+- Truncation: If the audio length exceeds the `duration` value (for example, 5 seconds), the first 5 seconds are automatically captured and the rest is discarded. If the audio length is shorter than the video duration, the portion beyond the audio length is silent video. For example, if the audio is 3 seconds and the video duration is 5 seconds, the first 3 seconds of the output video have sound and the last 2 seconds are silent.
+1. Public URL:
+The URL of the video file. The model continues generating video content based on the input video, and the upper limit of the continuation duration is controlled by the `duration` parameter.
+> For example, when duration=15, if the input video is 3 seconds, the model generates a 12-second continuation, and the final output video has a total duration of 15 seconds, billed at 15 seconds.
+- Format: mp4, mov.
+- Duration: 2 to 10s.
+- Resolution: The width and height range from [240, 4096] pixels.
+- Aspect ratio: 1:8 to 8:1.
+- File size: no more than 100MB.
+1. Public URL:
+parameters `object` (Optional)
+resolution `string` (Optional)
+- 720P
+- 1080P (default value)
+duration `integer` (Optional)
+An integer between [2, 15]. The default value is 5.
+prompt_extend`boolean` (Optional)
+- `true`: default value, intelligent rewriting enabled.
+- `false`: intelligent rewriting disabled.
+watermark `boolean` (Optional)
+- `false`: default value, no watermark added.
+- `true`: watermark added.
+seed`integer` (Optional)
+The random seed, in the range of `[0, 2147483647]`.

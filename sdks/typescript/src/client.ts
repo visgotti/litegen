@@ -107,6 +107,8 @@ type ProviderConfigListResponse = Schemas["ProviderConfigListResponse"];
 type PutProviderConfigRequest = Schemas["PutProviderConfigRequest"];
 type PatchProviderConfigRequest = Schemas["PatchProviderConfigRequest"];
 type ImportProviderKeysRequest = Schemas["ImportProviderKeysRequest"];
+type Upload = Schemas["Upload"];
+type UploadLink = Schemas["UploadLink"];
 type ImportProviderKeysResponse = Schemas["ImportProviderKeysResponse"];
 type RoutesDocument = Schemas["RoutesDocument"];
 type RouteSpec = Schemas["RouteSpec"];
@@ -550,6 +552,8 @@ export function parseRetryAfter(value: string | null): number | undefined {
 export interface ListModelsOptions {
   /** Only models of this family: `"image"`, `"video"` or `"model3d"`. */
   media_type?: Schemas["MediaType"];
+  /** Only this provider's models, by its name in an id: `"fal"` for `fal/flux-2-pro`. */
+  provider?: string;
   /**
    * Every model the gateway serves, not only the ones the caller's org pool,
    * app access and limits allow (generations still enforce all three).
@@ -715,6 +719,8 @@ export class LiteGenClient {
   readonly account: AccountNamespace;
   readonly audit: AuditNamespace;
   readonly generations: GenerationsNamespace;
+  /** Files from your machine, to use as inputs. */
+  readonly uploads: UploadsNamespace;
   readonly orgs: OrgsNamespace;
   readonly apps: AppsNamespace;
   /** Budgets and limits across keys, orgs, apps and members. */
@@ -755,6 +761,7 @@ export class LiteGenClient {
     this.account = new AccountNamespace(this);
     this.audit = new AuditNamespace(this);
     this.generations = new GenerationsNamespace(this);
+    this.uploads = new UploadsNamespace(this);
     this.orgs = new OrgsNamespace(this);
     this.apps = new AppsNamespace(this);
     this.limits = new LimitsNamespace(this);
@@ -1355,7 +1362,8 @@ class ModelsNamespace {
   constructor(private readonly client: LiteGenClient) {}
   /**
    * The models the caller may use (`GET /v1/models`), optionally narrowed to
-   * one family: `models.list({ media_type: "model3d" })`. `{ available: true }`
+   * one family, `models.list({ media_type: "model3d" })`, or one vendor,
+   * `models.list({ provider: "fal" })`. `{ available: true }`
    * leaves out the ones whose provider isn't set up; `{ all: true }` lists
    * every model the gateway serves. `models.list(signal)` — the original
    * signature — still works.
@@ -1368,6 +1376,7 @@ class ModelsNamespace {
     const sig = isAbortSignal(opts) ? opts : signal;
     const query = new URLSearchParams();
     if (options.media_type) query.set("media_type", options.media_type);
+    if (options.provider) query.set("provider", options.provider);
     if (options.all) query.set("all", "true");
     if (options.available) query.set("available", "true");
     const qs = query.toString();
@@ -1837,6 +1846,48 @@ class AuditNamespace {
     const params = new URLSearchParams({ format: "csv" });
     applyAuditFilters(params, opts);
     return this.client.requestBlob("GET", `/v1/audit?${params.toString()}`, signal);
+  }
+}
+
+class UploadsNamespace {
+  constructor(private readonly client: LiteGenClient) {}
+
+  /**
+   * Send a file from your machine, to use as an input: makes a link
+   * ({@link create}) and puts the file on it ({@link put}). The answer's
+   * `reference` is a reference image, a source clip or a source mesh as it
+   * stands. Only your own app can use it, and LiteGen deletes it 24 hours
+   * later.
+   *
+   * ```ts
+   * const photo = await client.uploads.send(await openAsBlob("photo.png"));
+   * await client.images.generate({
+   *   model: "fal/flux-2-pro",
+   *   prompt: "make it night",
+   *   reference_images: [{ ...photo.reference, role: "init" }],
+   * });
+   * ```
+   */
+  async send(file: RawBody, signal?: AbortSignal): Promise<Upload> {
+    return this.put(await this.create(signal), file, signal);
+  }
+
+  /** Make a link that takes one file within 15 minutes (`POST /v1/uploads`), to send it from elsewhere. */
+  create(signal?: AbortSignal): Promise<UploadLink> {
+    return this.client.request("POST", "/v1/uploads", undefined, signal);
+  }
+
+  /**
+   * Send `file`, raw, to a link {@link create} made (`PUT /v1/uploads/{id}`),
+   * at the address this client reaches the server by. A try that failed can be
+   * made again; a link that has taken its file answers 409
+   * `upload_already_used`.
+   */
+  async put(link: Pick<UploadLink, "id" | "upload_url">, file: RawBody, signal?: AbortSignal): Promise<Upload> {
+    const query = new URL(link.upload_url).search.slice(1);
+    return this.client.request("PUT", `/v1/uploads/${encodeURIComponent(link.id)}?${query}`, file, signal, {
+      "Content-Type": "application/octet-stream",
+    });
   }
 }
 

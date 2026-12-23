@@ -191,6 +191,12 @@ async fn send(row: &ModelSchema) -> Option<Sent> {
 
 /// [`send`], with the vendor's API answering every call with `answer`.
 async fn send_answering(row: &ModelSchema, answer: ResponseTemplate) -> Option<Sent> {
+    // A row refused before any call does no I/O, so nothing here yields. A
+    // long run of them (the rows of an adapter still being written) spends
+    // tokio's coop budget, and wiremock's `Drop` then waits forever, as
+    // `every_resumable_image_job_is_read_by_poll_job` explains: each row
+    // starts with a fresh one (2026-12-23).
+    tokio::task::yield_now().await;
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(REF_PATH))
@@ -237,9 +243,8 @@ async fn send_answering(row: &ModelSchema, answer: ResponseTemplate) -> Option<S
 
 /// Adapters registered without a catalog row (no model is served through
 /// them today), with one stand-in row each so they are held to the same
-/// rules: OpenAI and Google video, Stability (Bedrock image has its
-/// Stability rows since 2026-11-04, Bedrock video its Luma Ray 2 row since
-/// 2026-11-10), and Hunyuan image (its row was retired 2026-12-23).
+/// rules: OpenAI and Google video, and Hunyuan image (its row was retired
+/// 2026-12-23).
 fn uncatalogued_rows() -> Vec<ModelSchema> {
     let yaml = r#"
 models:
@@ -266,14 +271,6 @@ models:
     pricing: { base_cost_usd: 0.4 }
     capabilities: { text_to_video: true }
     prompt: { required: true, max_length: 1000 }
-    params: {}
-  - id: stability/sdxl
-    provider: stability
-    media_type: image
-    display_name: Stable Diffusion XL
-    pricing: { base_cost_usd: 0.009 }
-    capabilities: { text_to_image: true }
-    prompt: { required: true, max_length: 2000 }
     params: {}
 "#;
     let r = crate::capabilities::CapabilityRegistry::from_yaml_strs(&[("uncatalogued.yaml", yaml)]).expect("stand-in rows load");
@@ -395,6 +392,64 @@ fn no_adapter_writes_its_own_auth_header() {
     assert!(offenders.is_empty(), "auth written by hand instead of AuthSpec + auth::apply: {offenders:?}");
 }
 
+/// What a request does at its vendor: its method and path, and Tencent's
+/// action, since every Tencent call is `POST /`.
+fn operation(r: &wiremock::Request) -> String {
+    let action = r.headers.get("x-tc-action").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    format!("{} {} {action}", r.method, r.url.path()).trim_end().to_string()
+}
+
+/// Every provider's key check (`providers::key_check`), whichever of its
+/// adapters is asked, is one request to its configured `api_base`, with its
+/// auth and the operator's `extra_headers`. It is none of the operations its
+/// adapters generate with, so a check can't start a job. A 401 refuses the
+/// key.
+#[tokio::test]
+async fn every_provider_checks_its_key_with_one_request_that_generates_nothing() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut generates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for s in sent_by_every_row().await {
+        generates.entry(s.provider).or_default().extend(s.requests.iter().map(operation));
+    }
+    let mut problems = Vec::new();
+    let mut checked = BTreeSet::new();
+    for (family, names) in [("image", IMAGE_PROVIDERS), ("video", VIDEO_PROVIDERS), ("3D", MODEL3D_PROVIDERS)] {
+        for name in names.iter().copied().filter(|n| *n != "mock") {
+            let server = MockServer::start().await;
+            let refusal = ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": "no such key" } }));
+            Mock::given(wiremock::matchers::any()).respond_with(refusal).mount(&server).await;
+            let cfg = config(&server, name);
+            let check = match family {
+                "image" => build_image_provider(name, &cfg).unwrap().check_key().await,
+                "video" => build_video_provider(name, &cfg).unwrap().check_key().await,
+                _ => build_model3d_provider(name, &cfg).unwrap().check_key().await,
+            };
+            let mut wrong = |what: String| problems.push(format!("{name} ({family}): {what}"));
+            let requests = server.received_requests().await.unwrap_or_default();
+            if requests.len() != 1 {
+                wrong(format!("{} requests reached the configured api_base, not one ({})", requests.len(), check.message));
+            }
+            for r in &requests {
+                if r.headers.get(HEADER).map(|v| v.as_bytes()) != Some(b"yes".as_slice()) {
+                    wrong(format!("{} has no {HEADER}", operation(r)));
+                }
+                if !has_auth(r) {
+                    wrong(format!("{} has no auth", operation(r)));
+                }
+                if generates.get(name).is_some_and(|ops| ops.contains(&operation(r))) {
+                    wrong(format!("{} is what it generates with", operation(r)));
+                }
+            }
+            if check.verdict != crate::providers::KeyVerdict::Refused {
+                wrong(format!("a 401 read as {:?}: {}", check.verdict, check.message));
+            }
+            checked.insert(name);
+        }
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+    assert!(checked.iter().all(|n| generates.contains_key(*n)), "no generation to compare with: {checked:?} against {:?}", generates.keys());
+}
+
 #[test]
 fn result_downloads_never_use_the_api_client() {
     // A download through the API client would carry the operator's
@@ -435,10 +490,22 @@ fn unknown_state(row: &ModelSchema) -> serde_json::Value {
     if row.provider == "pixverse" || row.id.starts_with("tokenhub/pixverse-") { json!(99) } else { json!("litegen_unknown_state") }
 }
 
+/// Whether a fal image row runs on fal's queue: the models other vendors make.
+/// The rest are answered in the call.
+fn fal_queued(row: &ModelSchema) -> bool {
+    row.provider == "fal" && crate::providers::image::fal::FalProvider::queued(&row.id)
+}
+
 /// Whether an Ideogram image row runs as a job (`async`, or an endpoint that
 /// is nothing else).
 fn ideogram_job(row: &ModelSchema) -> bool {
     ["ideogram/ideogram-4-5", "ideogram/ideogram-4-6", "ideogram/ideogram-vector-1"].iter().any(|p| row.id.starts_with(p))
+}
+
+/// Whether an Alibaba image row runs as a task: Wan's and Vidu's models. The rest
+/// are answered in the call.
+fn alibaba_task(row: &ModelSchema) -> bool {
+    row.id.starts_with("alibaba/wan2.7-image") || row.id == "alibaba/vidu-image"
 }
 
 /// Each vendor's status answer with `state` where the job's state goes
@@ -452,6 +519,7 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
         (MediaType::Video, "bytedance") => (json!({ "status": state }), s(&["queued", "running"])),
         // fal's queue: IN_QUEUE | IN_PROGRESS | COMPLETED.
         (MediaType::Video | MediaType::Model3d, "fal") => (json!({ "status": state }), s(&["IN_QUEUE", "IN_PROGRESS"])),
+        (MediaType::Image, "fal") if fal_queued(row) => (json!({ "request_id": "r1", "status": state }), s(&["IN_QUEUE", "IN_PROGRESS"])),
         // Tencent VCLM: WAIT | RUN | FAIL | DONE.
         (MediaType::Video, "hunyuan") => (json!({ "Response": { "Status": state } }), s(&["WAIT", "RUN"])),
         // Hunyuan image JobStatusCode: 1 waiting, 2 running, 4 failed, 5 done.
@@ -544,6 +612,13 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
             json!({ "id": "p1", "status": state, "urls": { "get": format!("{uri}/v1/predictions/p1") } }),
             s(&["starting", "processing"]),
         ),
+        // xAI: pending | done | failed | expired (its images are answered in the call).
+        // @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
+        (MediaType::Video, "xai") => (json!({ "request_id": "conformance-job", "status": state }), s(&["pending"])),
+        // Alibaba's tasks, videos and images alike: PENDING | RUNNING | SUCCEEDED | FAILED | CANCELED | UNKNOWN.
+        // @see https://www.alibabacloud.com/help/en/model-studio/manage-asynchronous-tasks (2026-12-23)
+        (MediaType::Video, "alibaba") => (json!({ "output": { "task_id": "conformance-job", "task_status": state } }), s(&["PENDING", "RUNNING"])),
+        (MediaType::Image, "alibaba") if alibaba_task(row) => (json!({ "output": { "task_id": "t1", "task_status": state } }), s(&["PENDING", "RUNNING"])),
         // BFL: Pending | Reasoning | Generating | Ready | Error | moderated…, for its images and its videos.
         (_, "bfl") => (json!({ "id": "t1", "polling_url": format!("{uri}/v1/get_result?id=t1"), "status": state }), s(&["Pending", "Reasoning", "Generating"])),
         // Meshy: PENDING | IN_PROGRESS | SUCCEEDED | FAILED | CANCELED.
@@ -737,6 +812,13 @@ fn image_job_flow(row: &ModelSchema, uri: &str) -> Option<(serde_json::Value, se
             false,
         ),
         "vidu" => (json!({ "task_id": "t1", "state": "created" }), json!({ "id": "t1", "state": "success", "creations": [{ "id": "c1", "url": img }] }), false),
+        "alibaba" if alibaba_task(row) => (
+            json!({ "output": { "task_id": "t1", "task_status": "PENDING" } }),
+            json!({ "output": { "task_id": "t1", "task_status": "SUCCEEDED", "choices": [{ "message": { "content": [{ "image": img }] } }] } }),
+            false,
+        ),
+        // One answer serves the status and the stored result.
+        "fal" if fal_queued(row) => (json!({ "request_id": "r1", "status": "IN_QUEUE" }), json!({ "status": "COMPLETED", "images": [{ "url": img }] }), false),
         _ => return None,
     })
 }
@@ -873,6 +955,17 @@ fn job_answers(row: &ModelSchema, img: &str) -> Option<(serde_json::Value, serde
             json!({ "id": "t1", "state": "success", "creations": [{ "id": "c1", "url": img }] }),
             json!({ "id": "t1", "state": "failed", "err_code": "the vendor said no" }),
         ),
+        "alibaba" if alibaba_task(row) => (
+            json!({ "output": { "task_id": "t1", "task_status": "RUNNING" } }),
+            json!({ "output": { "task_id": "t1", "task_status": "SUCCEEDED", "choices": [{ "message": { "content": [{ "image": img }] } }] } }),
+            json!({ "output": { "task_id": "t1", "task_status": "FAILED", "code": "InternalError", "message": "the vendor said no" } }),
+        ),
+        // One answer serves the status and the stored result.
+        "fal" if fal_queued(row) => (
+            json!({ "status": "IN_PROGRESS" }),
+            json!({ "status": "COMPLETED", "images": [{ "url": img }] }),
+            json!({ "status": "COMPLETED", "error": "the vendor said no" }),
+        ),
         _ => return None,
     })
 }
@@ -951,7 +1044,7 @@ async fn every_resumable_image_job_is_read_by_poll_job() {
     // The vendors whose image jobs litegen can ask about again, and each
     // TokenHub route that resells one (2026-11-04).
     let want = [
-        "bfl", "hunyuan", "ideogram", "kling", "kling/current", "leonardo", "luma", "replicate", "runway",
+        "alibaba", "bfl", "fal", "hunyuan", "ideogram", "kling", "kling/current", "leonardo", "luma", "replicate", "runway",
         "tokenhub/kling-image-o1", "tokenhub/kling-image-v3", "tokenhub/kling-image-v3-omni", "tokenhub/kling-image-v4",
         "tokenhub/kling-image-v4-long", "tokenhub/vidu-image-q2",
         "vidu",

@@ -9,7 +9,7 @@ Result images for the landing page's **Model comparison** section
 
    ```
    public/comparisons/red-panda/openai.png
-   public/comparisons/red-panda/stability.png
+   public/comparisons/red-panda/recraft.png
    public/comparisons/red-panda/google.png
    ```
 
@@ -26,7 +26,7 @@ Result images for the landing page's **Model comparison** section
      prompt: 'a red panda coding at a desk, cinematic lighting',
      results: [
        { provider: 'openai',    model: 'dall-e-3', image: 'red-panda/openai.png' },
-       { provider: 'stability', model: 'sdxl',     image: 'red-panda/stability.png' },
+       { provider: 'recraft',   model: 'recraftv4', image: 'red-panda/recraft.png' },
        { provider: 'google',    model: 'imagen-3', image: 'red-panda/google.png' },
      ],
    },

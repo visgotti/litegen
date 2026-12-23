@@ -7,12 +7,29 @@ use uuid::Uuid;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
+    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
     VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
+
+/// PixVerse's free question about a key: the account's balance. It answers a
+/// bad key 200, so only `ErrCode: 0` accepts one.
+/// @see <https://docs.platform.pixverse.ai/get-account-balance-13778057e0.md> (2026-12-23) — Verbatim: "This read-only request
+///   does not create a generation task."; "Check `ErrCode` even when HTTP status is 200."
+/// @see <https://docs.platform.pixverse.ai/error-codes-2394992m0.md> (2026-12-23) — `10001` to `10005`, the key's own codes; a
+///   made-up key got 200, 10005 "apiKey is not registered" (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("PixVerse", "/openapi/v2/account/balance", |a| match a.body["ErrCode"].as_i64() {
+    Some(0) => {
+        let left = |k: &str| a.body["Resp"][k].as_i64().unwrap_or(0);
+        Some(if left("credit_monthly") + left("credit_package") > 0 { a.accepted() } else { a.no_credit() })
+    }
+    Some(10001..=10005) => Some(a.refused()),
+    _ => (a.status == 200).then(|| a.unclear()),
+})
+.with(|request| request.header("Ai-trace-id", Uuid::new_v4().to_string()));
 
 /// PixVerse video generation provider.
 ///
@@ -565,15 +582,8 @@ impl VideoProvider for PixverseProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Pixverse provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "Pixverse provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -1145,5 +1155,34 @@ mod tests {
             .await;
         let err = make_provider(&server.uri()).generate(&ref_schema("pixverse/v6"), &make_base("x", "pixverse/v6"), &make_extras(), &uploaded(&[])).await.unwrap_err();
         assert!(err.to_string().contains("Field 'quality' has an unsupported value"), "{err}");
+    }
+
+    /// A key is checked by asking for the account's balance: "This read-only
+    /// request does not create a generation task." PixVerse answers a bad key
+    /// 200 with an `ErrCode`, so only `ErrCode: 0` accepts one: "Check
+    /// `ErrCode` even when HTTP status is 200."
+    /// @see <https://docs.platform.pixverse.ai/get-account-balance-13778057e0.md> (2026-12-23)
+    /// @see <https://docs.platform.pixverse.ai/error-codes-2394992m0.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_the_balance() {
+        use crate::providers::key_check::testing::{answer, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let balance = |monthly: i64, package: i64| json!({ "ErrCode": 0, "ErrMsg": "success", "Resp": { "account_id": 1, "credit_monthly": monthly, "credit_package": package } });
+        let sent = reads(
+            &[video::<PixverseProvider>()],
+            "GET /openapi/v2/account/balance",
+            ("api-key", "the-key"),
+            &[
+                (answer(200, balance(0, 10000)), Accepted, ""),
+                (answer(200, balance(0, 0)), Accepted, "no credit"),
+                // What a made-up key got on 2026-12-23.
+                (answer(200, json!({ "ErrCode": 10005, "ErrMsg": "apiKey is not registered" })), Refused, "PixVerse refused the key: apiKey is not registered"),
+                (answer(200, json!({ "ErrCode": 99999, "ErrMsg": "Unknown error" })), Unknown, "Unknown error"),
+            ],
+        )
+        .await;
+        // "A unique UUID for this request."
+        let ids: std::collections::HashSet<_> = sent.iter().map(|r| r.headers.get("ai-trace-id").expect("Ai-trace-id").clone()).collect();
+        assert_eq!(ids.len(), sent.len());
     }
 }

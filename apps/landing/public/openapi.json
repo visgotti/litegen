@@ -626,7 +626,7 @@
                 "tags": [
                     "Gateway"
                 ],
-                "summary": "GET /v1/admin/providers \u2014 Every provider adapter with its effective config. Secrets are masked.",
+                "summary": "GET /v1/admin/providers \u2014 Every provider adapter with its effective config. Secrets are masked.\nA config stored for a provider this version no longer has is listed too, with no `modalities`,\nso it can be deleted.",
                 "operationId": "admin_list_providers",
                 "responses": {
                     "200": {
@@ -657,7 +657,7 @@
                 "tags": [
                     "Gateway"
                 ],
-                "summary": "POST /v1/admin/providers/import-keys \u2014 Copy provider API keys from a file\non the server's disk into its database, encrypted, without showing them.\nThe file is a `.env` file, a YAML or JSON file of variables, or a\nlitegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, \u2026) say\nwhose key each is, with the region or api_base set beside them. Only files\nthe operator listed in `provider_key_files` can be read. The answer names\neach provider, the variables used and a key's last four characters, never\na key. Start with `dry_run` to see what would change.",
+                "summary": "POST /v1/admin/providers/import-keys \u2014 Copy provider API keys from a file\non the server's disk into its database, encrypted, without showing them.\nThe file is a `.env` file, a YAML or JSON file of variables, or a\nlitegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, \u2026) say\nwhose key each is, with the region, api_base or workspace set beside them.\nOnly files the operator listed in `provider_key_files` can be read. Each key is shown\nto its vendor first, with a request that costs nothing, and one the vendor\nrefuses is not stored. The answer names each provider, the variables used\nand a key's last four characters, never a key. Start with `dry_run` to see\nwhat would change.",
                 "operationId": "admin_import_provider_keys",
                 "requestBody": {
                     "content": {
@@ -848,7 +848,7 @@
                 "tags": [
                     "Gateway"
                 ],
-                "summary": "PATCH /v1/admin/providers/{name} \u2014 Change some of a provider's runtime\nconfig and keep the rest. A field sent is set, `null` clears it (it\nfalls back to env/YAML), and a field left out keeps its stored value.\nA key left out or `null` keeps its stored value, and one sent as `\"\"`\nremoves it (the env/YAML key applies again). A map (`model_mapping`,\n`extra_headers`) or `options` sent replaces the stored one whole.\nIn-flight jobs finish on the instance they started with.",
+                "summary": "PATCH /v1/admin/providers/{name} \u2014 Change some of a provider's runtime\nconfig and keep the rest. A field sent is set, `null` clears it (it\nfalls back to env/YAML), and a field left out keeps its stored value.\nA key left out or `null` keeps its stored value, and one sent as `\"\"`\nremoves it (the env/YAML key applies again). A map (`model_mapping`,\n`extra_headers`, `credentials_extra`) or `options` sent replaces the stored\none whole.\nIn-flight jobs finish on the instance they started with.",
                 "operationId": "admin_patch_provider",
                 "parameters": [
                     {
@@ -5123,6 +5123,15 @@
                         }
                     },
                     {
+                        "name": "provider",
+                        "in": "query",
+                        "description": "Only this provider's models, by its name in an id: `fal` for `fal/flux-2-pro`.",
+                        "required": false,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "name": "all",
                         "in": "query",
                         "description": "true: every model the gateway serves, including those the caller's org pool, app access or limits leave out, which generations still enforce. Default: only the models the caller may use.",
@@ -5153,7 +5162,7 @@
                         }
                     },
                     "400": {
-                        "description": "`invalid_media_type`: `media_type` names no medium",
+                        "description": "`invalid_media_type`: `media_type` names no medium. `unknown_provider`: litegen has no provider by that name; the message lists them",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -7677,6 +7686,221 @@
                     },
                     "400": {
                         "description": "A `metadata.<key>` filter names a key metadata cannot hold",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/uploads": {
+            "post": {
+                "tags": [
+                    "Uploads"
+                ],
+                "summary": "POST /v1/uploads \u2014 A link that takes one file from your machine, to use as an input.",
+                "description": "`PUT` the raw file to `upload_url` within 15 minutes\n(`curl -T photo.png \"<upload_url>\"`; no other header is needed), then pass\n`{ \"type\": \"upload\", \"value\": \"<id>\" }` in `reference_images`, or as\n`source_video` or `source_model` with its `format`. Only your own app can\nuse it, and litegen deletes it 24 hours later.\n\nLive: `curl -X POST https://app.litegen.ai/api/v1/uploads -H \"Authorization: Bearer sk_live_...\"`",
+                "operationId": "create_upload",
+                "responses": {
+                    "201": {
+                        "description": "The link",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/UploadLink"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "No valid key or session",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "The key can't generate",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "This server's store can't hold uploads (`uploads_unavailable`)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/uploads/{id}": {
+            "put": {
+                "tags": [
+                    "Uploads"
+                ],
+                "summary": "PUT /v1/uploads/{id} \u2014 Send the file an upload link takes.",
+                "description": "The body is the raw file; the link `POST /v1/uploads` gave is the\npermission, so no key is sent. It takes one file: a try that fails (the\nconnection broke, the file was too large) leaves it good for another.\n\nLive: `curl -T photo.png \"https://app.litegen.ai/api/v1/uploads/{id}?owner=...&expires=...&signature=...\"`",
+                "operationId": "put_upload",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "description": "The upload's id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "owner",
+                        "in": "query",
+                        "description": "From the link",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "expires",
+                        "in": "query",
+                        "description": "From the link",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "signature",
+                        "in": "query",
+                        "description": "From the link",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "description": "The file, raw, not a form. Any other Content-Type is accepted: litegen reads what the file is from its bytes.",
+                    "content": {
+                        "application/octet-stream": {
+                            "schema": {
+                                "type": "string",
+                                "format": "binary",
+                                "description": "The raw body, for the OpenAPI document."
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "description": "The file is stored",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Upload"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "No file in the body (`upload_empty`), or it broke off (`body_unreadable`)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Not a link this server made, or its app was deleted (`upload_link_invalid`)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "408": {
+                        "description": "The file took too long to arrive (`body_timeout`)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "The link has taken a file, or is taking one now (`upload_already_used`)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "410": {
+                        "description": "The link is over 15 minutes old (`upload_link_expired`)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "413": {
+                        "description": "An image over 20 MiB, or a file over the link's `max_bytes` (`upload_too_large`)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "415": {
+                        "description": "An image format no model takes, such as a phone's HEIC (`upload_unsupported_image`): convert it to PNG, JPEG, WebP or GIF and send that to the same link. Or a form (`upload_is_form`): send the raw file",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Your uploads take 2 GiB already (`uploads_full`); each is deleted 24 hours after it was sent",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "The file couldn't be stored (`uploads_unavailable`); try again",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -11600,6 +11824,10 @@
                 "type": "object",
                 "description": "Request body for `POST /v1/admin/providers/import-keys`.",
                 "properties": {
+                    "check": {
+                        "type": "boolean",
+                        "description": "Show each key to its vendor first, on a dry run too, with a request\nthat costs nothing, and don't store one the vendor refuses. A vendor\nthat can't be asked stops nothing. Default: true."
+                    },
                     "dry_run": {
                         "type": "boolean",
                         "description": "Say what an import would do, and store nothing."
@@ -11726,6 +11954,17 @@
                             "type": "string"
                         },
                         "description": "The file's variables it was read from."
+                    },
+                    "vendor": {
+                        "oneOf": [
+                            {
+                                "type": "null"
+                            },
+                            {
+                                "$ref": "#/components/schemas/VendorKeyCheck",
+                                "description": "What the vendor said about the file's key; absent when it wasn't asked\n(`check: false`, or an incomplete credential)."
+                            }
+                        ]
                     }
                 }
             },
@@ -11881,6 +12120,15 @@
                         "type": "boolean"
                     }
                 }
+            },
+            "KeyVerdict": {
+                "type": "string",
+                "description": "What a vendor said about a key.",
+                "enum": [
+                    "accepted",
+                    "refused",
+                    "unknown"
+                ]
             },
             "KeyframeTiming": {
                 "type": "string",
@@ -15279,7 +15527,7 @@
             },
             "ParamSpecStringArray": {
                 "type": "object",
-                "description": "A param whose value is a SET of enum members rather than one of them.\n\nExists for `output_formats`, where the vendors genuinely disagree on\ncardinality: Meshy emits every requested container from one job, Rodin's\n`geometry_file_format` is a scalar so only one is reachable, and Stability\nemits GLB with no choice at all. `max_items` is how a model states which of\nthose it is, so an unsatisfiable request fails in validation rather than\nafter the vendor has been billed.\n\nFor `output_formats` the catalog yaml and the API describe two different\nsets, on purpose:\n\n- **yaml** `enum_values` declares what the VENDOR emits natively \u2014 the only\n  thing a catalog author can verify against the vendor's schema.\n- **`GET /v1/models/{id}`** serves what a CALLER may request: the native\n  set plus every container litegen derives locally, with `derivable_values`\n  saying which those are. That is the same set the validator accepts, so a\n  client rendering `params` offers exactly what will be honoured.",
+                "description": "A param whose value is a SET of enum members rather than one of them.\n\nExists for `output_formats`, where the vendors genuinely disagree on\ncardinality: Meshy emits every requested container from one job, Rodin's\n`geometry_file_format` is a scalar so only one is reachable, and TRELLIS\nemits GLB with no choice at all. `max_items` is how a model states which of\nthose it is, so an unsatisfiable request fails in validation rather than\nafter the vendor has been billed.\n\nFor `output_formats` the catalog yaml and the API describe two different\nsets, on purpose:\n\n- **yaml** `enum_values` declares what the VENDOR emits natively \u2014 the only\n  thing a catalog author can verify against the vendor's schema.\n- **`GET /v1/models/{id}`** serves what a CALLER may request: the native\n  set plus every container litegen derives locally, with `derivable_values`\n  saying which those are. That is the same set the validator accepts, so a\n  client rendering `params` offers exactly what will be honoured.",
                 "properties": {
                     "default": {
                         "type": "array",
@@ -15509,6 +15757,19 @@
                             "string",
                             "null"
                         ]
+                    },
+                    "credentials_extra": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "What the vendor needs to know beside the key, by name: Alibaba's\n`workspace_id`. It is shown back, so never a secret.",
+                        "additionalProperties": {
+                            "type": "string"
+                        },
+                        "propertyNames": {
+                            "type": "string"
+                        }
                     },
                     "enabled": {
                         "type": [
@@ -15844,7 +16105,7 @@
                     },
                     "provider": {
                         "type": "string",
-                        "description": "Provider name (e.g. \"openai\", \"stability\", \"replicate\")."
+                        "description": "Provider name (e.g. \"openai\", \"recraft\", \"replicate\")."
                     }
                 }
             },
@@ -15872,6 +16133,7 @@
                     "active",
                     "source",
                     "has_secret",
+                    "credentials_extra",
                     "model_mapping",
                     "extra_header_names",
                     "enabled"
@@ -15887,6 +16149,16 @@
                             "null"
                         ],
                         "description": "The api_base in force, with `[redacted]` for its user info\n(`https://[redacted]@host/v1`). Sent back unchanged in a PUT or PATCH,\nit keeps the URL in force."
+                    },
+                    "credentials_extra": {
+                        "type": "object",
+                        "description": "What the vendor is told beside the key, such as Alibaba's `workspace_id`.",
+                        "additionalProperties": {
+                            "type": "string"
+                        },
+                        "propertyNames": {
+                            "type": "string"
+                        }
                     },
                     "enabled": {
                         "type": "boolean"
@@ -15977,11 +16249,17 @@
                 "required": [
                     "provider",
                     "modality",
-                    "healthy"
+                    "healthy",
+                    "key"
                 ],
                 "properties": {
                     "healthy": {
-                        "type": "boolean"
+                        "type": "boolean",
+                        "description": "Whether the vendor took the gateway's key (`key` is `accepted`)."
+                    },
+                    "key": {
+                        "$ref": "#/components/schemas/KeyVerdict",
+                        "description": "What the vendor said about the key. `unknown`: it couldn't be asked, or\ndidn't say (an outage, a timeout, a proxy that doesn't route the\ncheck), so the key may well be good."
                     },
                     "last_checked": {
                         "type": [
@@ -16021,7 +16299,8 @@
                     "replaced",
                     "unchanged",
                     "kept",
-                    "incomplete"
+                    "incomplete",
+                    "refused"
                 ]
             },
             "ProviderSettings": {
@@ -16033,6 +16312,19 @@
                             "string",
                             "null"
                         ]
+                    },
+                    "credentials_extra": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "description": "What the vendor needs to know beside the key, by name: Alibaba's\n`workspace_id`. It is shown back, so never a secret.",
+                        "additionalProperties": {
+                            "type": "string"
+                        },
+                        "propertyNames": {
+                            "type": "string"
+                        }
                     },
                     "enabled": {
                         "type": [
@@ -16420,7 +16712,8 @@
                     "base64",
                     "url",
                     "blob",
-                    "generation"
+                    "generation",
+                    "upload"
                 ]
             },
             "RefInputSpec": {
@@ -16574,7 +16867,7 @@
                     },
                     "native_grow": {
                         "type": "boolean",
-                        "description": "The mask role's vendor grows masks itself (Stability's `grow_mask`):\n`mask_grow_px` goes to it, explicitly, instead of litegen dilating."
+                        "description": "The mask role's vendor grows masks itself (FLUX erase's `dilate_pixels`):\n`mask_grow_px` goes to it, explicitly, instead of litegen dilating."
                     },
                     "needs_first_frame": {
                         "type": "boolean",
@@ -16636,11 +16929,11 @@
                     },
                     "type": {
                         "$ref": "#/components/schemas/RefImageKind",
-                        "description": "Where the image comes from. `generation`: a stored litegen image, by its\ngeneration id; this is how to edit or animate one litegen just made.\n`url`: a public http(s) URL. `base64`: the image itself. `blob`: a part\nof a multipart request."
+                        "description": "Where the image comes from. `generation`: a stored litegen image, by its\ngeneration id; this is how to edit or animate one litegen just made.\n`upload`: a file you sent to a `POST /v1/uploads` link, by the upload's\nid. `url`: a public http(s) URL. `base64`: the image itself. `blob`: a\npart of a multipart request."
                     },
                     "value": {
                         "type": "string",
-                        "description": "The generation id, URL, base64 data or part name that `type` says it is."
+                        "description": "The generation id, upload id, URL, base64 data or part name that `type`\nsays it is."
                     }
                 }
             },
@@ -17748,18 +18041,40 @@
                     }
                 }
             },
+            "SourceFormat": {
+                "type": "string",
+                "description": "A source file's container: any mesh format, or a clip's. The model says\nwhich it takes (`params.source_model`, `params.source_video`).",
+                "enum": [
+                    "glb",
+                    "gltf",
+                    "obj",
+                    "stl",
+                    "ply",
+                    "fbx",
+                    "usdz",
+                    "usda",
+                    "usdc",
+                    "3mf",
+                    "dae",
+                    "mp4",
+                    "mov",
+                    "webm",
+                    "gif"
+                ]
+            },
             "SourceKind": {
                 "type": "string",
                 "description": "How a `SourceRef`'s `value` is to be read.",
                 "enum": [
                     "generation",
                     "url",
-                    "base64"
+                    "base64",
+                    "upload"
                 ]
             },
             "SourceRef": {
                 "type": "object",
-                "description": "Where an operation's input comes from: a stored litegen generation, or a\nfile of your own.",
+                "description": "Where an operation's input comes from: a stored litegen generation, or a\nfile of your own (an upload, a URL or its bytes).",
                 "required": [
                     "type",
                     "value"
@@ -17771,8 +18086,8 @@
                                 "type": "null"
                             },
                             {
-                                "$ref": "#/components/schemas/Model3dFormat",
-                                "description": "The container, from the `Model3dFormat` vocabulary. Required for `url`\nand `base64`; a generation's is known."
+                                "$ref": "#/components/schemas/SourceFormat",
+                                "description": "The container: a clip's (`mp4`) or a mesh's (`glb`). Required for\n`upload`, `url` and `base64`; a generation's is known."
                             }
                         ]
                     },
@@ -17781,7 +18096,7 @@
                     },
                     "value": {
                         "type": "string",
-                        "description": "The generation id, the URL, or the base64 bytes (a `data:` URI prefix\nis allowed)."
+                        "description": "The generation id, the upload id, the URL, or the base64 bytes (a\n`data:` URI prefix is allowed)."
                     }
                 }
             },
@@ -18152,6 +18467,151 @@
                     }
                 }
             },
+            "Upload": {
+                "type": "object",
+                "description": "A file litegen received through an upload link.",
+                "required": [
+                    "id",
+                    "object",
+                    "kind",
+                    "size_bytes",
+                    "expires_at",
+                    "reference"
+                ],
+                "properties": {
+                    "content_type": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "expires_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "When litegen deletes the file: 24 hours after it arrived."
+                    },
+                    "format": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "description": "Its container (`png`, `mp4`, `glb`, \u2026) when litegen can tell. A mesh as\ntext (`obj`, `stl`, `gltf`, `dae`) can't be told apart: name its\n`format` yourself where you use it."
+                    },
+                    "height": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "format": "int32",
+                        "description": "An image's height in pixels.",
+                        "minimum": 0
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "kind": {
+                        "$ref": "#/components/schemas/UploadKind",
+                        "description": "What the file's first bytes say it is."
+                    },
+                    "object": {
+                        "type": "string",
+                        "description": "Always `upload`."
+                    },
+                    "reference": {
+                        "$ref": "#/components/schemas/UploadReference",
+                        "description": "Pass this as an entry of `reference_images` (add a `role`), or as\n`source_video` or `source_model`."
+                    },
+                    "size_bytes": {
+                        "type": "integer",
+                        "format": "int64",
+                        "minimum": 0
+                    },
+                    "width": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "format": "int32",
+                        "description": "An image's width in pixels.",
+                        "minimum": 0
+                    }
+                }
+            },
+            "UploadKind": {
+                "type": "string",
+                "description": "What an uploaded file is.",
+                "enum": [
+                    "image",
+                    "video",
+                    "model3d",
+                    "unknown"
+                ]
+            },
+            "UploadLink": {
+                "type": "object",
+                "description": "A link that takes one file from your machine (`POST /v1/uploads`).",
+                "required": [
+                    "id",
+                    "object",
+                    "upload_url",
+                    "upload_url_expires_at",
+                    "max_bytes"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "The upload's id: what a reference of `type` `upload` names once the\nfile has been sent."
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "format": "int64",
+                        "description": "The largest file it takes. An image may be at most 20 MiB.",
+                        "minimum": 0
+                    },
+                    "object": {
+                        "type": "string",
+                        "description": "Always `upload`."
+                    },
+                    "upload_url": {
+                        "type": "string",
+                        "description": "`PUT` the file here, raw: no JSON, base64 or multipart, and no\n`Authorization` header. The link is its own permission and takes one\nfile. `curl -T photo.png \"<upload_url>\"` does it."
+                    },
+                    "upload_url_expires_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "When the link stops working: 15 minutes after it was made."
+                    }
+                }
+            },
+            "UploadReference": {
+                "type": "object",
+                "description": "How to name an upload as an input.",
+                "required": [
+                    "type",
+                    "value"
+                ],
+                "properties": {
+                    "format": {
+                        "oneOf": [
+                            {
+                                "type": "null"
+                            },
+                            {
+                                "$ref": "#/components/schemas/SourceFormat",
+                                "description": "A clip's or a mesh's container, which a source names."
+                            }
+                        ]
+                    },
+                    "type": {
+                        "$ref": "#/components/schemas/SourceKind",
+                        "description": "Always `upload`."
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "The upload's id."
+                    }
+                }
+            },
             "UsageInfo": {
                 "type": "object",
                 "description": "Cost / usage information for a generation.",
@@ -18253,6 +18713,23 @@
                         ],
                         "format": "int32",
                         "minimum": 0
+                    }
+                }
+            },
+            "VendorKeyCheck": {
+                "type": "object",
+                "description": "What a vendor said about a key in the file, asked with a request that\ncosts nothing.",
+                "required": [
+                    "verdict",
+                    "message"
+                ],
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "One sentence, with the vendor's own words where it gave any. Never a\nkey."
+                    },
+                    "verdict": {
+                        "$ref": "#/components/schemas/KeyVerdict"
                     }
                 }
             },

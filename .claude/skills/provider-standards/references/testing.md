@@ -93,6 +93,43 @@ mod tests {
 }
 ```
 
+The key check has a harness of its own. One test covers all of a vendor's
+adapters:
+
+```rust
+    /// Both Acme adapters check a key by asking for the account's credits.
+    /// @see <https://docs.acme.example/credits> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_the_accounts_credits() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        reads(
+            &[image::<AcmeProvider>(), video::<AcmeVideoProvider>()],
+            "GET /v1/credits",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, json!({ "credits": 12 })), Accepted, ""),
+                (answer(200, json!({ "credits": 0 })), Accepted, "no credit"),
+                // What a made-up key got on 2026-12-23.
+                (answer(401, json!({ "error": "no such key" })), Refused, "no such key"),
+            ],
+        )
+        .await;
+    }
+```
+
+`reads` gives each adapter each answer. Every check must be that one request
+with that one auth header, and must read the answer as the table says: `""`
+means "accepted the key" and nothing more. It also points each adapter at a
+vendor that can't be reached, which must leave the key unknown. It returns the
+requests, for what else your vendor needs. A line or auth value that ends in
+"…" is matched by its start (a date, a signature).
+
+`every_provider_checks_its_key_with_one_request_that_generates_nothing`
+(`proxy/config_conformance.rs`) then holds every registered provider to the
+rest: the request goes to the configured `api_base`, carries `extra_headers`
+and is none of the operations the provider generates with.
+
 For refs, construct `MaterializedRef { role: "init".into(), form:
 MaterializedRefForm::Base64(…) }` directly. Building the form by hand avoids
 the network. For a multipart body, assert that the raw body contains the
@@ -262,6 +299,8 @@ fails in a file you didn't touch, check `git status` before you debug it.
 - [ ] `catalog_conformance` passes, or the only failure is a date-driven
       shutdown you've reported. For 3D, `model3d_conformance` passes too.
 - [ ] `proxy::registry`, `providers::auth` and `capabilities` lib tests pass.
+- [ ] For a new vendor or family: its key check is tested, and
+      `proxy::config_conformance` passes.
 - [ ] The drift tests pass, and the two-pass check shows no `FAILED`, and
       nothing `changed` or under `no baseline` on its second run.
 - [ ] The landing sync has run and the landing tests pass.

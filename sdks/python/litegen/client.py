@@ -6,8 +6,9 @@ import os
 import re
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from typing_extensions import Unpack
@@ -56,6 +57,8 @@ from .types import (
     Role,
     SpendLogPage,
     UpdateApiKeyRequest,
+    Upload,
+    UploadLink,
     WebhookDeliveryPage,
     WebhookDeliveryState,
 )
@@ -104,6 +107,7 @@ class LiteGenClient:
         self.videos = _VideosNamespace(self)
         self.models3d = _Models3dNamespace(self)
         self.generations = _GenerationsNamespace(self)
+        self.uploads = _UploadsNamespace(self)
         self.models = _ModelsNamespace(self)
         self.health = _HealthNamespace(self)
         self.stats = _StatsNamespace(self)
@@ -861,6 +865,47 @@ class _Models3dNamespace:
         return self._c._request("GET", "/v1/utils/models3d/formats")
 
 
+class _UploadsNamespace:
+    """Files from your machine, to use as inputs."""
+
+    def __init__(self, client: LiteGenClient) -> None:
+        self._c = client
+
+    def send(self, file: bytes | str | os.PathLike[str]) -> Upload:
+        """Send a file (a path, or its bytes) to use as an input: makes a link
+        (:meth:`create`) and puts the file on it (:meth:`put`). The answer's
+        ``reference`` is a reference image, a source clip or a source mesh as
+        it stands::
+
+            photo = client.uploads.send("photo.png")
+            client.images.generate(
+                model="fal/flux-2-pro",
+                prompt="make it night",
+                reference_images=[{**photo["reference"], "role": "init"}],
+            )
+
+        Only your own app can use it, and litegen deletes it 24 hours later.
+        """
+        return self.put(self.create(), file)
+
+    def create(self) -> UploadLink:
+        """Make a link that takes one file within 15 minutes
+        (``POST /v1/uploads``), to send it from elsewhere."""
+        return self._c._request("POST", "/v1/uploads")
+
+    def put(self, link: UploadLink, file: bytes | str | os.PathLike[str]) -> Upload:
+        """Send ``file``, raw, to a link :meth:`create` made
+        (``PUT /v1/uploads/{id}``), at the address this client reaches the
+        server by. A try that failed can be made again; a link that has taken
+        its file raises a 409 ``upload_already_used``."""
+        upload_id, query = quote(link["id"], safe=""), urlsplit(link["upload_url"]).query
+        content = file if isinstance(file, bytes) else Path(file).read_bytes()
+        body, _ = self._c._request_with_headers(
+            "PUT", f"/v1/uploads/{upload_id}?{query}", content=content, headers=_OCTET_STREAM
+        )
+        return body
+
+
 class _GenerationsNamespace:
     """Generation rows, shared by every media type (image, video and 3D)."""
 
@@ -944,15 +989,20 @@ class _ModelsNamespace:
     def __init__(self, client: LiteGenClient) -> None:
         self._c = client
 
-    def list(self, *, media_type: MediaType | None = None, all: bool = False, available: bool = False) -> list[Any]:
+    def list(
+        self, *, media_type: MediaType | None = None, provider: str | None = None, all: bool = False, available: bool = False
+    ) -> list[Any]:
         """The models the caller may use (``GET /v1/models``), optionally of one
-        ``media_type``. ``available=True`` leaves out the ones whose provider
-        isn't set up. ``all=True`` lists every model the gateway serves, not only
-        the ones the org pool, app access and limits allow (generations still
-        enforce all three)."""
+        ``media_type`` or one ``provider`` (its name in an id: ``"fal"``).
+        ``available=True`` leaves out the ones whose provider isn't set up.
+        ``all=True`` lists every model the gateway serves, not only the ones the
+        org pool, app access and limits allow (generations still enforce all
+        three)."""
         params: dict[str, str] = {}
         if media_type is not None:
             params["media_type"] = media_type
+        if provider is not None:
+            params["provider"] = provider
         if all:
             params["all"] = "true"
         if available:
@@ -1471,7 +1521,8 @@ class _AdminProvidersNamespace:
 
     def configure(self, name: str, **config: Any) -> Any:
         """Set ``api_key``, ``api_keys``, ``key_id``, ``key_secret``, ``api_base``,
-        ``model_mapping``, ``extra_headers``, ``options``, ``region`` or ``enabled``.
+        ``model_mapping``, ``extra_headers``, ``options``, ``region``,
+        ``credentials_extra`` or ``enabled``.
         This replaces the runtime config: a secret left out keeps its stored
         value, and every other field left out falls back to env/YAML. To change
         some fields and keep the rest, use :meth:`patch`."""
@@ -1484,7 +1535,8 @@ class _AdminProvidersNamespace:
         left out keeps its stored value. A secret (``api_key``, ``api_keys``,
         ``key_id``, ``key_secret``) left out or ``None`` keeps its stored value,
         and one sent as ``""`` removes it, so the env/YAML one applies again. A
-        map (``model_mapping``, ``extra_headers``) or ``options`` given replaces
+        map (``model_mapping``, ``extra_headers``, ``credentials_extra``) or
+        ``options`` given replaces
         the stored one whole. A 400 is an invalid config, a 404
         ``provider_not_found`` an unknown provider."""
         return self._c._request("PATCH", f"/v1/admin/providers/{_q(name)}", json=dict(fields))

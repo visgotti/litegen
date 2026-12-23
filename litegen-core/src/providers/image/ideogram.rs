@@ -6,12 +6,23 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Ideogram's free question about a key: the custom models it owns, which any
+/// key may ask. The account endpoints (`/v2/account/…`) answer only a key
+/// whose creator manages billing, and any other 404.
+/// @see <https://developer.ideogram.ai/openapi/ideogram-api-v1.json> (2026-12-23) — `GET /models`
+/// @see <https://developer.ideogram.ai/v2/ideogram-api/errors.md> (2026-12-23) — "Missing or invalid key | `401`"; "No access
+///   to the endpoint, model or custom model | `403`"; "Not enough balance, or a plan limit | `402`". A made-up key got 401
+///   "Access denied. Please verify your API Token is valid." (2026-12-23)
+pub(crate) const KEY_QUESTION: Question =
+    Question::get("Ideogram", "/models?scope=owned", |a| (a.status == 403).then(|| a.not_permitted("list custom models")));
 
 /// The Ideogram generation endpoint a catalog id is served by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -905,19 +916,8 @@ impl ImageProvider for IdeogramProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Ideogram provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult {
-            healthy: true,
-            message: "Ideogram provider configured".into(),
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -1978,5 +1978,30 @@ mod tests {
         let id = "ideogram/ideogram-vector-1";
         let err = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &extras_45(), &empty_materialized()).await.unwrap_err();
         assert!(!err.is_retryable() && err.to_string().contains("generation_id"), "{err:?}");
+    }
+
+    /// Both Ideogram adapters check a key by listing the custom models it owns,
+    /// which any key may ask ("Missing or invalid key | `401`"). The account
+    /// endpoints answer only a billing admin's key, and a 403 is about the
+    /// organization's access, not the key.
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v1.json> (2026-12-23) — `GET /models`
+    /// @see <https://developer.ideogram.ai/v2/ideogram-api/errors.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_listing_its_custom_models() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        reads(
+            &[image::<IdeogramProvider>(), video::<crate::providers::video::ideogram::IdeogramVideoProvider>()],
+            "GET /models?scope=owned",
+            ("api-key", "the-key"),
+            &[
+                (answer(200, json!({ "models": [] })), Accepted, ""),
+                // What a made-up key got on 2026-12-23.
+                (answer(401, json!({ "message": "Access denied. Please verify your API Token is valid." })), Refused, "Please verify your API Token is valid"),
+                (answer(403, json!({ "error": "Your organization has no access." })), Accepted, "may not list custom models"),
+                (answer(402, json!({ "error": "Insufficient funds", "reject_reason": "insufficient_funds" })), Accepted, "no credit: Insufficient funds"),
+            ],
+        )
+        .await;
     }
 }

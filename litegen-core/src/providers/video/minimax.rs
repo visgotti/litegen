@@ -5,12 +5,32 @@ use std::collections::HashMap;
 
 use crate::capabilities::{ModelSchema, ParamSpec};
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
+    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
     VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
+
+/// MiniMax's free question about a key: one of the account's video tasks, on
+/// the v2 API, whose HTTP status is "the real error code". The balance
+/// endpoint takes only an Admin Key.
+/// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-list.md> (2026-12-23) — "Authentication failed",
+///   401 `authorized_error`, whose words are those for a missing key; a made-up key got them (2026-12-23)
+/// @see <https://platform.minimax.io/docs/api-reference/admin/overview.md> (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("MiniMax", "/query/video_generation?page_num=1&page_size=1", |_| None);
+
+/// V2 sits beside v1 on the same host (`https://api.minimax.io/v2/...`).
+/// `api_base` carries the `/v1` suffix the v1 paths are relative to, so
+/// swap it for `/v2`; a base without one (a proxy, a test server) gets
+/// `/v2` appended.
+/// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md>
+///   Verbatim: "servers: - url: https://api.minimax.io" / "/v2/video_generation"
+pub(crate) fn v2_base(api_base: &str) -> String {
+    let base = api_base.trim_end_matches('/');
+    format!("{}/v2", base.strip_suffix("/v1").unwrap_or(base))
+}
 
 /// Vendor model ids served only by the V2 video API. Routing is by id so the
 /// v1 models' requests are untouched.
@@ -105,15 +125,9 @@ impl MiniMaxVideoProvider {
         V2_MODELS.contains(&Self::resolve_model(model_id))
     }
 
-    /// V2 sits beside v1 on the same host (`https://api.minimax.io/v2/...`).
-    /// `api_base` carries the `/v1` suffix the v1 paths are relative to, so
-    /// swap it for `/v2`; a base without one (a proxy, a test server) gets
-    /// `/v2` appended.
-    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md>
-    ///   Verbatim: "servers: - url: https://api.minimax.io" / "/v2/video_generation"
+    /// The v2 API beside the configured v1 base ([`v2_base`]).
     fn v2_base(&self) -> String {
-        let base = self.api_base().trim_end_matches('/');
-        format!("{}/v2", base.strip_suffix("/v1").unwrap_or(base))
+        v2_base(self.api_base())
     }
 
     /// A param's catalog default, for V2 body fields that are required
@@ -618,15 +632,8 @@ impl VideoProvider for MiniMaxVideoProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "MiniMax video provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "MiniMax video provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, &self.v2_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -1367,5 +1374,34 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    /// Both MiniMax adapters check a key by listing one of the account's video
+    /// tasks, on the v2 API whose HTTP status is "the real error code"; the
+    /// balance endpoint takes only an Admin Key.
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-list.md> (2026-12-23)
+    /// @see <https://platform.minimax.io/docs/api-reference/admin/overview.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_listing_one_video_task() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let error = |kind: &str, message: &str, status: &str| json!({ "type": "error", "error": { "type": kind, "message": message, "http_code": status }, "request_id": "r" });
+        reads(
+            &[image::<crate::providers::image::minimax::MiniMaxImageProvider>(), video::<MiniMaxVideoProvider>()],
+            "GET /v2/query/video_generation?page_num=1&page_size=1",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, json!({ "items": [], "total": 0 })), Accepted, ""),
+                // What a made-up key got on 2026-12-23: the words for a missing one.
+                (
+                    answer(401, error("authorized_error", "login fail: Please carry the API secret key in the 'Authorization' field of the request header (1004)", "401")),
+                    Refused,
+                    "login fail",
+                ),
+                (answer(402, error("insufficient_balance_error", "insufficient balance (1008)", "402")), Accepted, "no credit: insufficient balance"),
+                (answer(429, error("rate_limit_error", "rate limit, please retry later (1002)", "429")), Unknown, "HTTP 429"),
+            ],
+        )
+        .await;
     }
 }

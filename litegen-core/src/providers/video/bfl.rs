@@ -5,9 +5,9 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
-use crate::providers::image::bfl::{ending_message, read_poll, BflProvider, ENDINGS, RUNNING};
+use crate::providers::image::bfl::{ending_message, read_poll, BflProvider, ENDINGS, KEY_QUESTION, RUNNING};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig, VideoExtras,
+    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
     VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::proxy::materializer::{base64_data_uri, MaterializedRef, MaterializedRefForm, MaterializedRequest};
@@ -400,13 +400,8 @@ impl VideoProvider for BflVideoProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        let healthy = self.is_configured();
-        HealthCheckResult {
-            healthy,
-            message: if healthy { "BFL Video provider configured" } else { "BFL Video provider not configured" }.into(),
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 

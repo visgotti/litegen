@@ -179,8 +179,8 @@ impl Materializer {
         // A generation reference is read back into bytes by the handler, which
         // holds the storage and the caller's access, before this runs.
         match (r.kind, target) {
-            (RefImageKind::Generation, _) => Err(MaterializeError::Ref(format!(
-                "reference '{}' names a generation that was not read before materialising", r.value
+            (RefImageKind::Generation | RefImageKind::Upload, _) => Err(MaterializeError::Ref(format!(
+                "reference '{}' names a stored file that was not read before materialising", r.value
             ))),
             (RefImageKind::Url, RefProviderFormat::Url) => Ok(MaterializedRefForm::Url(r.value)),
             (RefImageKind::Base64, RefProviderFormat::Base64) => {
@@ -267,7 +267,7 @@ impl Materializer {
 /// Maximum size of a server-side reference-image fetch. The URL is caller-
 /// supplied, so an unbounded `resp.bytes()` would let a hostile or misbehaving
 /// host stream an arbitrarily large body straight into memory.
-const MAX_REF_IMAGE_BYTES: usize = 20 * 1024 * 1024; // 20 MiB
+pub(crate) const MAX_REF_IMAGE_BYTES: usize = 20 * 1024 * 1024; // 20 MiB
 
 /// Read a response body into memory, aborting once it exceeds `max_bytes`.
 ///

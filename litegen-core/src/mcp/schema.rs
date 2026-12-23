@@ -175,9 +175,10 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
         // its own context: it names the image, and MCP reads it.
         for (name, what) in [
             ("image_generation_id", "The image to segment, by the id of the LiteGen generation that made it."),
+            ("image_upload_id", "The image to segment, by the id of an upload its file was sent to (create_upload)."),
             ("image_url", "The image to segment, by its public http(s) URL."),
         ] {
-            props.insert(name.into(), json!({ "type": "string", "description": format!("{what} Give exactly one of image_generation_id, image_url and image.") }));
+            props.insert(name.into(), json!({ "type": "string", "description": format!("{what} Give exactly one of image_generation_id, image_upload_id, image_url and image.") }));
             plan.local.push(name.into());
         }
         required.retain(|r| r != "image");

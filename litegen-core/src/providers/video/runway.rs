@@ -8,7 +8,7 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::image::runway::{cancel_task, runway_uri, submit_task, RUNWAY_VERSION};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
+    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
     CancelOutcome, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
@@ -753,19 +753,8 @@ impl VideoProvider for RunwayProvider {
         cancel_task(task(reqwest::Method::GET)?, task(reqwest::Method::DELETE)?).await
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Runway provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult {
-            healthy: true,
-            message: "Runway provider configured".into(),
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::runway::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.api_key()).await
     }
 }
 

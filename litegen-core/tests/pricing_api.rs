@@ -186,8 +186,17 @@ async fn a_text_to_video_request_with_no_prompt_is_refused_before_it_is_quoted_o
 
 /// Whether each vendor that takes a `last_frame` ends a clip on it only after
 /// a first frame, with what says so. A vendor not listed fails the test: a
-/// new row with a `last_frame` role needs this decided.
+/// new row with a `last_frame` role needs this decided. A row listed by its id,
+/// first, is the exception on a hub that resells several makers' models.
 const LAST_FRAME_NEEDS_A_FIRST: &[(&str, bool, &str)] = &[
+    ("fal/happy-wan", false, "fal's alibaba/happy-wan/image-to-video: \"Happy Wan generates video from a first frame, a last frame, or both\""),
+    ("fal/happy-wan-prime", false, "fal's alibaba/happy-wan/prime/image-to-video: \"generates video from a first frame, a last frame, or both\""),
+    ("fal/minimax-h3", false, "fal's minimax/h3/image-to-video, `end_image_url`: \"It may be provided alone for end-only keyframe generation\""),
+    ("fal/minimax-h3-max", false, "fal's minimax/h3-max/image-to-video, `end_image_url`: the same words"),
+    ("fal/minimax-h3-max-turbo", false, "fal's minimax/h3-max-turbo/image-to-video, `end_image_url`: the same words"),
+    ("alibaba/happywan", false, "HappyWan's \"Last-frame-to-video\" sends a `last_frame` alone"),
+    ("alibaba/happywan-prime", false, "HappyWan's page, for both its models"),
+    ("alibaba", true, "Wan 3.0: \"Only the following specific material combinations are supported\", a last frame alone not among them; Wan 2.7 and PixVerse V6 name the same two"),
     ("bytedance", true, "bytedance.rs: \"needs a first_frame to go with a last_frame\" (\"Two image_url objects must be provided\")"),
     ("fal", true, "fal.rs `route`: \"a last frame needs a first frame\""),
     ("ideogram", true, "ideogram.rs: \"a last frame needs a first frame\" (\"An end image needs a first frame.\")"),
@@ -201,6 +210,7 @@ const LAST_FRAME_NEEDS_A_FIRST: &[(&str, bool, &str)] = &[
     ("bfl", false, "FLUX 3's `[seconds, image]` pairs: \"each image becomes the frame at that second\", so a last frame alone is one pair at the end"),
     ("luma", false, "Luma's keyframes: frame0 and frame1, each optional"),
     ("minimax", false, "MiniMax first-last-frame: \"required: - model - last_frame_image\"; V2 (H3): \"Image-to-video, last frame: `text` + 1 `image_url` (`role=last_frame`).\""),
+    ("xai", false, "Grok Imagine Video 1.5: \"`last_frame` only | Pinned last frame. The model generates the opening and lands on the pinned image.\""),
     ("mock", false, "the mock adapter makes either"),
 ];
 
@@ -233,7 +243,8 @@ async fn a_last_frame_without_a_first_is_refused_before_it_is_quoted_or_reserved
         .map(|m| {
             let needs = LAST_FRAME_NEEDS_A_FIRST
                 .iter()
-                .find(|(vendor, ..)| *vendor == m.provider)
+                .find(|(row, ..)| *row == m.id)
+                .or_else(|| LAST_FRAME_NEEDS_A_FIRST.iter().find(|(vendor, ..)| *vendor == m.provider))
                 .unwrap_or_else(|| panic!("{} takes a last_frame: say whether {} needs a first frame with it", m.id, m.provider));
             (m.id.clone(), needs.1)
         })
@@ -409,6 +420,156 @@ async fn a_direct_vendors_two_field_rule_is_refused_at_the_quote_in_its_words() 
         }
     }
     assert!(wrong.is_empty(), "{} of {} answered otherwise:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+    assert_eq!(db.get_request_logs(1, 100).await.unwrap().0.len(), 0, "nothing billed or logged as a failed generation");
+    assert_eq!(db.count_generations(None).await.unwrap(), 0, "nothing reserved or stored");
+}
+
+/// xAI (Grok Imagine): the quote is xAI's price for the request asked for, each
+/// image it carries included, and what xAI can't make is refused at the quote
+/// and at the generation alike, before anything is reserved or sent.
+/// @see <https://docs.grok.com/developers/models/grok-imagine-video-1.5> (2026-12-23)
+/// @see <https://docs.grok.com/developers/models/grok-imagine-image-2.0> (2026-12-23)
+#[tokio::test]
+async fn an_xai_request_is_quoted_at_xais_price_or_refused_before_anything_is_reserved() {
+    use base64::Engine;
+    let dir = tempfile::tempdir().unwrap().keep();
+    let (app, db) = harness::app_with(&dir, |cfg| {
+        cfg.providers.insert("xai".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
+    })
+    .await;
+    let png = base64::engine::general_purpose::STANDARD.encode(litegen::providers::image::visual_mock::generate_visual_image_png("a frame"));
+    let image = |role: &str| json!({ "type": "base64", "value": png, "role": role });
+    let keyframe = |at: f64| json!({ "type": "base64", "value": png, "role": "keyframe", "time_s": at });
+    let prompt = "a lighthouse at dusk";
+    for (media, body, usd) in [
+        ("images", json!({ "model": "xai/grok-imagine-image-2.0", "prompt": prompt }), 0.04),
+        (
+            "images",
+            json!({ "model": "xai/grok-imagine-image-2.0", "prompt": prompt, "quality": "medium", "resolution": "2K", "aspect_ratio": "5:2", "reference_images": [image("init"), image("init")] }),
+            0.10,
+        ),
+        ("images", json!({ "model": "xai/grok-imagine-image", "prompt": prompt, "resolution": "2K", "reference_images": [image("init")] }), 0.022),
+        ("videos", json!({ "model": "xai/grok-imagine-video-1.5", "prompt": prompt }), 0.64),
+        (
+            "videos",
+            json!({ "model": "xai/grok-imagine-video-1.5", "prompt": prompt, "duration_seconds": 15, "resolution": "720p", "reference_images": vec![image("reference"); 14] }),
+            2.24,
+        ),
+        // A keyframe at each end and one between: three images.
+        (
+            "videos",
+            json!({ "model": "xai/grok-imagine-video-1.5", "prompt": prompt, "duration_seconds": 5, "reference_images": [keyframe(0.0), keyframe(2.5), keyframe(5.0)] }),
+            0.43,
+        ),
+        ("videos", json!({ "model": "xai/grok-imagine-video-1.5", "prompt": prompt, "reference_images": [image("last_frame")] }), 0.65),
+        ("videos", json!({ "model": "xai/grok-imagine-video-1.5-lite", "resolution": "1080p", "reference_images": [image("first_frame")] }), 1.13),
+        ("videos", json!({ "model": "xai/grok-imagine-video", "prompt": prompt, "resolution": "720p", "reference_images": vec![image("reference"); 7] }), 0.574),
+    ] {
+        let (s, quote) = post(&app, &format!("/v1/{media}/cost"), body.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{}: {quote}", body["model"]);
+        let got = quote["total_cost_usd"].as_f64().unwrap();
+        assert!(close(got, usd), "{} {}: {got} (want {usd})", body["model"], body["resolution"]);
+    }
+    for (media, body, code, words) in [
+        (
+            "images",
+            json!({ "model": "xai/grok-imagine-image-2.0", "prompt": prompt, "aspect_ratio": "16:9", "reference_images": [image("init")] }),
+            "request_unsupported",
+            "xai/grok-imagine-image-2.0 keeps a single image's framing: an aspect_ratio needs at least 2 images",
+        ),
+        (
+            "videos",
+            json!({ "model": "xai/grok-imagine-video-1.5", "prompt": prompt, "resolution": "1080p", "reference_images": [image("reference")] }),
+            "request_unsupported",
+            "xai/grok-imagine-video-1.5: makes at most 720p with reference images, voices, a last frame or keyframes",
+        ),
+        (
+            "videos",
+            json!({ "model": "xai/grok-imagine-video", "prompt": prompt, "duration_seconds": 12, "reference_images": [image("reference")] }),
+            "request_unsupported",
+            "xai/grok-imagine-video: makes at most 10 s with reference images",
+        ),
+        ("videos", json!({ "model": "xai/grok-imagine-video-1.5-lite" }), "prompt_required", "makes text-to-video from a prompt"),
+        (
+            "videos",
+            json!({ "model": "xai/grok-imagine-video", "prompt": prompt, "reference_images": [image("first_frame"), image("reference")] }),
+            "ref_role_conflict",
+            "first_frame",
+        ),
+    ] {
+        for at in ["cost", "generations"] {
+            let (s, resp) = post(&app, &format!("/v1/{media}/{at}"), body.clone()).await;
+            assert_eq!((s, resp["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some(code)), "{} at {at}: {resp}", body["model"]);
+            assert!(resp["error"]["message"].as_str().unwrap_or_default().contains(words), "{} at {at}: {resp}", body["model"]);
+        }
+    }
+    assert_eq!(db.get_request_logs(1, 100).await.unwrap().0.len(), 0, "nothing billed or logged as a failed generation");
+    assert_eq!(db.count_generations(None).await.unwrap(), 0, "nothing reserved or stored");
+}
+
+/// Alibaba Model Studio: the quote is the Singapore region's price for the
+/// request asked for, the images Qwen-Image 3.0 is given and the tier an exact
+/// size falls in included, and what Alibaba can't make is refused at the quote and
+/// at the generation alike, before anything is reserved or sent.
+/// @see <https://www.alibabacloud.com/help/en/model-studio/model-pricing> (2026-12-23)
+#[tokio::test]
+async fn an_alibaba_request_is_quoted_at_alibabas_price_or_refused_before_anything_is_reserved() {
+    use base64::Engine;
+    let dir = tempfile::tempdir().unwrap().keep();
+    let (app, db) = harness::app_with(&dir, |cfg| {
+        cfg.providers.insert("alibaba".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
+    })
+    .await;
+    let png = base64::engine::general_purpose::STANDARD.encode(litegen::providers::image::visual_mock::generate_visual_image_png("a frame"));
+    let images = |roles: &[&str]| -> serde_json::Value { roles.iter().map(|role| json!({ "type": "base64", "value": png, "role": role })).collect() };
+    let ask = |model: &str, roles: &[&str], fields: serde_json::Value| {
+        let mut body = json!({ "model": format!("alibaba/{model}"), "prompt": "a lighthouse at dusk", "reference_images": images(roles) });
+        body.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        body
+    };
+    for (media, body, usd) in [
+        ("images", ask("qwen-image-3.0-pro", &[], json!({})), 0.04),
+        ("images", ask("qwen-image-3.0-pro", &["init", "init"], json!({ "resolution": "2K", "aspect_ratio": "21:9" })), 0.081),
+        // 2,250,000 pixels at most are the lower tier: 2.10 and 2.30 megapixels.
+        ("images", ask("qwen-image-3.0-pro", &[], json!({ "size": "2048x1024" })), 0.04),
+        ("images", ask("qwen-image-3.0-pro", &[], json!({ "size": "1920x1200" })), 0.075),
+        ("images", ask("qwen-image-3.0", &["init", "init", "init"], json!({ "resolution": "2K" })), 0.039),
+        ("images", ask("wan2.7-image-pro", &[], json!({ "resolution": "4K" })), 0.075),
+        ("images", ask("z-image-turbo", &[], json!({ "extra": { "prompt_extend": true } })), 0.03),
+        ("images", ask("vidu-image", &["init"], json!({ "resolution": "4K" })), 0.24),
+        ("videos", ask("happywan", &[], json!({})), 1.0),
+        ("videos", ask("happywan-prime", &[], json!({ "duration_seconds": 45, "resolution": "4K", "extra": { "dynamic_range": "hdr" } })), 26.55),
+        ("videos", ask("wan3.0-video", &["first_frame", "last_frame"], json!({ "duration_seconds": 30, "audio": false })), 6.0),
+        ("videos", ask("happyhorse-1.1", &["reference"; 9], json!({ "duration_seconds": 15, "resolution": "480P" })), 1.05),
+        ("videos", ask("wan2.7-video", &["first_frame", "reference", "reference"], json!({ "duration_seconds": 15, "resolution": "720P" })), 1.5),
+        ("videos", ask("pixverse-v6", &["first_frame", "last_frame"], json!({ "duration_seconds": 10, "resolution": "1080P", "audio": true })), 1.03),
+        ("videos", ask("viduq3-mix", &["reference"], json!({ "duration_seconds": 16, "resolution": "1080P" })), 2.32),
+        ("videos", ask("viduq2-pro-fast", &["first_frame"], json!({ "duration_seconds": 10, "resolution": "1080P" })), 0.32),
+    ] {
+        let (s, quote) = post(&app, &format!("/v1/{media}/cost"), body.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{}: {quote}", body["model"]);
+        let got = quote["total_cost_usd"].as_f64().unwrap();
+        assert!(close(got, usd), "{} {}: {got} (want {usd})", body["model"], body["resolution"]);
+    }
+    let chinese = "猫".repeat(2501);
+    for (media, body, code, words) in [
+        ("images", ask("qwen-image-3.0", &["init"], json!({ "extra": { "prompt_extend_mode": "agent" } })), "request_unsupported", "prompt_extend_mode agent is for text-to-image only"),
+        ("images", ask("wan2.7-image-pro", &["init"], json!({ "resolution": "4K" })), "request_unsupported", "with images it makes at most 2048x2048 pixels"),
+        ("images", ask("z-image-turbo", &[], json!({ "size": "1024x1024", "aspect_ratio": "1:1" })), "request_unsupported", "send an exact size, or resolution and/or aspect_ratio"),
+        ("videos", ask("happywan-prime", &[], json!({ "extra": { "dynamic_range": "hdr" } })), "request_unsupported", "dynamic_range hdr needs resolution 4K"),
+        ("videos", ask("happywan-prime", &["first_frame"], json!({ "resolution": "4K", "aspect_ratio": "16:9" })), "request_unsupported", "with a frame it makes no 16:9 at 4K"),
+        ("videos", ask("happyhorse-1.1", &[], json!({ "prompt": chinese })), "request_unsupported", "a Chinese one counts as two"),
+        ("videos", ask("pixverse-v6", &["reference"], json!({ "prompt": "a".repeat(2049) })), "request_unsupported", "at most 2048 characters"),
+        ("videos", ask("wan3.0-video", &["last_frame"], json!({})), "ref_role_required", "first_frame"),
+        ("videos", ask("happyhorse-1.1", &["first_frame", "reference"], json!({})), "ref_role_conflict", "first_frame"),
+        ("videos", ask("happywan", &[], json!({ "prompt": "" })), "prompt_required", "makes text-to-video from a prompt"),
+    ] {
+        for at in ["cost", "generations"] {
+            let (s, resp) = post(&app, &format!("/v1/{media}/{at}"), body.clone()).await;
+            assert_eq!((s, resp["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some(code)), "{} at {at}: {resp}", body["model"]);
+            assert!(resp["error"]["message"].as_str().unwrap_or_default().contains(words), "{} at {at}: {resp}", body["model"]);
+        }
+    }
     assert_eq!(db.get_request_logs(1, 100).await.unwrap().0.len(), 0, "nothing billed or logged as a failed generation");
     assert_eq!(db.count_generations(None).await.unwrap(), 0, "nothing reserved or stored");
 }

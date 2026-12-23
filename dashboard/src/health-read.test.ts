@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LiteGenAPIError, type HealthResponse } from '@litegen/sdk';
-import { readHealth } from './health-read';
+import { providerBadge, readHealth } from './health-read';
 
 // `GET /health` answers 200 when every provider checked healthy and 503 with
 // the same body when one did not (FU-HEALTH503; the binary's own 503, F3's
@@ -11,10 +11,10 @@ const DEGRADED: HealthResponse = {
   status: 'degraded',
   providers: [
     {
-      provider: 'openai', modality: 'image', healthy: false, latency_ms: 1, last_checked: '2026-11-13T15:51:25.003609Z',
-      message: 'OpenAI health check failed: error sending request for url (http://127.0.0.1:9/models)',
+      provider: 'openai', modality: 'image', healthy: false, key: 'unknown', latency_ms: 1, last_checked: '2026-11-13T15:51:25.003609Z',
+      message: "OpenAI couldn't be reached, so the key wasn't checked: Connection refused (os error 61)",
     },
-    { provider: 'mock', modality: 'image', healthy: true, message: 'Mock provider ready', latency_ms: 0, last_checked: '2026-11-13T15:51:25.003609Z' },
+    { provider: 'mock', modality: 'image', healthy: true, key: 'accepted', message: 'Mock provider ready', latency_ms: 0, last_checked: '2026-11-13T15:51:25.003609Z' },
   ],
   cache: { enabled: false, entries: 0 },
 };
@@ -31,6 +31,15 @@ function answering(status: number, body: unknown) {
   };
   return { options: { baseUrl: 'http://gw.test', fetch, onError }, asked, onError };
 }
+
+describe("a provider's badge", () => {
+  it('tells a refused key from a vendor that could not be asked', () => {
+    expect(providerBadge({ key: 'accepted' })).toEqual({ tone: 'healthy', text: 'healthy' });
+    expect(providerBadge({ key: 'refused' })).toEqual({ tone: 'unhealthy', text: 'key refused' });
+    // An outage, a timeout or a proxy that doesn't route the check says nothing about the key.
+    expect(providerBadge({ key: 'unknown' })).toEqual({ tone: 'pending', text: 'not checked' });
+  });
+});
 
 describe('reading /health', () => {
   it('takes the body of a 503 (a provider down) as the answer, not an error', async () => {

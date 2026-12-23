@@ -23,7 +23,7 @@ use tower::ServiceExt;
 const IMPORT: &str = "/v1/admin/providers/import-keys";
 
 /// Every secret the test files hold. None may ever be seen again.
-const SECRETS: [&str; 7] = [
+const SECRETS: [&str; 9] = [
     "sk-openai-first-1111aaaa",
     "sk-openai-second-2222bbbb",
     "fal-id-7777:fal-secret-3333cccc",
@@ -31,6 +31,8 @@ const SECRETS: [&str; 7] = [
     "bedrock-secret-5555dddd",
     "sk_live_stripe_6666eeee",
     "broken-line-secret-8888ffff",
+    "bfl-good-key-1212eeee",
+    "bfl-bad-key-3434abcd",
 ];
 
 fn assert_no_secret(what: &str, text: &str) {
@@ -93,8 +95,17 @@ impl Gateway {
         (status, String::from_utf8_lossy(&bytes).to_string())
     }
 
-    /// An import with the master key: its status and answer, which holds no key.
-    async fn import(&self, body: Value) -> (StatusCode, Value) {
+    /// An import with the master key: its status and answer, which holds no
+    /// key. The vendors aren't asked about the made-up keys unless `body` says so.
+    async fn import(&self, mut body: Value) -> (StatusCode, Value) {
+        if body.get("check").is_none() {
+            body["check"] = json!(false);
+        }
+        self.import_as_sent(body).await
+    }
+
+    /// [`Self::import`], with nothing added to `body`.
+    async fn import_as_sent(&self, body: Value) -> (StatusCode, Value) {
         let (status, text) = self.call("POST", IMPORT, MASTER_KEY, Some(body)).await;
         assert_no_secret("the answer", &text);
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
@@ -391,6 +402,39 @@ async fn half_a_key_pair_and_unreadable_lines_are_reported_without_their_text() 
     assert_eq!(outcome(&answer, "openai")["status"], "imported", "the good lines still count: {answer}");
 }
 
+/// Some vendors need to know more than the key: Alibaba's flagship runs only
+/// on the workspace the key belongs to. A file that names it imports it with
+/// the key, from a `.env` or a litegen.yaml, and it can be set on its own.
+#[tokio::test]
+async fn what_a_vendor_needs_beside_the_key_comes_with_it() {
+    let g = Gateway::new(&["keys"]).await;
+    let file = g.write("keys/.env", "DASHSCOPE_API_KEY=sk-openai-first-1111aaaa\nDASHSCOPE_WORKSPACE=llm-first1\nDASHSCOPE_REGION=eu-central-1\n");
+    let (status, answer) = g.import(json!({ "file": file })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let alibaba = outcome(&answer, "alibaba");
+    assert_eq!(alibaba["variables"], json!(["DASHSCOPE_API_KEY", "DASHSCOPE_REGION", "DASHSCOPE_WORKSPACE"]), "{answer}");
+    let view = g.provider("alibaba").await;
+    assert_eq!((&view["credentials_extra"], &view["region"]), (&json!({ "workspace_id": "llm-first1" }), &json!("eu-central-1")), "{view}");
+
+    // The same key in another workspace is a change; one with none is not.
+    let yaml = g.write("keys/litegen.yaml", "providers:\n  alibaba:\n    api_key: sk-openai-first-1111aaaa\n    credentials_extra:\n      workspace_id: llm-second2\n");
+    let (_, answer) = g.import(json!({ "file": yaml, "overwrite": true })).await;
+    assert_eq!(outcome(&answer, "alibaba")["status"], "replaced", "{answer}");
+    assert_eq!(g.provider("alibaba").await["credentials_extra"], json!({ "workspace_id": "llm-second2" }));
+    let bare = g.write("keys/bare.env", "DASHSCOPE_API_KEY=sk-openai-first-1111aaaa\n");
+    let (_, answer) = g.import(json!({ "file": bare, "overwrite": true })).await;
+    assert_eq!(outcome(&answer, "alibaba")["status"], "unchanged", "{answer}");
+
+    let patch = async |body: Value| {
+        let (status, text) = g.call("PATCH", "/v1/admin/providers/alibaba", MASTER_KEY, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        serde_json::from_str::<Value>(&text).unwrap()["credentials_extra"].clone()
+    };
+    assert_eq!(patch(json!({ "enabled": true })).await, json!({ "workspace_id": "llm-second2" }), "left out, it stays");
+    assert_eq!(patch(json!({ "credentials_extra": { "workspace_id": "llm-third3" } })).await, json!({ "workspace_id": "llm-third3" }));
+    assert_eq!(patch(json!({ "credentials_extra": null })).await, json!({}));
+}
+
 /// litegen's own config file, whose keys move into the database, and a JSON
 /// object of variables.
 #[tokio::test]
@@ -480,6 +524,7 @@ async fn an_agent_imports_a_key_over_mcp_then_generates_with_it() {
     let openai_models = |r: &Value| r["structuredContent"]["data"].as_array().unwrap().iter().filter(|m| m["provider"] == "openai").count();
 
     assert_eq!(openai_models(&ai.call("list_models", json!({})).await), 0, "no OpenAI key yet");
+    // The stand-in has no answer to the check, which stops nothing.
     let imported = admin.call("import_provider_keys", json!({})).await;
     assert!(!imported["isError"].as_bool().unwrap_or(false), "{imported}");
     assert_no_secret("the tool result", &imported.to_string());
@@ -492,8 +537,8 @@ async fn an_agent_imports_a_key_over_mcp_then_generates_with_it() {
     assert_no_secret("the generation", &made.to_string());
 }
 
-/// After an import the agent checks the keys. A vendor that refuses one is
-/// the report's news, not a failed tool call: the agent reads which it was.
+/// A key can go bad after its import. A vendor that refuses one is the health
+/// report's news, not a failed tool call: the agent reads which it was.
 #[tokio::test]
 async fn an_agent_reads_which_imported_key_a_vendor_refuses() {
     let vendor = wiremock::MockServer::start().await;
@@ -505,14 +550,116 @@ async fn an_agent_reads_which_imported_key_a_vendor_refuses() {
     g.write("keys.env", &format!("OPENAI_API_KEY=sk-openai-first-1111aaaa\nOPENAI_API_BASE={}\n", vendor.uri()));
     let key = mcp_support::create_key(&g.app, "read,admin").await;
     let admin = Mcp::new(&g.app, "/admin/mcp").bearer(&key);
-    admin.call("import_provider_keys", json!({})).await;
+    admin.call("import_provider_keys", json!({ "check": false })).await;
 
     let health = admin.call("get_provider_health", json!({})).await;
     assert!(!health["isError"].as_bool().unwrap_or(false), "{health}");
     let report = &health["structuredContent"];
     assert_eq!(report["status"], "degraded", "{health}");
     let openai: Vec<&Value> = report["providers"].as_array().unwrap().iter().filter(|p| p["name"] == "openai" || p["provider"] == "openai").collect();
-    assert!(!openai.is_empty() && openai.iter().all(|p| p["healthy"] == false), "{report}");
-    assert!(report["providers"].as_array().unwrap().iter().any(|p| p["healthy"] == true), "the mock provider is fine: {report}");
+    assert!(!openai.is_empty() && openai.iter().all(|p| p["healthy"] == false && p["key"] == "refused"), "{report}");
+    let mock = |p: &Value| p["healthy"] == true && p["key"] == "accepted";
+    assert!(report["providers"].as_array().unwrap().iter().any(mock), "the mock provider is fine: {report}");
     assert_no_secret("the report", &health.to_string());
+
+    // A vendor that can't be asked has said nothing about the key.
+    vendor.reset().await;
+    wiremock::Mock::given(wiremock::matchers::any()).respond_with(wiremock::ResponseTemplate::new(502)).mount(&vendor).await;
+    let health = admin.call("get_provider_health", json!({})).await;
+    let openai: Vec<&Value> =
+        health["structuredContent"]["providers"].as_array().unwrap().iter().filter(|p| p["provider"] == "openai").collect();
+    assert!(!openai.is_empty() && openai.iter().all(|p| p["healthy"] == false && p["key"] == "unknown"), "{health}");
+}
+
+// ─── Asking the vendor ───────────────────────────────────────────────────────
+
+const GOOD: &str = "bfl-good-key-1212eeee";
+const BAD: &str = "bfl-bad-key-3434abcd";
+
+/// BFL, standing in for any vendor: its free credits call takes [`GOOD`] and
+/// refuses any other key in its own words. Nothing else is there to call.
+async fn bfl() -> wiremock::MockServer {
+    use wiremock::matchers::{header, method, path};
+    let vendor = wiremock::MockServer::start().await;
+    let credits = || wiremock::Mock::given(method("GET")).and(path("/v1/credits"));
+    credits().and(header("x-key", GOOD)).respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({ "credits": 12.5 }))).mount(&vendor).await;
+    credits()
+        .respond_with(wiremock::ResponseTemplate::new(403).set_body_json(json!({ "detail": "Not authenticated" })))
+        .with_priority(9)
+        .mount(&vendor)
+        .await;
+    vendor
+}
+
+fn bfl_file(keys: &str, base: &str) -> String {
+    format!("providers:\n  bfl:\n    {keys}\n    api_base: {base}\n")
+}
+
+async fn asked(vendor: &wiremock::MockServer) -> usize {
+    vendor.received_requests().await.unwrap().len()
+}
+
+/// The vendor sees each key before it is stored, with a request that costs
+/// nothing, and one it refuses never replaces a key that works.
+#[tokio::test]
+async fn an_import_asks_the_vendor_and_keeps_a_refused_key_out() {
+    let vendor = bfl().await;
+    let g = Gateway::new(&["keys.yaml"]).await;
+    g.write("keys.yaml", &bfl_file(&format!("api_key: {GOOD}"), &vendor.uri()));
+    let (s, done) = g.import_as_sent(json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{done}");
+    let bfl = outcome(&done, "bfl");
+    assert_eq!((bfl["status"].as_str(), bfl["vendor"]["verdict"].as_str()), (Some("imported"), Some("accepted")), "{bfl}");
+    assert!(bfl["vendor"]["message"].as_str().unwrap().contains("BFL accepted the key"), "{bfl}");
+    assert_eq!(asked(&vendor).await, 1, "one question, and asked by default");
+
+    g.write("keys.yaml", &bfl_file(&format!("api_key: {BAD}"), &vendor.uri()));
+    for dry_run in [true, false] {
+        let (_, done) = g.import_as_sent(json!({ "overwrite": true, "dry_run": dry_run })).await;
+        let bfl = outcome(&done, "bfl");
+        assert_eq!((bfl["status"].as_str(), bfl["vendor"]["verdict"].as_str(), bfl["key_hint"].as_str()), (Some("refused"), Some("refused"), Some("…abcd")), "{bfl}");
+        assert!(bfl["vendor"]["message"].as_str().unwrap().contains("Not authenticated"), "the vendor's own words: {bfl}");
+        assert!(bfl["detail"].as_str().unwrap().contains("check: false"), "how to store it anyway: {bfl}");
+        assert_eq!(g.provider("bfl").await["key_hint"], "…eeee", "the key that works stays");
+    }
+
+    // Another key is kept either way, and the vendor's view of it helps decide.
+    let (_, kept) = g.import_as_sent(json!({})).await;
+    assert_eq!((outcome(&kept, "bfl")["status"].as_str(), outcome(&kept, "bfl")["vendor"]["verdict"].as_str()), (Some("kept"), Some("refused")), "{kept}");
+
+    let before = asked(&vendor).await;
+    let (_, forced) = g.import_as_sent(json!({ "overwrite": true, "check": false })).await;
+    assert_eq!((outcome(&forced, "bfl")["status"].as_str(), outcome(&forced, "bfl").get("vendor")), (Some("replaced"), None), "{forced}");
+    assert_eq!(asked(&vendor).await, before, "nobody was asked");
+}
+
+/// A vendor that can't be reached says nothing about a key, so it stops no
+/// import; the answer says it wasn't checked.
+#[tokio::test]
+async fn a_vendor_that_cannot_be_asked_stops_nothing() {
+    let g = Gateway::new(&["keys.yaml"]).await;
+    g.write("keys.yaml", &bfl_file(&format!("api_key: {GOOD}"), "http://127.0.0.1:1"));
+    let (_, done) = g.import_as_sent(json!({})).await;
+    let bfl = outcome(&done, "bfl");
+    assert_eq!((bfl["status"].as_str(), bfl["vendor"]["verdict"].as_str()), (Some("imported"), Some("unknown")), "{bfl}");
+    assert_eq!(g.provider("bfl").await["key_hint"], "…eeee");
+}
+
+/// A pool is stored whole, so each of its keys is asked about: one bad key
+/// would fail a share of the requests long after the import.
+#[tokio::test]
+async fn every_key_of_a_pool_is_asked_about() {
+    let vendor = bfl().await;
+    let g = Gateway::new(&["keys.yaml"]).await;
+    g.write("keys.yaml", &bfl_file(&format!("api_keys: \"{GOOD}:3,{BAD}:1\""), &vendor.uri()));
+    let (_, done) = g.import_as_sent(json!({})).await;
+    let bfl = outcome(&done, "bfl");
+    assert_eq!(bfl["status"], "refused", "{bfl}");
+    let said = bfl["vendor"]["message"].as_str().unwrap();
+    assert!(said.contains("1 of 2 keys") && said.contains("…abcd"), "which one: {said}");
+    assert_eq!(asked(&vendor).await, 2);
+
+    g.write("keys.yaml", &bfl_file(&format!("api_keys: \"{GOOD}:3\""), &vendor.uri()));
+    let (_, done) = g.import_as_sent(json!({})).await;
+    assert_eq!((outcome(&done, "bfl")["status"].as_str(), outcome(&done, "bfl")["vendor"]["verdict"].as_str()), (Some("imported"), Some("accepted")), "{done}");
 }

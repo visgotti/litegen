@@ -172,7 +172,7 @@ explain each one in more depth.
    cheap and must never panic.
 7. **Build every URL from `api_base()`.** One function returns
    `config.api_base` when it is set, and otherwise the vendor's documented
-   production base. Build submit, poll, upload and health-check URLs from it.
+   production base. Build submit, poll, upload and key-check URLs from it.
    Use URLs the vendor hands back (`polling_url`, `status_url`, signed
    downloads) as given. Operators point `api_base` at regional hosts (MiniMax
    `.io` vs `.com`, BytePlus vs Volcengine) and at proxies, and tests point it
@@ -296,6 +296,18 @@ explain each one in more depth.
 18. **Propagate traces.** Wrap every outbound request builder in
     `crate::providers::inject_trace_headers(...)`.
 
+### The key check
+
+19. **Say whether the vendor takes the key.** `check_key()` has no default, so
+    every adapter has one: a single request that needs the key, costs nothing
+    and can't start a job. `GET /health` reports its answer (`key`, and
+    `healthy` when the key was accepted), and the key import doesn't store a
+    key that reads as `Refused`. So a wrong `Refused` keeps a good key out, and
+    a wrong `Accepted` hides a bad one until someone's generation fails. Write
+    one question per vendor, which its adapters share. How to pick the request
+    and read the answer is in `references/auth-and-credentials.md`,
+    [The key check](references/auth-and-credentials.md#the-key-check).
+
 ## Testing and verification
 
 The following is required every time. Templates and commands are in
@@ -307,7 +319,9 @@ The following is required every time. Templates and commands are in
   - every outbound field name and value, with absent fields asserted
     non-vacuously;
   - ref encoding, response parsing, and every error envelope;
-  - for async families, every status mapping.
+  - for async families, every status mapping;
+  - the key check: an accepted key, a refused one in the vendor's own words,
+    and a vendor that can't be reached (`key_check::testing::reads`).
 - A test that iterates the catalog, tying the adapter's resolution table to
   the YAML rows.
 - Conformance facts in `litegen-core/tests/catalog_conformance.rs`. 3D facts

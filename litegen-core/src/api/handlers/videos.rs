@@ -624,6 +624,10 @@ async fn resolve_source_video(
             let vendor_job = own.then(|| gen.provider_job_id.clone()).flatten();
             (bytes, ct, vendor_job)
         }
+        SourceKind::Upload => {
+            let bytes = super::uploads::read(state, key_ctx, &src.value).await.map_err(refuse)?;
+            (bytes, video_content_type(src.format.as_deref()), None)
+        }
         SourceKind::Base64 => {
             use base64::Engine;
             let b64 = src.value.split_once(";base64,").map(|(_, b)| b).unwrap_or(&src.value);

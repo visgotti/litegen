@@ -5,20 +5,25 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRequest, MaterializedRefForm};
+use crate::proxy::materializer::{sniff_image_mime, MaterializedRequest, MaterializedRefForm};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageJobPoll,
     ImageProvider, ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask, build_cost_estimate,
 };
-use crate::providers::model3d::download::{fetch_asset, AssetError};
-use crate::providers::model3d::fal::{needs_retry, platform_key_check, transient, QueueReply, DEFAULT_QUEUE_BASE};
+use crate::providers::model3d::fal::{needs_retry, queue_app, same_origin_url, transient, QueueReply, DEFAULT_QUEUE_BASE};
 use crate::types::*;
 
-/// fal's synchronous host, where images run.
+mod resold;
+#[cfg(test)]
+mod resold_tests;
+
+/// fal's synchronous host, where the quick models run: the rest are queued
+/// ([`FalProvider::queued`]).
 const DEFAULT_SYNC_BASE: &str = "https://fal.run";
 
-/// The most a result image may weigh.
-const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// How long a queued request is waited for when litegen sets no deadline (the
+/// adapter called directly, as in tests).
+const QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
 
 /// What litegen itself sends in a generation body; `extra` cannot replace it.
 /// `num_images` and `sync_mode` are here although litegen sends neither: fal
@@ -28,11 +33,14 @@ const OWNED_FIELDS: &[&str] = &[
     "prompt", "num_images", "image_size", "seed", "negative_prompt", "guidance_scale",
     "num_inference_steps", "strength", "style", "image_url", "sync_mode", "output_format", "format",
     "image_urls", "aspect_ratio", "resolution", "expand_left", "expand_top", "expand_right", "expand_bottom",
-    "mask_url", "colors", "bounding_boxes",
+    "mask_url", "dilate_pixels", "colors", "bounding_boxes",
     // Bria's names for the prompt, the steps, the container and the canvas.
     "instruction", "steps_num", "output_type", "canvas_size", "original_image_size", "original_image_location",
     // The person of a try-on, and what they wear or hold (`PersonFields`).
     "human_image_url", "garment_image_url", "person_image_url", "garment_image_urls", "product_image_urls",
+    // The resold models' own (`resold`).
+    "quality", "background", "reference_image_urls", "image_style_references", "mask_image_url", "product_image_url",
+    "rendering_speed", "upscale_factor", "left", "top", "right", "bottom", "skill", "style_image_url", "subject_image_url",
 ];
 
 /// The names one endpoint gives the fields most of fal's endpoints share.
@@ -139,8 +147,15 @@ const BRIA_CANVAS_PIXELS: u64 = 25_000_000;
 
 /// Fal.ai image generation provider.
 ///
-/// Routes to model-specific Fal endpoints for Flux, SDXL, Recraft, etc.
-/// Sync API: `POST https://fal.run/{endpoint}` → `{images: [{url, ...}]}`
+/// Routes to model-specific fal endpoints, two ways:
+/// - fal's own quick models (FLUX, SDXL, Recraft, Bria, matting and SAM) run in
+///   one call on its sync host: `POST https://fal.run/{endpoint}` →
+///   `{images: [{url, ...}]}`, "the fastest possible path with no overhead".
+/// - The models other vendors make ([`resold`]) take up to minutes, so they
+///   are queued: `POST https://queue.fal.run/{endpoint}` → `{request_id,
+///   status_url, response_url}`, then polled. A dropped connection loses
+///   nothing fal has billed, and a job that outlasts the call is delivered
+///   later (docs/async-images.md).
 ///
 /// @see <https://fal.ai/docs/documentation/model-apis/inference/synchronous> — Verbatim: "`run`
 ///   sends a direct HTTP request to `fal.run`. There is no queue and no status polling."
@@ -158,6 +173,14 @@ pub struct FalProvider {
     /// Whether a result URL must resolve to a public address. Only the tests,
     /// whose mock vendor runs on loopback, turn it off.
     pub(crate) public_assets_only: bool,
+    /// How often a queued request is asked about. Only the tests shorten it.
+    pub(crate) queue_poll: std::time::Duration,
+}
+
+/// Where a queued request is asked about.
+struct QueueJob {
+    status_url: String,
+    response_url: String,
 }
 
 impl FalProvider {
@@ -178,6 +201,7 @@ impl FalProvider {
                 std::time::Duration::from_secs(30),
             ),
             public_assets_only: true,
+            queue_poll: std::time::Duration::from_secs(1),
         }
     }
 
@@ -210,6 +234,18 @@ impl FalProvider {
         }
     }
 
+    /// The host the resold models are queued on: `providers.fal.api_base`, as
+    /// for video and 3D, except that fal's own sync host means its queue host
+    /// here.
+    /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (2026-12-23) — Verbatim:
+    ///   "Submit requests to queue.fal.run"
+    pub(crate) fn queue_base(&self) -> String {
+        match self.config.as_ref().and_then(|c| c.api_base.as_deref()).map(|b| b.trim_end_matches('/')) {
+            None => DEFAULT_QUEUE_BASE.to_string(),
+            Some(b) if b == DEFAULT_SYNC_BASE => DEFAULT_QUEUE_BASE.to_string(),
+            Some(b) => b.to_string(),
+        }
+    }
 
     /// Resolve litegen model ID to the Fal endpoint path (e.g. "fal-ai/flux/dev").
     /// `None` for an id with no arm: refused, not billed as FLUX.1 [dev] (L13).
@@ -320,6 +356,10 @@ impl FalProvider {
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/remove-background> (2026-12-23)
             "bria-rmbg-3" => "bria/rmbg-3",
             "recraft-remove-background" => "recraft/remove-background",
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=pixelcut/background-removal> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/ideogram/remove-background> (2026-12-23)
+            "pixelcut-remove-background" => "pixelcut/background-removal",
+            "ideogram-remove-background" => "fal-ai/ideogram/remove-background",
             // Bria's FIBO models: a generation and an edit endpoint for 2.0 and 1.5.
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/generate> (2026-12-23)
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/edit> (2026-12-23)
@@ -367,7 +407,7 @@ impl FalProvider {
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/text-to-image> (2026-12-23)
             "flux-3.1-image" => "blackforestlabs/flux-3.1/text-to-image",
             "flux-3.1-image-fast" => "blackforestlabs/flux-3.1/fast/text-to-image",
-            _ => return None,
+            _ => return resold::find(native).map(resold::Model::own_endpoint),
         })
     }
 
@@ -463,6 +503,14 @@ impl FalProvider {
         matches!(endpoint, "fal-ai/flux-pro/v1/fill" | "fal-ai/flux-pro/v1/erase" | "bria/genfill/v2" | "bria/fibo-edit-1.5/eraser")
     }
 
+    /// Whether a model's requests run on fal's queue, so that a job can
+    /// outlast the call that made it: the resold models, and FLUX 3 and 3.1
+    /// Image, whose "4k can take several minutes".
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-image> (2026-12-23)
+    pub(crate) fn queued(model_id: &str) -> bool {
+        resold::find(model_id).is_some() || matches!(model_id, "fal/flux-3-image" | "fal/flux-3.1-image" | "fal/flux-3.1-image-fast")
+    }
+
     /// Parse a size string "WxH" into {width, height}.
     fn parse_size(size: &str) -> Option<(u64, u64)> {
         let parts: Vec<&str> = size.split('x').collect();
@@ -472,26 +520,6 @@ impl FalProvider {
             Some((w, h))
         } else {
             None
-        }
-    }
-
-    /// Download a result from the URL fal answered with: without the key,
-    /// only from a public address, and never past the size limit. fal has run
-    /// and billed the job by now, so no failure here is worth sending the
-    /// request again — every error is final.
-    async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>, ProviderError> {
-        match fetch_asset(&self.asset_client, url, MAX_IMAGE_BYTES, self.public_assets_only, "fal image").await {
-            Ok((bytes, _)) => Ok(bytes),
-            Err(AssetError::Transient(ProviderError::RequestFailed { message, status_code, provider_error, .. })) => {
-                Err(ProviderError::RequestFailed { message, status_code, provider_error, retryable: false })
-            }
-            Err(AssetError::Transient(e)) => Err(e),
-            Err(AssetError::Gone(why)) => Err(ProviderError::RequestFailed {
-                message: format!("fal image result could not be fetched: {why}"),
-                status_code: None,
-                provider_error: None,
-                retryable: false,
-            }),
         }
     }
 
@@ -506,11 +534,16 @@ impl FalProvider {
                 provider_error: None,
                 retryable: false,
             }),
-            None => self.fetch_image_bytes(at).await,
+            None => super::fetch_result(&self.asset_client, at, self.public_assets_only, "fal image").await,
         }
     }
 
-    /// POST `body` to `{sync}/{endpoint}` and read the JSON answer. The reply
+    /// Run `endpoint` in one call on fal's sync host.
+    async fn run(&self, endpoint: &str, body: &Value) -> Result<Value, ProviderError> {
+        self.post(&format!("{}/{endpoint}", self.sync_base()), body, &self.api_key()?).await
+    }
+
+    /// POST `body` to `url` and read the JSON answer. The reply
     /// is read whole before its status is judged, so a gateway's HTML page is
     /// a retryable 502, not a parse error; a vendor error names every message
     /// in any of fal's error shapes; and fal's `X-Fal-Needs-Retry` decides
@@ -523,10 +556,8 @@ impl FalProvider {
     ///   has `X-Fal-Needs-Retry: 1`."
     /// @see <https://fal.ai/docs/documentation/model-apis/errors> — Verbatim: "Contains a `detail`
     ///   field which is an array of `Error` objects."
-    async fn run(&self, endpoint: &str, body: &Value) -> Result<Value, ProviderError> {
-        let api_key = self.api_key()?;
-        let url = format!("{}/{}", self.sync_base(), endpoint);
-        let resp = crate::providers::inject_trace_headers(self.client.post(&url).authorized(&self.auth, &api_key)?.json(body))
+    async fn post(&self, url: &str, body: &Value, api_key: &str) -> Result<Value, ProviderError> {
+        let resp = crate::providers::inject_trace_headers(self.client.post(url).authorized(&self.auth, api_key)?.json(body))
             .send()
             .await
             .map_err(|e| ProviderError::RequestFailed {
@@ -562,6 +593,97 @@ impl FalProvider {
         })
     }
 
+    /// Queue `endpoint` and wait for its answer. fal has the request once it
+    /// names a `request_id`: that is recorded with its queue URLs, so the
+    /// router never sends it again, and `poll_job` can ask about it later.
+    ///
+    /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (2026-12-23) — Verbatim:
+    ///   "The submit response includes the `request_id` and convenience URLs for tracking the request"
+    async fn run_queued(&self, endpoint: &str, body: &Value, vendor_job: &crate::providers::VendorJobSink) -> Result<Value, ProviderError> {
+        // One key for the submit and its polls: a pool's keys may be of different accounts.
+        let api_key = self.api_key()?;
+        let taken = self.post(&format!("{}/{endpoint}", self.queue_base()), body, &api_key).await?;
+        let Some(id) = taken["request_id"].as_str().filter(|id| !id.is_empty()) else {
+            return Err(ProviderError::RequestFailed {
+                message: "Fal's queue answered without a request_id".into(),
+                status_code: None,
+                provider_error: Some(taken),
+                retryable: false,
+            });
+        };
+        let job = self.queue_job(endpoint, id, &taken);
+        vendor_job.record_resumable(id, json!({ "status_url": job.status_url, "response_url": job.response_url }));
+        self.queue_answer(&job, &api_key).await
+    }
+
+    /// Request `id`'s queue URLs: the ones in `urls` while they are on the
+    /// configured queue's origin (the key goes with every call), else rebuilt
+    /// from the endpoint's owner and app.
+    fn queue_job(&self, endpoint: &str, id: &str, urls: &Value) -> QueueJob {
+        let queue = self.queue_base();
+        let own = format!("{queue}/{}/requests/{id}", queue_app(endpoint));
+        let given = |field: &str| same_origin_url(&queue, urls[field].as_str());
+        QueueJob {
+            status_url: given("status_url").unwrap_or_else(|| format!("{own}/status")),
+            response_url: given("response_url").unwrap_or(own),
+        }
+    }
+
+    /// Ask about a queued request until it is done, within litegen's deadline,
+    /// and read what it made. A run that failed is COMPLETED with `error`; one
+    /// fal refused stores a non-2xx answer. Neither is worth a second, billed
+    /// run, and nor is running out of time, which leaves the job to `poll_job`.
+    ///
+    /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (2026-12-23) — Verbatim:
+    ///   "The request moves through three states before completion"; `error`: "present only if the
+    ///   request failed (only when `COMPLETED`)"
+    async fn queue_answer(&self, job: &QueueJob, api_key: &str) -> Result<Value, ProviderError> {
+        let started = std::time::Instant::now();
+        let mut budget = crate::providers::PollBudget::new(QUEUE_WAIT, self.queue_poll);
+        while budget.next().await {
+            let Some(status) = self.queue_get(&job.status_url, api_key, |reply| !transient(reply.status)).await? else { continue };
+            match status["status"].as_str() {
+                Some("IN_QUEUE" | "IN_PROGRESS") => continue,
+                Some("COMPLETED") => {}
+                other => return Err(super::unknown_state("fal", other)),
+            }
+            if let Some(why) = status["error"].as_str().filter(|e| !e.is_empty()) {
+                let kind = status["error_type"].as_str().map(|t| format!(" ({t})")).unwrap_or_default();
+                return Err(ProviderError::RequestFailed {
+                    message: format!("Fal failed the request: {why}{kind}"),
+                    status_code: None,
+                    provider_error: Some(status),
+                    retryable: false,
+                });
+            }
+            if let Some(answer) = self.queue_get(&job.response_url, api_key, QueueReply::is_verdict).await? {
+                return Ok(answer);
+            }
+        }
+        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
+    }
+
+    /// GET one of a request's queue URLs. `None` when it failed in passing (no
+    /// connection, a gateway's page): fal has the job, so it is asked again. A
+    /// refusal `is_final` recognises ends the job in fal's words.
+    async fn queue_get(&self, url: &str, api_key: &str, is_final: impl Fn(&QueueReply) -> bool) -> Result<Option<Value>, ProviderError> {
+        let request = self.client.get(url).authorized(&self.auth, api_key)?;
+        let Ok(resp) = crate::providers::inject_trace_headers(request).send().await else { return Ok(None) };
+        let Ok(reply) = QueueReply::read(resp).await else { return Ok(None) };
+        if reply.status.is_success() {
+            return Ok(reply.json);
+        }
+        if !is_final(&reply) {
+            return Ok(None);
+        }
+        Err(ProviderError::RequestFailed {
+            message: format!("Fal failed the request: {}", reply.describe()),
+            status_code: Some(reply.status.as_u16()),
+            provider_error: reply.json,
+            retryable: false,
+        })
+    }
+
     /// One image in, one `image` out: background removal (PixelGenie L8,
     /// `sync_mode` on), Recraft's vectorizers and upscalers and Bria's 2x/4x
     /// upscaler. Only the image, the endpoint's own knobs from `extra`, then
@@ -589,7 +711,7 @@ impl FalProvider {
             body[container] = Value::String(f.to_string());
         }
         let answer = self.run(endpoint, &body).await?;
-        self.answer_image(model, answer).await
+        self.answer_image(&model.id, answer).await
     }
 
     /// FLUX.2 [pro] outpaint's body: the init image, and the pixels to add to
@@ -652,7 +774,7 @@ impl FalProvider {
         if canvas[0] * canvas[1] >= BRIA_CANVAS_PIXELS {
             return Err(refuse(&format!("the expanded canvas must be under 25 megapixels; this one is {} x {}", canvas[0], canvas[1])));
         }
-        let mime = crate::proxy::materializer::sniff_image_mime(&bytes).unwrap_or("image/png");
+        let mime = sniff_image_mime(&bytes).unwrap_or("image/png");
         let mut body = json!({
             "image_url": format!("data:{mime};base64,{b64}"),
             "canvas_size": canvas,
@@ -709,13 +831,46 @@ impl FalProvider {
         })
     }
 
+    /// Nano Banana 3's segmentation: the one thing a text prompt names, cut out
+    /// where it stands ("One or more target object descriptions to extract onto
+    /// transparent RGBA PNGs"; "`original` preserves canvas coordinates"). The
+    /// cutout's alpha is the mask, since the object may be as dark as nothing.
+    /// It runs on the queue, as the model's other endpoints do.
+    ///
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=google/nano-banana-3/segment> (2026-12-23)
+    async fn segment_by_name(&self, model: &ModelSchema, endpoint: &str, input: &SegmentationInput) -> Result<Vec<VendorMask>, ProviderError> {
+        use base64::Engine;
+        let [SegmentationPrompt::Text { text }] = input.prompts.as_slice() else {
+            return Err(ProviderError::InvalidRequest(format!("{}: takes one text prompt, naming the thing to select", model.id)));
+        };
+        let body = json!({
+            "image_url": format!("data:{};base64,{}", input.content_type, base64::engine::general_purpose::STANDARD.encode(&input.image)),
+            "objects": [text],
+            "placement": "original",
+            // fal's default, said because it is what the row's price is for.
+            "resolution": "2K",
+        });
+        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint);
+        let answer = self.run_queued(endpoint, &body, &Default::default()).await?;
+        let Some(at) = answer["images"][0]["url"].as_str() else { return Ok(Vec::new()) };
+        let failed = |why: String| ProviderError::RequestFailed { message: why, status_code: None, provider_error: None, retryable: false };
+        let cutout = image::load_from_memory(&self.result_bytes(at).await?).map_err(|e| failed(format!("Fal's cutout could not be read: {e}")))?.to_rgba8();
+        if cutout.pixels().all(|p| p[3] == 255) {
+            return Err(failed("Fal's cutout has no transparent background to tell the object from".into()));
+        }
+        let mask = image::GrayImage::from_fn(cutout.width(), cutout.height(), |x, y| image::Luma([cutout.get_pixel(x, y)[3]]));
+        let mut bytes = Vec::new();
+        mask.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).map_err(|e| failed(format!("the mask could not be written: {e}")))?;
+        Ok(vec![VendorMask { bytes, score: None }])
+    }
+
     /// The image of fal's answer, downloaded: the first of `images`
     /// (`{images: [{url, content_type}]}`), else the one `image` that the
     /// one-image operations and every Bria endpoint answer with (Bria's
     /// `images` can be empty beside it).
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/generate> (2026-12-23) —
     ///   FiboGenerateOutput requires `image`; `images` has "default": []
-    async fn answer_image(&self, model: &ModelSchema, resp_json: Value) -> Result<GenerationOutput, ProviderError> {
+    async fn answer_image(&self, model: &str, resp_json: Value) -> Result<GenerationOutput, ProviderError> {
         let listed = resp_json["images"].as_array().and_then(|images| images.first());
         let made = listed.unwrap_or(&resp_json["image"]);
         let image_url = made["url"].as_str().ok_or_else(|| ProviderError::RequestFailed {
@@ -724,16 +879,17 @@ impl FalProvider {
             provider_error: Some(resp_json.clone()),
             retryable: false,
         })?;
-        // Every answer names its type; without one, fal's defaults: jpeg for a generated list, png for an operation.
-        let unnamed = if listed.is_some() { "image/jpeg" } else { "image/png" };
-        let content_type = made["content_type"].as_str().unwrap_or(unnamed).to_string();
         let image_bytes = self.result_bytes(image_url).await?;
+        // Every answer names its type; without one its bytes do, or else fal's defaults: jpeg for
+        // a generated list, png for an operation.
+        let unnamed = || sniff_image_mime(&image_bytes).unwrap_or(if listed.is_some() { "image/jpeg" } else { "image/png" });
+        let content_type = made["content_type"].as_str().unwrap_or_else(unnamed).to_string();
         let mut metadata = HashMap::new();
         // A `sync_mode` answer is the image itself, as a `data:` URI.
         if !image_url.starts_with("data:") {
             metadata.insert("url".to_string(), Value::String(image_url.to_string()));
         }
-        metadata.insert("model".to_string(), Value::String(model.id.clone()));
+        metadata.insert("model".to_string(), Value::String(model.to_string()));
         Ok(GenerationOutput {
             data: image_bytes,
             content_type,
@@ -744,10 +900,14 @@ impl FalProvider {
 }
 
 /// fal's segmentation endpoints (PixelGenie L7), by catalog id. SAM 3 and
-/// SAM 3.1 publish the same input.
+/// SAM 3.1 publish the same input; Nano Banana 3 takes words
+/// ([`FalProvider::segment_by_name`]).
 /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/sam-3/image>
 /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/sam-3-1/image>
-pub(crate) const SEGMENT_MODELS: &[(&str, &str)] = &[("fal/sam-3", "fal-ai/sam-3/image"), ("fal/sam-3.1", "fal-ai/sam-3-1/image")];
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=google/nano-banana-3/segment> (2026-12-23)
+pub(crate) const SEGMENT_MODELS: &[(&str, &str)] =
+    &[("fal/sam-3", "fal-ai/sam-3/image"), ("fal/sam-3.1", "fal-ai/sam-3-1/image"), (NANO_BANANA_SEGMENT, "google/nano-banana-3/segment")];
+const NANO_BANANA_SEGMENT: &str = "fal/nano-banana-3-segment";
 
 fn segment_endpoint(model_id: &str) -> Option<&'static str> {
     SEGMENT_MODELS.iter().find(|(id, _)| *id == model_id).map(|(_, e)| *e)
@@ -792,8 +952,9 @@ impl ImageProvider for FalProvider {
     ///   two or more with an aspect ratio ("A single image always keeps its own
     ///   ratio");
     /// - FIBO 2: a style, or a reference image ("not with 'image_url'");
-    /// - a layout box described in at most 500 characters.
-    fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &ImageExtras, roles: &[&str]) -> Result<(), ProviderError> {
+    /// - a layout box described in at most 500 characters;
+    /// - what a resold model's endpoints don't take together ([`resold::Model::refusal`]).
+    fn preflight(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, roles: &[&str]) -> Result<(), ProviderError> {
         // The row's own endpoint: a mapping replaces the path, not what the model takes.
         let Some(own) = self.resolve_endpoint(&model.id) else { return Ok(()) };
         let refuse = |why: String| Err(ProviderError::InvalidRequest(why));
@@ -803,6 +964,9 @@ impl ImageProvider for FalProvider {
         let needs_init = model.ref_inputs.as_ref().and_then(|r| r.roles.get("init")).is_some_and(|r| r.required);
         if needs_init && !roles.contains(&"init") {
             return refuse(format!("{} needs an init image", model.id));
+        }
+        if let Some(resold) = resold::find(&model.id) {
+            return resold.refusal(base, extras, roles).map_or(Ok(()), |why| refuse(format!("{}: {why}", model.id)));
         }
         if Self::image_op_endpoint(model, own) {
             return Ok(());
@@ -841,7 +1005,25 @@ impl ImageProvider for FalProvider {
         Ok(())
     }
 
-    /// Run a model synchronously via `POST {fal.run}/{endpoint}`.
+    fn resumable(&self, model: &ModelSchema) -> bool {
+        Self::queued(&model.id)
+    }
+
+    /// Ask about a queued request submitted earlier: one poll, then the download.
+    async fn poll_job(&self, model: &str, job: &str, resume: Option<&Value>) -> Result<ImageJobPoll, ProviderError> {
+        // Without its recorded URLs, they are rebuilt from the row's endpoint.
+        let endpoint = crate::providers::wire_model(self.config.as_ref(), model, self.resolve_endpoint(model).unwrap_or_default());
+        let job = self.queue_job(endpoint, job, resume.unwrap_or(&Value::Null));
+        let api_key = self.api_key()?;
+        match super::poll_once(self.queue_answer(&job, &api_key)).await {
+            Ok(Some(answer)) => self.answer_image(model, answer).await.map(ImageJobPoll::Done),
+            Ok(None) => Ok(ImageJobPoll::Running),
+            Err(e) => super::job_failed(e),
+        }
+    }
+
+    /// Run a model: on the queue ([`queued`](FalProvider::queued)), or
+    /// synchronously via `POST {fal.run}/{endpoint}`.
     ///
     /// @see <https://fal.ai/docs/documentation/model-apis/inference/synchronous> — synchronous run;
     ///   `Authorization: Key <token>`, JSON body, and the `{images: [{url, content_type}]}` response
@@ -865,6 +1047,12 @@ impl ImageProvider for FalProvider {
         // litegen drew from a region is among the images too.
         let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
         self.preflight(model, base, extras, &roles)?;
+        if let Some(resold) = resold::find(&model.id) {
+            let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, resold.endpoint(&roles));
+            let body = resold.body(model, base, extras, &materialized.refs)?;
+            let answer = self.run_queued(endpoint, &body, &extras.vendor_job).await?;
+            return self.answer_image(&model.id, answer).await;
+        }
         if Self::image_op_endpoint(model, own) {
             return self.image_op(endpoint, names.output_format, model, extras, materialized).await;
         }
@@ -876,7 +1064,7 @@ impl ImageProvider for FalProvider {
                 _ => Self::outpaint_body(extras, materialized),
             };
             let answer = self.run(endpoint, &body).await?;
-            return self.answer_image(model, answer).await;
+            return self.answer_image(&model.id, answer).await;
         }
         // A request with images goes to the model's edit twin, as one
         // `image_urls` list, or (Kontext, Recraft V3) to its own path.
@@ -1000,6 +1188,13 @@ impl ImageProvider for FalProvider {
         if let Some(mask) = mask_url {
             body["mask_url"] = Value::String(mask);
         }
+        // Erase grows its mask itself (the row's `native_grow`): the growth
+        // asked for, or 0, never fal's own 10.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-pro/v1/erase> (2026-12-23) —
+        //   dilate_pixels: "Number of pixels to expand the mask edges by", 0 to 100, "default": 10
+        if let Some(px) = extras.edit.as_ref().and_then(|e| e.vendor_grow_px) {
+            body["dilate_pixels"] = json!(px);
+        }
 
         // `extra` adds the endpoint's own knobs; it cannot replace a field
         // litegen sets (rule 11), which lax mode would otherwise let it.
@@ -1014,8 +1209,12 @@ impl ImageProvider for FalProvider {
             body[names.output_format] = Value::String(f.to_string());
         }
 
-        let resp_json = self.run(endpoint, &body).await?;
-        self.answer_image(model, resp_json).await
+        let answer = if Self::queued(&model.id) {
+            self.run_queued(endpoint, &body, &extras.vendor_job).await?
+        } else {
+            self.run(endpoint, &body).await?
+        };
+        self.answer_image(&model.id, answer).await
     }
 
     async fn estimate_cost(
@@ -1045,6 +1244,9 @@ impl ImageProvider for FalProvider {
     async fn segment(&self, model: &ModelSchema, input: &SegmentationInput) -> Result<Vec<VendorMask>, ProviderError> {
         use base64::Engine;
         let endpoint = segment_endpoint(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "fal".into() })?;
+        if model.id == NANO_BANANA_SEGMENT {
+            return self.segment_by_name(model, endpoint, input).await;
+        }
         let (mut text, mut points, mut boxes) = (None, Vec::new(), Vec::new());
         for p in &input.prompts {
             match p {
@@ -1096,19 +1298,8 @@ impl ImageProvider for FalProvider {
         Ok(out)
     }
 
-    /// Check the key against fal's Platform API (`platform_key_check`).
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Fal provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        let Ok(api_key) = self.api_key() else {
-            return HealthCheckResult { healthy: false, message: "No API key".into(), latency_ms: None };
-        };
-        platform_key_check(&self.client, crate::providers::model3d::fal::platform_base_for(self.config.as_ref()).as_deref(), &self.sync_base(), &api_key).await
+    async fn check_key(&self) -> crate::providers::KeyCheck {
+        crate::providers::model3d::fal::check_key(&self.client, self.config.as_ref(), self.api_key()).await
     }
 }
 
@@ -1409,7 +1600,25 @@ mod tests {
             options: None,
         });
         p.public_assets_only = false;
+        p.queue_poll = std::time::Duration::from_millis(5);
         p
+    }
+
+    /// A mock fal for quick and queued models alike: every POST is answered
+    /// with the image, as a synchronous call is, and as queued request `r1`,
+    /// which is done at the first look.
+    async fn fal_both_ways() -> MockServer {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        let job = format!("{uri}/fal-ai/app/requests/r1");
+        let images = json!([{ "url": format!("{uri}/out.png"), "content_type": "image/png" }]);
+        let taken = json!({ "images": images, "request_id": "r1", "status_url": format!("{job}/status"), "response_url": job });
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(taken)).mount(&server).await;
+        for (at, answer) in [("/fal-ai/app/requests/r1/status", json!({ "status": "COMPLETED" })), ("/fal-ai/app/requests/r1", json!({ "images": images }))] {
+            Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
+        }
+        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+        server
     }
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
@@ -1455,14 +1664,7 @@ mod tests {
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/klein/edit-image> (2026-11-04)
     #[tokio::test]
     async fn flux_3_on_fal_routes_by_images() {
-        let server = MockServer::start().await;
-        let uri = server.uri();
-        for at in ["blackforestlabs/flux-3/text-to-image", "blackforestlabs/flux-3/edit-image", "blackforestlabs/flux-3/klein/text-to-image", "blackforestlabs/flux-3/klein/edit-image"] {
-            Mock::given(method("POST")).and(path(format!("/{at}")))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
-                .mount(&server).await;
-        }
-        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+        let server = fal_both_ways().await;
         let p = make_provider(&server.uri());
         let two = || MaterializedRequest {
             refs: vec![
@@ -1510,12 +1712,7 @@ mod tests {
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/edit-image> (2026-12-23)
     #[tokio::test]
     async fn flux_3_1_on_fal_routes_by_images() {
-        let server = MockServer::start().await;
-        let uri = server.uri();
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
-            .mount(&server).await;
-        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+        let server = fal_both_ways().await;
         let p = make_provider(&server.uri());
         let image = |url: &str| crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(url.into()), time_s: None };
         let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() };
@@ -1556,12 +1753,7 @@ mod tests {
     /// @see <https://docs.bfl.ml/flux_3_1/flux31_image_bounding_boxes.md> (2026-12-23)
     #[tokio::test]
     async fn a_layout_on_fal_goes_as_flux_3_bounding_boxes() {
-        let server = MockServer::start().await;
-        let uri = server.uri();
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
-            .mount(&server).await;
-        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+        let server = fal_both_ways().await;
         let p = make_provider(&server.uri());
         let layout = |object: &str| -> Vec<crate::types::LayoutItem> {
             serde_json::from_value(json!([
@@ -2486,25 +2678,5 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { message, retryable: false, .. } if message.contains("refused")), "{err:?}");
-    }
-
-    /// F07: the key is checked against fal's Platform API; the old
-    /// `rest.alpha.fal.ai/tokens/current` route is gone (404 for every key).
-    #[tokio::test]
-    async fn health_check_validates_the_key_against_the_platform_api() {
-        use wiremock::matchers::{header, query_param};
-        for (status, healthy) in [(200, true), (401, false)] {
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/models/pricing"))
-                .and(query_param("endpoint_id", "fal-ai/trellis"))
-                .and(header("authorization", "Key test-key"))
-                .respond_with(ResponseTemplate::new(status).set_body_json(json!({})))
-                .expect(1)
-                .mount(&server)
-                .await;
-            let p = configured(None, Some(json!({ "platform_api_base": server.uri() })));
-            assert_eq!(p.health_check().await.healthy, healthy, "{status}");
-        }
     }
 }

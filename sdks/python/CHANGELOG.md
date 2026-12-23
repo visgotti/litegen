@@ -9,13 +9,25 @@ minor release may change behaviour, and says how here.
 
 ### Added
 
+- `provider="fal"` on `models.list`: one vendor's models. An unknown name is a 400
+  (`unknown_provider`) that lists the ones there are.
 - `available=True` on `models.list`: only the models whose provider is set up
   for the caller (`is_available`), so a generation would reach a vendor. The
   listing also keeps to the model allowlists of the limits that apply to the
   caller, as generations always have.
+- `uploads.send(file)` on both clients: a file from your machine (a path, or its
+  bytes) as a reference image, a source clip or a source mesh, by the
+  `reference` it answers with. `uploads.create` and `uploads.put` are its two
+  steps. References and sources take `{"type": "upload"}`.
 - `admin.providers.import_keys` on both clients: copies provider keys from a
   file on the server into its database, encrypted, and answers with names and
   last-four hints, never a key. The operator lists the files it may read.
+- `key` on each provider of `health.check()`: `accepted`, `refused` or
+  `unknown` (the vendor couldn't be asked, which says nothing about the key).
+  Every vendor is really asked now, with a request that costs nothing; most
+  used to answer healthy unasked.
+- `credentials_extra` on a provider's config (`admin.providers`): what a vendor
+  needs to know beside the key, such as Alibaba's `workspace_id`.
 - `health.ready()` on the sync and async clients: the readiness probe
   (`GET /health/ready`, no credential needed), `{"status", "checks": {"db",
   "providers"}}`, as the TypeScript SDK's `health.ready()`. While the server

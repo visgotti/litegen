@@ -206,8 +206,8 @@ specific to video.
     (catalog_conformance.rs) sends every row's requests to every direct
     adapter and fails on a submit refusal the preflight doesn't give; list a
     new rule in its `DIRECT_VIDEO_RULES`.
-  - Don't send `duration` to an endpoint whose schema has no such field (fal
-    `EndpointSpec`).
+  - Don't send `duration` to an endpoint whose schema has no such field
+    (`Length::Fixed` in video/fal/models.rs).
 - **Resolution, ratio and fps.**
   - Map each value to the vendor's preset names (Leonardo `RESOLUTION_720`).
   - If no value was requested, send the row's declared default

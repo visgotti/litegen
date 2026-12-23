@@ -10,6 +10,8 @@
   { "id": "kling", "name": "Kling", "logo": "kling.png" },
   { "id": "minimax", "name": "MiniMax", "logo": "minimax.png" },
   { "id": "bytedance", "name": "ByteDance", "logo": "bytedance.svg" },
+  { "id": "xai", "name": "xAI" },
+  { "id": "alibaba", "name": "Alibaba Cloud" },
   { "id": "bedrock", "name": "Amazon Bedrock", "logo": "amazon-bedrock.png" },
   { "id": "hunyuan", "name": "Tencent Hunyuan", "logo": "tencent-hunyuan.svg" },
   { "id": "tokenhub", "name": "Tencent TokenHub" },

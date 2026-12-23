@@ -172,6 +172,12 @@ pub trait ImageStorage: Send + Sync {
     fn spool_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// The URL a file put at `key` gets, before it is there: the inverse of
+    /// [`key_of`](Self::key_of), so a record can name a file first. `None`
+    /// when this store can't say.
+    fn url_of(&self, _key: &str) -> Option<String> {
+        None
+    }
     /// The key a URL this store minted was put under, or `None` for a URL it
     /// did not mint. Lets a stored asset be read back from the URL its
     /// generation row records.
@@ -430,6 +436,10 @@ impl ImageStorage for LocalModel3dStorage {
     /// route serves only result prefixes), and swept with them.
     fn spool_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.root.join("litegen").join(".spool"))
+    }
+    fn url_of(&self, key: &str) -> Option<String> {
+        self.path_for(key).ok()?;
+        Some(format!("{}/v1/models3d/assets/{}", self.public_base_url, key))
     }
     fn key_of(&self, url: &str) -> Option<String> {
         url.strip_prefix(&format!("{}/v1/models3d/assets/", self.public_base_url))

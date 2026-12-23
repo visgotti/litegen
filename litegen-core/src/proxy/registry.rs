@@ -4,6 +4,7 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use crate::config::{AppConfig, ProviderEnvConfig};
+use crate::providers::image::alibaba::AlibabaImageProvider;
 use crate::providers::image::bedrock::BedrockImageProvider;
 use crate::providers::image::bfl::BflProvider;
 use crate::providers::image::bytedance::ByteDanceImageProvider;
@@ -22,9 +23,10 @@ use crate::providers::image::recraft::RecraftProvider;
 use crate::providers::image::runway::RunwayImageProvider;
 use crate::providers::image::openai::OpenAiProvider;
 use crate::providers::image::replicate::ReplicateProvider;
-use crate::providers::image::stability::StabilityProvider;
 use crate::providers::image::tripo::TripoImageProvider;
 use crate::providers::image::vidu::ViduImageProvider;
+use crate::providers::image::xai::XaiImageProvider;
+use crate::providers::video::alibaba::AlibabaVideoProvider;
 use crate::providers::video::bedrock::BedrockVideoProvider;
 use crate::providers::video::bfl::BflVideoProvider;
 use crate::providers::video::bytedance::ByteDanceVideoProvider;
@@ -39,6 +41,7 @@ use crate::providers::video::luma::LumaProvider;
 use crate::providers::video::minimax::MiniMaxVideoProvider;
 use crate::providers::video::pixverse::PixverseProvider;
 use crate::providers::video::vidu::ViduProvider;
+use crate::providers::video::xai::XaiVideoProvider;
 use crate::providers::video::mock::MockVideoProvider;
 use crate::providers::video::openai::OpenAiVideoProvider;
 use crate::providers::video::replicate::ReplicateVideoProvider;
@@ -341,6 +344,11 @@ impl ProviderRegistry {
     /// own keys: the image entries, then video, then 3D, each naming its
     /// modality.
     ///
+    /// A provider's adapters share its key and the question that checks it
+    /// (`providers::key_check`), so the first it has asks, once, and its
+    /// answer stands for each modality. (Kling answers that question once a
+    /// second: asked by both its adapters at a time, it would turn one down.)
+    ///
     /// The instances are copied out of the maps first, so no read guard is
     /// held while a vendor answers. tokio's `RwLock` queues a new reader
     /// behind a waiting writer, so a guard held across a slow vendor call
@@ -348,6 +356,8 @@ impl ProviderRegistry {
     /// (P1, code review 2026-11-11). The checks then run side by side: a
     /// sweep takes the slowest vendor's time, not the sum.
     pub async fn health_check_all(&self) -> Vec<ProviderHealth> {
+        use crate::providers::key_check::{KeyCheck, KeyVerdict};
+        use crate::types::MediaType;
         let image: Vec<(String, Arc<dyn ImageProvider>)> =
             self.image_providers.read().await.iter().map(|(n, p)| (n.clone(), p.clone())).collect();
         let video: Vec<(String, Arc<dyn VideoProvider>)> =
@@ -355,28 +365,38 @@ impl ProviderRegistry {
         let model3d: Vec<(String, Arc<dyn Model3dProvider>)> =
             self.model3d_providers.read().await.iter().map(|(n, p)| (n.clone(), p.clone())).collect();
         let now = chrono::Utc::now();
-        let (image, video, model3d) = tokio::join!(
-            futures::future::join_all(image.into_iter().map(|(name, p)| async move { (name, p.health_check().await) })),
-            futures::future::join_all(video.into_iter().map(|(name, p)| async move { (name, p.health_check().await) })),
-            // 3D instances are separate objects with their own checks (fal's 3D
-            // adapter validates its key against fal's Platform API); a vendor that
-            // serves only 3D would otherwise never appear in `/health` at all.
-            futures::future::join_all(model3d.into_iter().map(|(name, p)| async move { (name, p.health_check().await) })),
-        );
-        use crate::types::MediaType;
-        let entry = |modality: MediaType, (provider, hc): (String, crate::providers::HealthCheckResult)| ProviderHealth {
-            provider,
-            modality,
-            healthy: hc.healthy,
-            message: Some(hc.message),
-            latency_ms: hc.latency_ms,
-            last_checked: Some(now),
-        };
-        image
+        let served: Vec<(String, MediaType)> = image
+            .iter()
+            .map(|(n, _)| (n.clone(), MediaType::Image))
+            .chain(video.iter().map(|(n, _)| (n.clone(), MediaType::Video)))
+            .chain(model3d.iter().map(|(n, _)| (n.clone(), MediaType::Model3d)))
+            .collect();
+        let mut checks: HashMap<String, futures::future::BoxFuture<'static, KeyCheck>> = HashMap::new();
+        for (name, p) in image {
+            checks.entry(name).or_insert_with(|| Box::pin(async move { p.check_key().await }));
+        }
+        for (name, p) in video {
+            checks.entry(name).or_insert_with(|| Box::pin(async move { p.check_key().await }));
+        }
+        for (name, p) in model3d {
+            checks.entry(name).or_insert_with(|| Box::pin(async move { p.check_key().await }));
+        }
+        let answers: HashMap<String, KeyCheck> =
+            futures::future::join_all(checks.into_iter().map(|(name, check)| async move { (name, check.await) })).await.into_iter().collect();
+        served
             .into_iter()
-            .map(|r| entry(MediaType::Image, r))
-            .chain(video.into_iter().map(|r| entry(MediaType::Video, r)))
-            .chain(model3d.into_iter().map(|r| entry(MediaType::Model3d, r)))
+            .map(|(provider, modality)| {
+                let check = &answers[&provider];
+                ProviderHealth {
+                    modality,
+                    healthy: check.verdict == KeyVerdict::Accepted,
+                    key: check.verdict,
+                    message: Some(check.message.clone()),
+                    latency_ms: check.latency_ms,
+                    last_checked: Some(now),
+                    provider,
+                }
+            })
             .collect()
     }
 
@@ -436,7 +456,7 @@ pub(crate) fn build_image_provider(
 ) -> Option<Box<dyn ImageProvider>> {
     // OpenAI/Replicate/Google/Fal/Runway/Luma/MiniMax/Hunyuan/TokenHub/Bedrock/
     // Kling/Leonardo/ByteDance/Bfl/Vidu/Mock serve images (some also video — see
-    // build_video_provider). Stability/Recraft are image-only;
+    // build_video_provider). Recraft and PixelLab are image-only;
     // Tripo's images are its multiview views (its 3D is build_model3d_provider).
     macro_rules! configured {
         ($ty:ty) => {{
@@ -447,7 +467,6 @@ pub(crate) fn build_image_provider(
     }
     match name {
         "openai" => configured!(OpenAiProvider),
-        "stability" => configured!(StabilityProvider),
         "replicate" => configured!(ReplicateProvider),
         "google" => configured!(GoogleProvider),
         "fal" => configured!(FalProvider),
@@ -468,6 +487,8 @@ pub(crate) fn build_image_provider(
         "bytedance" => configured!(ByteDanceImageProvider),
         "tripo" => configured!(TripoImageProvider),
         "vidu" => configured!(ViduImageProvider),
+        "xai" => configured!(XaiImageProvider),
+        "alibaba" => configured!(AlibabaImageProvider),
         "mock" => configured!(MockProvider),
         _ => None,
     }
@@ -505,6 +526,8 @@ pub(crate) fn build_video_provider(
         "pixverse" => configured!(PixverseProvider),
         "bytedance" => configured!(ByteDanceVideoProvider),
         "bfl" => configured!(BflVideoProvider),
+        "xai" => configured!(XaiVideoProvider),
+        "alibaba" => configured!(AlibabaVideoProvider),
         "mock" => configured!(MockVideoProvider),
         _ => None,
     }
@@ -535,25 +558,40 @@ pub(crate) fn build_model3d_provider(
     }
 }
 
+/// Ask provider `name`'s vendor, for free, whether it takes the key in
+/// `config`. Its image, video and 3D adapters ask the same question, so the
+/// first it has asks. `None` for an unknown name.
+pub(crate) async fn check_key(name: &str, config: &ProviderInstanceConfig) -> Option<crate::providers::key_check::KeyCheck> {
+    if let Some(p) = build_image_provider(name, config) {
+        return Some(p.check_key().await);
+    }
+    if let Some(p) = build_video_provider(name, config) {
+        return Some(p.check_key().await);
+    }
+    match build_model3d_provider(name, config) {
+        Some(p) => Some(p.check_key().await),
+        None => None,
+    }
+}
+
 /// Canonical list of providers with an image implementation. Keep in sync with
 /// [`build_image_provider`]'s match arms — the `provider_catalog_covers_registry`
 /// test asserts every name here actually builds.
 pub const IMAGE_PROVIDERS: &[&str] = &[
-    "openai", "stability", "replicate", "google", "fal", "runway", "luma", "bfl",
+    "openai", "replicate", "google", "fal", "runway", "luma", "bfl",
     "ideogram", "recraft", "minimax", "hunyuan", "tokenhub", "bedrock", "kling", "leonardo",
-    "bytedance", "tripo", "pixellab", "vidu", "mock",
+    "bytedance", "tripo", "pixellab", "vidu", "xai", "alibaba", "mock",
 ];
 
 /// Canonical list of providers with a video implementation. Mirrors
 /// [`build_video_provider`].
 pub const VIDEO_PROVIDERS: &[&str] = &[
     "openai", "replicate", "google", "fal", "runway", "luma", "minimax", "vidu",
-    "hunyuan", "tokenhub", "ideogram", "bedrock", "kling", "leonardo", "pixverse", "bytedance", "bfl", "mock",
+    "hunyuan", "tokenhub", "ideogram", "bedrock", "kling", "leonardo", "pixverse", "bytedance", "bfl", "xai", "alibaba", "mock",
 ];
 
 /// Canonical list of providers with a 3D implementation. Mirrors
-/// [`build_model3d_provider`]. Real vendors (Meshy, Tripo3D, Stability, Rodin)
-/// land here in phase 2.
+/// [`build_model3d_provider`].
 pub const MODEL3D_PROVIDERS: &[&str] = &["mock", "fal", "tripo", "meshy", "runway", "tokenhub"];
 
 /// Build the provider catalog that drives the dashboard credential form. Each
@@ -871,9 +909,9 @@ mod tests {
         assert!(reg.video_provider_for("openai").await.is_some());
 
         // Image-only vendor: present in image map, absent from video map.
-        reg.register_provider("stability", cfg_with_key("GLOBAL")).await;
-        assert!(reg.image_provider_for("stability").await.is_some());
-        assert!(reg.video_provider_for("stability").await.is_none());
+        reg.register_provider("recraft", cfg_with_key("GLOBAL")).await;
+        assert!(reg.image_provider_for("recraft").await.is_some());
+        assert!(reg.video_provider_for("recraft").await.is_none());
 
         // Video-only vendor: present in video map, absent from image map.
         reg.register_provider("pixverse", cfg_with_key("GLOBAL")).await;
@@ -1005,6 +1043,38 @@ mod tests {
         assert!(reg.video_provider_for_request("bfl", Some(creds())).await.expect("video").is_configured());
     }
 
+    /// xAI takes one bearer key for every model ("Supply an `Authorization:
+    /// Bearer <XAI_API_KEY>` header"): the dashboard's generic key form, whose
+    /// stored pool configures both of its adapters.
+    /// @see <https://docs.grok.com/developers/debugging.md> (2026-12-23)
+    #[tokio::test]
+    async fn xai_images_and_videos_take_one_api_key_pool() {
+        let entry = provider_catalog().into_iter().find(|e| e.name == "xai").expect("xai in the catalog");
+        assert_eq!(entry.modalities, vec!["image".to_string(), "video".to_string()]);
+        assert_eq!((entry.auth_scheme.as_str(), entry.pool_field.as_str()), ("api_key", "api_keys"));
+        let creds = || ProviderCredentials::from_json(&serde_json::json!({ "api_keys": [{ "key": "xai-key" }] }));
+        let reg = ProviderRegistry::new();
+        assert!(reg.image_provider_for_request("xai", Some(creds())).await.expect("image").is_configured());
+        assert!(reg.video_provider_for_request("xai", Some(creds())).await.expect("video").is_configured());
+    }
+
+    /// Alibaba takes one bearer key for every model of its region: the
+    /// dashboard's generic key form, whose stored pool configures both
+    /// adapters. What else a credential may say (its region, its workspace)
+    /// is stored through the API beside the keys.
+    #[tokio::test]
+    async fn alibaba_images_and_videos_take_one_api_key_pool() {
+        let entry = provider_catalog().into_iter().find(|e| e.name == "alibaba").expect("alibaba in the catalog");
+        assert_eq!((entry.auth_scheme.as_str(), entry.pool_field.as_str()), ("api_key", "api_keys"));
+        assert_eq!(entry.modalities, vec!["image".to_string(), "video".to_string()]);
+        let stored = serde_json::json!({ "api_keys": [{ "key": "sk-1" }], "region": "cn-beijing", "workspace_id": "llm-1" });
+        let creds = || ProviderCredentials::from_json(&stored);
+        assert_eq!((creds().region.as_deref(), creds().extra["workspace_id"].as_str()), (Some("cn-beijing"), "llm-1"));
+        let reg = ProviderRegistry::new();
+        assert!(reg.image_provider_for_request("alibaba", Some(creds())).await.expect("image").is_configured());
+        assert!(reg.video_provider_for_request("alibaba", Some(creds())).await.expect("video").is_configured());
+    }
+
     /// Vidu's one key serves its videos and, since 2026-12-23, its images.
     #[tokio::test]
     async fn vidu_images_take_the_same_api_key_pool() {
@@ -1080,8 +1150,8 @@ mod tests {
         assert!(openai.fields[0].secret);
 
         // Image-only and video-only vendors report a single modality.
-        let stability = provider_catalog().into_iter().find(|e| e.name == "stability").unwrap();
-        assert_eq!(stability.modalities, vec!["image".to_string()]);
+        let recraft = provider_catalog().into_iter().find(|e| e.name == "recraft").unwrap();
+        assert_eq!(recraft.modalities, vec!["image".to_string()]);
         let pixverse = provider_catalog().into_iter().find(|e| e.name == "pixverse").unwrap();
         assert_eq!(pixverse.modalities, vec!["video".to_string()]);
     }
@@ -1109,8 +1179,8 @@ mod tests {
             mock.modalities
         );
         // A vendor with no 3D implementation must not claim the modality.
-        let stability = provider_catalog().into_iter().find(|e| e.name == "stability").unwrap();
-        assert!(!stability.modalities.contains(&"model3d".to_string()));
+        let recraft = provider_catalog().into_iter().find(|e| e.name == "recraft").unwrap();
+        assert!(!recraft.modalities.contains(&"model3d".to_string()));
     }
 
     #[tokio::test]
@@ -1155,7 +1225,7 @@ mod tests {
         let reg = ProviderRegistry::new();
         reg.register_provider("mock", ProviderInstanceConfig::default()).await;
         assert!(reg.model3d_provider_for("mock").await.is_some());
-        assert!(reg.model3d_provider_for("stability").await.is_none());
+        assert!(reg.model3d_provider_for("recraft").await.is_none());
     }
 
     #[tokio::test]
@@ -1190,8 +1260,8 @@ mod tests {
             ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
                 unreachable!()
             }
-            async fn health_check(&self) -> crate::providers::HealthCheckResult {
-                crate::providers::HealthCheckResult { healthy: false, message: "3d key revoked".into(), latency_ms: None }
+            async fn check_key(&self) -> crate::providers::KeyCheck {
+                crate::providers::KeyCheck::refused("3d key revoked")
             }
         }
 
@@ -1234,7 +1304,7 @@ mod tests {
         ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
             unreachable!()
         }
-        async fn health_check(&self) -> crate::providers::HealthCheckResult {
+        async fn check_key(&self) -> crate::providers::KeyCheck {
             match &self.0 {
                 Hold::Until { started, release } => {
                     started.notify_one();
@@ -1244,7 +1314,7 @@ mod tests {
                     barrier.wait().await;
                 }
             }
-            crate::providers::HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: None }
+            crate::providers::KeyCheck::accepted("ok")
         }
     }
 
@@ -1314,6 +1384,28 @@ mod tests {
             .map(|(p, m)| (p.to_string(), m.to_string()))
             .collect();
         assert_eq!(seen, want, "each health entry names the modality it checked: {health}");
+    }
+
+    /// One question a vendor: Runway's three adapters share the key and the
+    /// way to check it, so a sweep asks Runway once and reports its answer
+    /// for each modality. (Kling answers one such request a second.)
+    #[tokio::test]
+    async fn a_sweep_asks_each_vendor_once() {
+        use crate::types::MediaType;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let vendor = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "creditBalance": 10 })))
+            .mount(&vendor)
+            .await;
+        let reg = ProviderRegistry::new();
+        let mut cfg = cfg_with_key("K");
+        cfg.api_base = Some(vendor.uri());
+        reg.register_provider("runway", cfg).await;
+        let health = reg.health_check_all().await;
+        assert!(health.iter().all(|h| h.healthy && h.provider == "runway"), "{health:?}");
+        assert_eq!(health.iter().map(|h| h.modality).collect::<Vec<_>>(), [MediaType::Image, MediaType::Video, MediaType::Model3d]);
+        assert_eq!(vendor.received_requests().await.unwrap().len(), 1);
     }
 
     /// P8 (code review 2026-11-11): an org's own key builds an adapter for

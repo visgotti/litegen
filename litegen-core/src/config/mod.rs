@@ -1451,8 +1451,6 @@ pub(crate) const VENDOR_VARIABLES: &[(&str, &str)] = &[
     ("OPENAI_API_KEY", "providers.openai.api_key"),
     ("OPENAI_API_KEYS", "providers.openai.api_keys"),
     ("OPENAI_API_BASE", "providers.openai.api_base"),
-    ("STABILITY_API_KEY", "providers.stability.api_key"),
-    ("STABILITY_API_KEYS", "providers.stability.api_keys"),
     ("REPLICATE_API_TOKEN", "providers.replicate.api_key"),
     ("REPLICATE_API_TOKENS", "providers.replicate.api_keys"),
     ("GOOGLE_API_KEY", "providers.google.api_key"),
@@ -1485,6 +1483,20 @@ pub(crate) const VENDOR_VARIABLES: &[(&str, &str)] = &[
     ("TOKENHUB_API_KEY", "providers.tokenhub.api_key"),
     ("TOKENHUB_API_KEYS", "providers.tokenhub.api_keys"),
     ("TOKENHUB_API_BASE", "providers.tokenhub.api_base"),
+    // Alibaba Cloud Model Studio (DashScope): its SDK's own names for the key
+    // and the region, ap-southeast-1 (Singapore) unless set. A key works in
+    // its own region only.
+    ("DASHSCOPE_API_KEY", "providers.alibaba.api_key"),
+    ("DASHSCOPE_API_KEYS", "providers.alibaba.api_keys"),
+    ("DASHSCOPE_REGION", "providers.alibaba.region"),
+    ("DASHSCOPE_API_BASE", "providers.alibaba.api_base"),
+    // The workspace the key belongs to: its ID begins that workspace's own host.
+    ("DASHSCOPE_WORKSPACE", "providers.alibaba.credentials_extra.workspace_id"),
+    // xAI's own SDKs read XAI_API_KEY first, then GROK_API_KEY.
+    ("GROK_API_KEY", "providers.xai.api_key"),
+    ("XAI_API_KEY", "providers.xai.api_key"),
+    ("XAI_API_KEYS", "providers.xai.api_keys"),
+    ("XAI_API_BASE", "providers.xai.api_base"),
     // Kling: an API key since 2026-11-03 ("API Key authentication must be
     // used to call Kling AI API"). The old pair still loads, only so that
     // `provider_credential_warnings` can name it at startup.
@@ -1588,6 +1600,42 @@ mod tests {
         assert!(warnings[0].contains("KLING_API_KEY"), "{warnings:?}");
         cfg.providers.insert("kling".into(), kling(serde_json::json!({ "api_key": "k", "key_id": "ak", "key_secret": "sk" })));
         assert!(cfg.provider_credential_warnings().is_empty());
+    }
+
+    /// Alibaba Cloud Model Studio's variables are its own SDK's
+    /// (`DASHSCOPE_API_KEY`, `DASHSCOPE_REGION`, `DASHSCOPE_WORKSPACE`), with
+    /// litegen's pool and base beside them. The workspace is a credential
+    /// field, so it goes with the operator's key and not with an org's own.
+    #[test]
+    fn alibabas_variables_set_its_key_region_and_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |pairs: &[(&str, &str)]| {
+            let env = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            load_config_from(dir.path(), None, &env).unwrap().providers.remove("alibaba").expect("alibaba is configured")
+        };
+        let p = load(&[("DASHSCOPE_API_KEY", "sk-1"), ("DASHSCOPE_REGION", "cn-beijing"), ("DASHSCOPE_WORKSPACE", "ws-0012345")]);
+        assert_eq!((p.api_key.as_deref(), p.region.as_deref(), p.api_base.as_deref()), (Some("sk-1"), Some("cn-beijing"), None));
+        assert_eq!(p.credentials_extra.get("workspace_id").map(String::as_str), Some("ws-0012345"));
+        let p = load(&[("DASHSCOPE_API_KEYS", "sk-a:3,sk-b"), ("DASHSCOPE_API_BASE", "https://proxy.example/api/v1"), ("DASHSCOPE_WORKSPACE", " ")]);
+        assert_eq!((p.api_keys.as_deref(), p.api_base.as_deref()), (Some("sk-a:3,sk-b"), Some("https://proxy.example/api/v1")));
+        assert!(p.credentials_extra.is_empty(), "a blank variable is unset: {:?}", p.credentials_extra);
+    }
+
+    /// xAI's variables are its own SDK's: "`XAI_API_KEY` or `GROK_API_KEY` …
+    /// `XAI_API_KEY` takes precedence when both are set", with litegen's pool
+    /// and base beside them.
+    /// @see <https://docs.grok.com/developers/sdk/typescript/configuration.md> (2026-12-23)
+    #[test]
+    fn xais_variables_set_its_key_pool_and_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |pairs: &[(&str, &str)]| {
+            let env = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            load_config_from(dir.path(), None, &env).unwrap().providers.remove("xai").expect("xai is configured")
+        };
+        assert_eq!(load(&[("GROK_API_KEY", "grok-1")]).api_key.as_deref(), Some("grok-1"));
+        assert_eq!(load(&[("GROK_API_KEY", "grok-1"), ("XAI_API_KEY", "xai-1")]).api_key.as_deref(), Some("xai-1"));
+        let p = load(&[("XAI_API_KEYS", "xai-a:3,xai-b"), ("XAI_API_BASE", "https://api.x.ai/v1")]);
+        assert_eq!((p.api_keys.as_deref(), p.api_base.as_deref()), (Some("xai-a:3,xai-b"), Some("https://api.x.ai/v1")));
     }
 
     #[test]

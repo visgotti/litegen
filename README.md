@@ -25,7 +25,7 @@ LiteGen provides a unified API gateway for the major image and video generation 
 ## What's new in v0.2
 
 - **Capability registry with per-model schemas** — YAML-driven model declarations define allowed parameters, sizes, aspect ratios, and reference-image roles; unknown params are rejected (strict mode) or silently dropped (lax mode).
-- **`reference_images` tagged-union** — Send reference images as URLs, base64 blobs, or multipart file uploads using `{type: "url"|"base64"|"blob", value: "..."}`.
+- **`reference_images` tagged-union** — Send reference images as URLs, base64, multipart parts, an earlier generation's id, or a file you uploaded: `{type: "url"|"base64"|"blob"|"generation"|"upload", value: "..."}`. An upload takes a file from your own machine through a one-use link, which is how an agent on MCP edits a picture on your laptop ([docs/uploads.md](docs/uploads.md)).
 - **Strict validation with per-request lax opt-out** — Default `strict: true` rejects unsupported parameters and fields the request has no such name for; set `strict: false` to drop them and get an `X-Litegen-Dropped-Params` response header.
 - **DB-backed multi-key auth: scopes, quotas, RPM rate limits** — Create API keys with per-key USD budget caps, requests-per-minute throttles, and CSV scope sets (`generate`, `read`, `admin`).
 - **DB-backed video generations + polling endpoint** — Video jobs are persisted to the `generations` table; poll status via `GET /v1/generations/{id}`. A background poller updates status every 5 s.
@@ -195,8 +195,9 @@ entry of `views` (`front`, `left`, `back`, `right`, …), each returned with its
 the camera's position around +Y from the subject's front (+Z) towards +X, so front 0, left 90,
 back 180 and right 270. The call is billed once, however many views come back.
 
-A model whose listing says `supports_expand` (`fal/flux-2-pro-outpaint`, `fal/bria-expand`) grows the
-init image's canvas with `expand: { "left": 64, "top": 0, "right": 64, "bottom": 128 }` (pixels a side); every image
+A model whose listing says `supports_expand` (`fal/flux-2-pro-outpaint`, `fal/bria-expand`,
+`fal/pixelcut-expand`) grows the init image's canvas with
+`expand: { "left": 64, "top": 0, "right": 64, "bottom": 128 }` (pixels a side); every image
 reports the `width` and `height` it came back at.
 
 A model whose listing says `native_pixel_art` (`pixellab/pixflux`, `pixellab/pixen`) draws at native size; `palette:
@@ -206,19 +207,19 @@ A model whose listing says `native_pixel_art` (`pixellab/pixflux`, `pixellab/pix
 On any model taking a mask or a region, `preserve_unmasked: true` pastes the init image's pixels
 back outside the edit area so they come back byte-identical (`feather_px` softens the edge inside
 it). A model whose `task` is `background_swap` (`recraft/replace-background`,
-`ideogram/ideogram-3-replace-background`, `fal/bria-replace-background`) redraws the init image's
-background from the prompt.
+`ideogram/ideogram-3-replace-background`, `fal/bria-replace-background`,
+`fal/ideogram-replace-background`) redraws the init image's background from the prompt.
 
 `layout` places objects and words on a text-to-image canvas by boxes in canvas fractions
 (`supports_layout`, `layout_kinds`: Recraft V3 lays out single words; FLUX 3 Image, Klein and FLUX 3.1
 Image take objects and lines of text as BFL's bounding boxes), and `mask_prompt` names the
 area an edit replaces in text instead of a drawn mask (`supports_mask_prompt`: no vendor's model
-since Stability AI retired its image API on 2026-12-10, only `mock/mask-prompt-image`).
+today, only `mock/mask-prompt-image`).
 
 A model whose listing says `supports_background_removal` (`fal/bria-rmbg-3`, `fal/bria-rmbg-2`,
-`fal/birefnet-v2`, `fal/recraft-remove-background`, `recraft/remove-background`,
-`ideogram/remove-background`) is an edit that takes only an `init` image and returns it as an RGBA
-PNG with its background transparent.
+`fal/birefnet-v2`, `fal/recraft-remove-background`, `fal/ideogram-remove-background`,
+`fal/pixelcut-remove-background`, `recraft/remove-background`, `ideogram/remove-background`) is an
+edit that takes only an `init` image and returns it as an RGBA PNG with its background transparent.
 
 ### Strict requests
 
@@ -249,8 +250,9 @@ Answered at once with `masks: [{ png_base64, score, box }]`: each a grayscale PN
 white where selected, with the box litegen measured around it, best score first. Point and box
 prompts together select one object (`label: 0` leaves a spot out); a text prompt
 (`{ "type": "text", "text": "visor" }`) selects every instance of what it names and is sent alone.
-Models whose `task` is `segment` (`fal/sam-3`, `fal/sam-3.1`) list `supports_segmentation` and the
-prompt types they take as `segmentation_prompts`; they are billed once per request.
+Models whose `task` is `segment` (`fal/sam-3`, `fal/sam-3.1`, `fal/nano-banana-3-segment`) list
+`supports_segmentation` and the prompt types they take as `segmentation_prompts`; they are billed
+once per request. Nano Banana 3 takes one text prompt and answers one mask over all it names.
 
 ### Generate Video
 ```bash
@@ -264,7 +266,7 @@ curl -X POST http://localhost:4000/v1/videos/generations \
 ```
 
 Video operations are models too: an `extend`, `retake` or `video_edit` model works on a
-`source_video` (a generation id, a URL or base64) — `direction` and `duration_seconds` to extend,
+`source_video` (a generation id, an upload, a URL or base64) — `direction` and `duration_seconds` to extend,
 `time_range` and `replace` to retake a window — and the finished job reports `segments`, which
 stretches came from the source and which were generated.
 
@@ -310,7 +312,7 @@ its views by position, so each view needs every view before it in that order. Ro
 views of any names, in any order.
 
 Operations on a mesh are models too, named by their `task` and given the mesh as `source_model` (a
-generation id, a URL or base64): `rig`, `animate`, `texture` (from a `prompt` and/or a `style`
+generation id, an upload, a URL or base64): `rig`, `animate`, `texture` (from a `prompt` and/or a `style`
 reference image, with `pbr`, `texture_resolution` and `keep_uvs`), `remesh` (`target_polycount`,
 `topology`) and `segment`. A segmented mesh's manifest lists its `parts`, one glTF node each, named
 with the vendor's label or `part_<n>`.
@@ -561,10 +563,10 @@ litegen/
 │   │   ├── mesh/              # Standalone 3D format conversion (glb, obj, fbx, usdz, …)
 │   │   ├── providers/         # Vendor adapters
 │   │   │   ├── auth/          # Shared auth schemes (bearer, SigV4, TC3, JWT)
-│   │   │   ├── image/         # OpenAI, Google, Stability, BFL, Ideogram, Recraft, PixelLab, Leonardo,
-│   │   │   │                  # Runway, Luma, Kling, MiniMax, ByteDance, Hunyuan, TokenHub, Vidu, Tripo, fal, Replicate, Bedrock
-│   │   │   ├── video/         # Runway, Luma, Kling, MiniMax, ByteDance, Hunyuan, TokenHub, Vidu, PixVerse,
-│   │   │   │                  # Leonardo, fal, Replicate, Google (Veo), OpenAI, Bedrock
+│   │   │   ├── image/         # OpenAI, Google, BFL, Ideogram, Recraft, PixelLab, Leonardo,
+│   │   │   │                  # Runway, Luma, Kling, MiniMax, ByteDance, Hunyuan, TokenHub, Vidu, xAI, Alibaba, Tripo, fal, Replicate, Bedrock
+│   │   │   ├── video/         # Runway, Luma, Kling, MiniMax, ByteDance, Hunyuan, TokenHub, Vidu, PixVerse, xAI,
+│   │   │   │                  # Alibaba, Leonardo, fal, Replicate, Google (Veo), OpenAI, Bedrock
 │   │   │   └── model3d/       # fal, Runway, Tripo, Meshy, TokenHub
 │   │   ├── proxy/             # Router, registry, cache, poller, output delivery
 │   │   └── types/             # Shared types + OpenAPI schemas
@@ -596,7 +598,6 @@ The model ID prefix (`<provider>/<model>`) selects the provider, and the model's
 | OpenAI | ✅ | — | — | GPT Image 2.6 and 2.5 (Sunburst and Flare of each), GPT Image 2 (shuts down 2027-02-10) · _(Sora 2 and the Videos API shut down 2026-09-24)_ |
 | Google | ✅ | — | — | Nano Banana 3 (with its 2K upscale) and 2.1, Gemini 3 Pro, 3.1 Flash and 3.1 Flash Lite image (Nano Banana Pro, 2 and 2 Lite), Gemini 2.5 Flash image · _Veo and Omni: see the note below_ |
 | Black Forest Labs | ✅ | ✅ | — | FLUX 3.1 Image, FLUX 3 Image and Image Klein, FLUX.2 pro, max, flex and klein 9B and 4B, FLUX 1.1 pro and pro Ultra, FLUX.1 dev, FLUX.1 Kontext pro and max, FLUX.1 Fill · FLUX 3.1 Video, FLUX 3 Video (preview) and its continuation of a clip |
-| Stability AI | — | — | — | _(Its image, 3D and v1 APIs shut down 2026-12-10: no model since. Stable Diffusion 3.5 Large, Stable Image Core and Ultra are on Amazon Bedrock until 2027-05-09)_ |
 | Ideogram | ✅ | ✅ | — | Ideogram 3.0 and 4.0 (each with Turbo and Quality), 4.5 and 4.6 with their Precise Edit and Remix, 3.0 and 4.0 Transparent, Vector 1 and the vectorizer (SVG), P-Image · Remove and Replace Background; resold: Nano Banana 2, 2.1 and Pro, Seedream 5.5 · resold: Kling 3.0 Standard and 4.0, MiniMax H3, Seedance 2.0 and 2.5 (text, first/last frame, reference images) |
 | Recraft | ✅ | — | — | Recraft V2, V3 (with image to image), V4, V4.1 and V4.1 Utility (each with Pro), V4 Styles, raster and vector, and V4.1 Flash V2 · Inpaint, Outpaint, Erase Region, Generate, Remove and Replace Background, Vectorize, Crisp and Creative Upscale, Enhance Details, Remix |
 | PixelLab | ✅ | — | — | Pixflux, Pixen and Bitforge native pixel art (Pixflux and Bitforge in a forced palette), Inpaint, Remove Background, Image to Pixel Art |
@@ -611,22 +612,24 @@ The model ID prefix (`<provider>/<model>`) selects the provider, and the model's
 | Tencent TokenHub | ✅ | ✅ | ✅ | Hy-Image 3.5 (to 2K, transparent backgrounds) and 3.5 Preview (to 4K, 20 images); resold: Seedream 5.5, 5.0 Pro and Flash, Kling Image 4.0 (to 4K) and its long pages, 3.0, O1 and 3.0 Omni, MiniMax H3 Image and H3 Image Highspeed, HiDream O1 1.5 and its edit model, Vidu Image Q2 · Hy-Video 1.5, WAND-Vega Video 1.0 Lite; resold: Kling 4.0 (to 4K, HDR), 4.0 Flash, 3.0, 3.0 Turbo, 3.0 Omni, O1, 2.6 and 2.5 Turbo, MiniMax H3, H3 Highspeed, H3 Lite and H3 Max, Hailuo 2.3 and 2.3 Fast, PixVerse V6, V6 Max, C1 and V5.6, Vidu Q4 Preview, Q3, Q3 Pro, Q3 Turbo, Q2, Q2 Pro and Q2 Turbo, MAGI 2 · text, image and multiview to 3D (Hy3D 3.6 and 3.6 flash), image to low-poly 3D, in triangles or quads (Hy3D PolyGen Image 3.0 and its flash version) |
 | Vidu | ✅ | ✅ | — | Vidu Q2 Image and Q1 Image · Vidu Q1 and Q1 Classic, 2.0, Q2, Q2 Turbo, Q2 Pro and Pro Fast, Q3, Q3 Mix, Q3 Pro, Pro Fast and Turbo, Q4 Preview |
 | PixVerse | — | ✅ | — | PixVerse v3.5, v4.5, v5, v5 Multi-Transition, V5.5, V5.6, V6, V6 Max, C1, V7 |
+| xAI | ✅ | ✅ | — | Grok Imagine Image 2.0 (to 2K, edits from up to 5 images) and 1.0 · Grok Imagine Video 1.5 (to 1080p, with speech; first, last and in-between frames, 14 reference images, preset voices), 1.5 Lite and 1.0 |
+| Alibaba Cloud (Model Studio) | ✅ | ✅ | — | Qwen-Image 3.0 and 3.0 Pro, 2.1 Pro and Turbo (edits from up to 10 images, transparent backgrounds), 2.0 and 2.0 Pro, Wan 2.7 Image and Image Pro (to 4K), Z-Image Turbo; resold: Vidu Image · HappyWan and HappyWan Prime (to 45 s, 4K, HDR, 50 reference images), Wan 3.0 and 3.0 Prime (preview), Wan 2.7, HappyHorse 1.1 (each from text, frames or reference images); resold: PixVerse V6, Vidu Q3 Mix, Q3 Ad and Q2 Pro Fast |
 | Tripo | ✅ | — | ✅ | Image to multiview (front, left, back, right) · text, image and multiview to 3D (H3.5, H3.1, P2, P1) · texture (v3.5, S1) · auto rig (after Tripo's free rig-check) · animation retarget |
 | Meshy | — | — | ✅ | Text, image and multi-image to 3D (7.5, 7.1, 6 Lite, T3 Preview, T2.5, T2) · retexture (7, N1, 6 Lite) · auto rig · animation library (678 clips) |
-| fal | ✅ | ✅ | ✅ | FLUX 3.1 Image and Image fast, FLUX 3 Image (to 2K), FLUX 3 Klein and Klein base, Flux Pro, FLUX.1 Kontext pro and max, FLUX1.1 pro ultra, Redux, Fill, Erase and Virtual Try-On, Flux Dev and Schnell, FLUX.2 dev (with edits), turbo, flash, pro (with outpainting), max, flex, and klein 4B and 9B with their base models, SDXL, Recraft V2 (until 2026-12-31), V3 (with image-to-image), V4 and V4.1 (pro, vector, utility, flash and flash v2), V4 style references, vectorize (and pro), upscale and background removal, SAM 3 and 3.1 segmentation, Bria FIBO 2 and 1.5 (generate and edit), GenFill, eraser, expand, virtual try-on, product holding, background replacement, upscaling and object extraction, Bria RMBG 3.0 and 2.0 and BiRefNet v2 background removal · FLUX 3.1 video and video fast, FLUX 3 video (standard, 720p drafts and Max) and its clip extension, LTX-2.5 Pro and Fast, LTX-2.3, LTX Video (`fal/video`) · Hyper3D Rodin, Rodin Gen-2.5 (and fast) and low-poly, TRELLIS and TRELLIS.2, Hunyuan3D v2, 3.1 Pro (until 2027-02-08) and 3.6, Meshy 7.5, 7.1, T3 Preview, T2.5 and T2, Tripo H3.5, H3.1, P2 and P1, Seed3D 3.0, Hi3D 3.0, Idol Max; rigging (Meshy, Hyper3D) and retexture (Meshy 7, N1 and 6 Lite, Seed3D, TRELLIS.2) · _(SD 3.5 Medium and AuraFlow retired 2026-11-16: fal removed them)_ |
+| fal | ✅ | ✅ | ✅ | FLUX 3.1 Image and Image fast, FLUX 3 Image (to 4K), FLUX 3 Klein and Klein base, Flux Pro, FLUX.1 Kontext pro and max, FLUX1.1 pro ultra, Redux, Fill, Erase and Virtual Try-On, Flux Dev and Schnell, FLUX.2 dev (with edits), turbo, flash, pro (with outpainting), max, flex, and klein 4B and 9B with their base models, SDXL, Recraft V2 (until 2026-12-31), V3 (with image-to-image), V4 and V4.1 (pro, vector, utility, flash and flash v2), V4 style references, vectorize (and pro), upscale and background removal, SAM 3 and 3.1 segmentation, Bria FIBO 2 and 1.5 (generate and edit), GenFill, eraser, expand, virtual try-on, product holding, background replacement, upscaling and object extraction, Bria RMBG 3.0 and 2.0 and BiRefNet v2 background removal, and what fal resells: Nano Banana 3 (with its upscaler and segmenter), 2.1, Lite, 2 and Pro, GPT Image 2.6 and 2.5 (Sunburst and Flare) and 2, Seedream 5.5, 5 Pro, Flash and Lite and 4.5, Ideogram 4.6, 4.5 and Vector (with vectorize, object removal and background removal and replacement), Muse Image 2, Grok Imagine Image 2.0 and Quality, Qwen-Image 3, 2512 and Edit 2511, Wan 2.7 image (and Pro), Kling Image 4.0 (and its long pages), 3.0 and O3, MAI-Image 2.7 (and Flash), MiniMax H3 Image (and Highspeed), Krea 3 and 2, Luma Uni-1 (and Max), HunyuanImage 3, Vidu Q2, Z-Image Turbo and Base, HiDream-O1, ERNIE-Image, Topaz's upscalers, Pixelcut's cutout and expand and Google's virtual try-on · FLUX 3.1 video and video fast, FLUX 3 video (standard, 720p drafts and Max) and its clip extension, LTX-2.5 Pro and Fast, LTX-2.3 (and its Quality mode), LTX Video (`fal/video`), and what fal resells: Seedance 2.6, 2.5 and 2.0 with their Flash, Fast and Mini tiers, Kling 4.5 Preview, 4.0 (and Flash), 3.0 (Standard, Pro, 4K and Turbo) and O3, Veo 3.1 (and Fast, Lite), Gemini Omni Flash 1.2 and 1.1, HappyWan (and Prime), Wan 3.0 (and Prime) and 2.7, Happy Horse 1.1, MiniMax H3, H3 Max and H3 Max Turbo, Hailuo 2.3 (and Fast), PixVerse V7, V6 (and Max) and C1, Vidu Q4 and Q3 (and Turbo, Mix), Grok Imagine Video 1.5 (and Lite) and 1.0, Muse Video 2, Luma Ray 3.2, Magi 2, Kandinsky 6.0 Pro, HeyGen Video and Mischief 2, with clip extension on Veo 3.1, Omni Flash 1.2, H3 Max Turbo, PixVerse V6 and Vidu Q2 and clip edits on Ray 3.2 and Wan 2.7 · Hyper3D Rodin, Rodin Gen-2.5 (and fast) and low-poly, TRELLIS and TRELLIS.2, Hunyuan3D v2, 3.1 Pro (until 2027-02-08) and 3.6, Meshy 7.5, 7.1, T3 Preview, T2.5 and T2, Tripo H3.5, H3.1, P2 and P1, Seed3D 3.0, Hi3D 3.0, Idol Max; rigging (Meshy, Hyper3D) and retexture (Meshy 7, N1 and 6 Lite, Seed3D, TRELLIS.2) · _(SD 3.5 Medium and AuraFlow retired 2026-11-16: fal removed them)_ |
 | Replicate | ✅ | ✅ | — | FLUX 3.1 Image, FLUX 3 Image, FLUX.2 pro, max, flex, dev and klein 9B and 4B, FLUX.1 Kontext pro and max, FLUX1.1 pro and pro ultra, FLUX.1 Fill, Flux Pro, Dev and Schnell, SDXL, SD3 · FLUX 3 Video (preview), AnimateDiff (`replicate/video`) |
 
 **Legend:** ✅ supported in litegen · — no public API, or nothing to carry (what a public API offers that
 litegen doesn't carry yet is in the [Roadmap](#roadmap--missing-providers)).
-`GET /v1/models` (and the dashboard's Models page) lists every model with its params and price.
+`GET /v1/models` (and the dashboard's Models page) lists every model with its params and price; `?provider=fal`, `?media_type=video` and `?available=true` (its provider is set up) narrow it.
 
 **Adapters with no catalog rows:** Google's Veo video adapter is wired, but Google has shut down
 every Veo model on the Gemini API (the 3.1 previews on 2026-10-22, Veo 3.0 and 2.0 on 2026-06-30),
 so no row ships and a runtime row would fail at Google. Google's named replacement,
 `gemini-omni-1.2-flash`, is an Interactions API model the adapter does not speak: Google documents
-it as one call that answers only when the video is done. Stability AI's image adapter is wired too,
-but every endpoint it calls answers `410` since 2026-12-10, and so is Tencent Hunyuan's, whose API
-Tencent shut down on 2026-09-30. The dashboard's Providers page says when a provider serves no model.
+it as one call that answers only when the video is done. Tencent Hunyuan's image adapter is wired
+too, but Tencent shut its API down on 2026-09-30. The dashboard's Providers page says when a provider
+serves no model.
 
 **3D (`model3d`):** generation through Meshy and Tripo direct; through fal (Meshy, Tripo, Hunyuan3D,
 Rodin, Seed3D, TRELLIS 2, Hi3D and more); through Runway (TRELLIS 2, Tripo H3.1 and H3.5, Hunyuan 3D
@@ -641,9 +644,9 @@ What a public API offers that litegen doesn't carry yet:
 
 | Gap | Family | Why it isn't carried yet |
 |-----|--------|--------------------------|
-| **xAI Grok Imagine direct** | image, video | Not wired yet; carried through Runway. |
-| **Alibaba Wan and Qwen-Image direct** | image, video | Not wired yet; Wan is carried through Runway. |
-| **The video and image models fal resells** | image, video | Kling, Veo, Seedance and others on fal: not reviewed yet. |
+| **Grok Imagine's edits and extensions of a clip** | video | xAI bills them by the length of the clip they are given, which a quote can't price yet. |
+| **Alibaba's edits and extensions of a clip** | video | HappyWan, Wan 3.0 and Wan 2.7 VideoEdit bill the clip they are given too, which a quote can't price yet. |
+| **fal's edits and extensions of a clip, billed by its length** | video | Kling 4.0 and O3, Omni Flash, HappyWan, Happy Horse, Grok Imagine Video 1.0, Muse Video 2, Ray 3.2 reframe and FLUX 3 on fal: the price follows the source clip, which a quote can't price yet. |
 | **Rodin direct** | 3D | API access is Business tier (about $1,152 a year); Rodin is carried through fal. |
 | **Google Veo rows** | video | Google shut down every Veo model on the Gemini API (the last on 2026-10-22); its replacement, `gemini-omni-1.2-flash`, needs the Interactions API, which the adapter does not speak. |
 
@@ -710,7 +713,6 @@ Hosted (multi-tenant) mode is unaffected — the no-credential bypass is disable
 | `RUST_LOG` | No | `info` | Log level filter. Use `litegen=debug` for verbose logs. |
 | `OPENAI_API_KEY` | No | — | OpenAI provider key. |
 | `GOOGLE_API_KEY` | No | — | Google (Gemini API) provider key. |
-| `STABILITY_API_KEY` | No | — | Stability AI provider key. No model uses it since Stability AI retired its image API on 2026-12-10. |
 | `BFL_API_KEY` | No | — | Black Forest Labs provider key. |
 | `IDEOGRAM_API_KEY` | No | — | Ideogram provider key. |
 | `RECRAFT_API_TOKEN` | No | — | Recraft provider token. |
@@ -725,6 +727,8 @@ Hosted (multi-tenant) mode is unaffected — the no-credential bypass is disable
 | `TOKENHUB_API_KEY` (or `TOKENHUB_API_KEYS`) | No | — | Tencent TokenHub API key (`Authorization: Bearer`; `TOKENHUB_API_BASE` to override https://tokenhub.tencentmaas.com/v1). |
 | `VIDU_API_KEY` | No | — | Vidu provider key. |
 | `PIXVERSE_API_KEY` | No | — | PixVerse provider key. |
+| `XAI_API_KEY` (or `GROK_API_KEY`) | No | — | xAI key for Grok Imagine (`Authorization: Bearer`; `XAI_API_BASE` to override https://api.grok.com/v1). |
+| `DASHSCOPE_API_KEY` (or `DASHSCOPE_API_KEYS`) | No | — | Alibaba Cloud Model Studio key for Qwen-Image, Wan, HappyHorse and HappyWan (`Authorization: Bearer`). A Singapore key unless `DASHSCOPE_REGION` names another region; HappyWan also needs the key's workspace, `DASHSCOPE_WORKSPACE` ([docs/provider-config.md](docs/provider-config.md#alibaba-the-keys-region-and-workspace)). |
 | `TRIPO_API_KEY` | No | — | Tripo provider key. |
 | `MESHY_API_KEY` | No | — | Meshy provider key. |
 | `FAL_KEY` | No | — | fal provider key. |
@@ -742,7 +746,7 @@ vendor variable counts as unset ([docs/configuration.md](docs/configuration.md))
 |----------|---------|
 | `GET /health/live` | Liveness — returns `200 OK {"status":"ok"}` as soon as the process is up. Use as a container liveness probe. |
 | `GET /health/ready` | Readiness — returns `200 OK {"status":"ready"}` when the database is reachable, and `503` with `"not_ready"` when it is not. The providers it lists are for information: a deployment whose only keys are its orgs' own is ready too. Use as a container readiness probe before routing traffic. |
-| `GET /health` | Provider health, for the operator: it checks every configured vendor with the gateway's own keys and answers `503` when any one of them is unhealthy. Only the master key reads it (in single-tenant mode, also a `read` credential acting in the default org). Never point a load balancer or a readiness probe at it: one vendor's outage would take every replica out of rotation. Use `/health/ready`. |
+| `GET /health` | Provider health, for the operator: it checks every configured vendor with the gateway's own keys ([what each check asks](docs/provider-config.md#checking-a-key)) and answers `503` when any one of them is unhealthy. Only the master key reads it (in single-tenant mode, also a `read` credential acting in the default org). Never point a load balancer or a readiness probe at it: one vendor's outage would take every replica out of rotation. Use `/health/ready`. |
 
 ### CORS — default deny
 

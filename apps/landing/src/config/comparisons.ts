@@ -22,7 +22,7 @@
  *     prompt: 'a red panda coding at a desk, cinematic lighting',
  *     results: [
  *       { provider: 'openai',    model: 'dall-e-3', image: 'red-panda/openai.png' },
- *       { provider: 'stability', model: 'sdxl',     image: 'red-panda/stability.png' },
+ *       { provider: 'recraft',   model: 'recraftv4', image: 'red-panda/recraft.png' },
  *       { provider: 'google',    model: 'imagen-3', image: 'red-panda/google.png' },
  *     ],
  *   },

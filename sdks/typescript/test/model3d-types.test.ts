@@ -54,7 +54,7 @@ describe("3D vocabulary types", () => {
     const own: SourceRef = { type: "base64", value: "Z2xURg==", format: "glb" };
     // @ts-expect-error — `blend` is not a container litegen reads.
     const bad: SourceRef = { type: "url", value: "https://x/a.blend", format: "blend" };
-    expectTypeOf<SourceRef["type"]>().toEqualTypeOf<"generation" | "url" | "base64">();
+    expectTypeOf<SourceRef["type"]>().toEqualTypeOf<"generation" | "url" | "base64" | "upload">();
     expect([chained, own, bad]).toHaveLength(3);
   });
 

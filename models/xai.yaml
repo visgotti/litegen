@@ -1,0 +1,360 @@
+models:
+  # xAI (Grok Imagine), direct: https://api.grok.com/v1, `Authorization: Bearer
+  # <XAI_API_KEY>`. One row a model: the images a request carries pick the
+  # endpoint (image/xai.rs) or the mode (video/xai.rs). Runway resells three of
+  # these models too (models/runway.yaml), with limits and prices of its own.
+  #
+  # xAI has no seed and no negative prompt, and states no longest prompt.
+  #
+  # Not carried: `grok-imagine-image-quality` and `grok-imagine-image-pro`, which
+  # "are now served by `grok-imagine-image-2.0-low`"; and Grok Imagine Video
+  # 1.0's edits (POST /videos/edits) and extensions (POST /videos/extensions),
+  # priced by the clip they are given ("Video per second $0.01", on top of the
+  # output's own seconds), which a quote can't say.
+  # @see https://docs.grok.com/developers/release-notes.md (2026-12-23)
+  # @see https://docs.grok.com/developers/models/grok-imagine-video (2026-12-23)
+
+  # ─── Image ────────────────────────────────────────────────────────────────
+  # Grok Imagine Image 2.0: POST /images/generations, or POST /images/edits when
+  # the request carries images.
+  # @see https://docs.grok.com/openapi.json (2026-12-23) — GenerateImageRequest, EditImageRequest
+  - id: xai/grok-imagine-image-2.0
+    provider: xai
+    media_type: image
+    display_name: Grok Imagine Image 2.0
+    description: xAI's Grok Imagine Image 2.0 — text-to-image and edits from up to 5 images, 1K to 2K, at low or medium quality.
+    docs_url: https://docs.grok.com/developers/rest-api-reference/inference/images
+    # Per image made: "1K · Low $0.04 1.5K · Low $0.05 2K · Low $0.06 1K ·
+    # Medium $0.06 1.5K · Medium $0.07 2K · Medium $0.08"; "You are also charged
+    # when using image as an input.", $0.01 each. The default request, 1K at low,
+    # is $0.04.
+    # @see https://docs.grok.com/developers/models/grok-imagine-image-2.0 (2026-12-23)
+    pricing:
+      base_cost_usd: 0.04
+      variable_pricing:
+        - { when: { resolution: "1.5K" }, usd: 0.05 }
+        - { when: { resolution: "2K" }, usd: 0.06 }
+        - { when: { quality: medium }, usd: 0.06 }
+        - { when: { quality: medium, resolution: "1.5K" }, usd: 0.07 }
+        - { when: { quality: medium, resolution: "2K" }, usd: 0.08 }
+        - { when: { references: 1 }, add_usd: 0.01 }
+        - { when: { references: 2 }, add_usd: 0.02 }
+        - { when: { references: 3 }, add_usd: 0.03 }
+        - { when: { references: 4 }, add_usd: 0.04 }
+        - { when: { references: 5 }, add_usd: 0.05 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # `ImageAspectRatio`, less `auto`: "When omitted, the default is `auto`, which
+      # lets the model pick the best ratio for the prompt." An edit of one image
+      # keeps its shape: "For single image editing, do not set this. It will
+      # always auto-detect from the input image." (image/xai.rs refuses a ratio
+      # there; xAI's prompting guide sets one in its example). An edit of several
+      # follows the first unless told.
+      # @see https://docs.grok.com/openapi.json (2026-12-23)
+      # @see https://docs.grok.com/developers/model-capabilities/images/generation.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "9:19.5", "19.5:9", "9:20", "20:9", "1:2", "2:1", "21:9", "5:2"]
+        description: For text-to-image and edits of 2 or more images. An edit of one image keeps its shape.
+      # Sent as `1k`, `1.5k` or `2k`: "`1k` (default when omitted)".
+      # @see https://docs.grok.com/developers/model-capabilities/images/generation.md (2026-12-23)
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K"], default: "1K" }
+      # "Allowed values are `low`, `medium`, and `auto`." xAI's own default, `auto`,
+      # "currently uses `low` for image generation and `medium` for image editing",
+      # and "Images are billed at the quality they are served at": a price no
+      # quote could promise. So the row offers the other two, and litegen always
+      # names one.
+      # @see https://docs.grok.com/developers/model-capabilities/images/generation.md (2026-12-23)
+      quality:
+        kind: string
+        enum_values: [low, medium]
+        default: low
+        label: Quality
+        description: Medium spends more compute on finer detail, for $0.02 more an image.
+    # "Use up to five source images for a single image edit.", in the order the
+    # prompt names them: "refer to them as <IMAGE_0>, <IMAGE_1>, etc. in the
+    # prompt."
+    # @see https://docs.grok.com/developers/model-capabilities/images/multi-image-editing.md (2026-12-23)
+    # @see https://docs.grok.com/openapi.json (2026-12-23)
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 5 }
+    extra_allowlist: [user]
+    extra_params:
+      # "A unique identifier representing your end-user, which can help xAI to
+      # monitor and detect abuse."
+      # @see https://docs.grok.com/openapi.json (2026-12-23)
+      user: { kind: string }
+    tags: [text-to-image, image-to-image]
+
+  # Grok Imagine Image 1.0, on the same two endpoints. xAI's guides are written
+  # for 2.0, and its notes disagree about the rest of the line: "Image editing
+  # now accepts up to 5 source images per request (was 3)" and "Image generation
+  # and editing accept `21:9` (cinematic widescreen) and `5:2` (wide banners)"
+  # name no model, but the migration guide lists both among what 2.0
+  # "additionally accepts". So this row keeps three images and leaves the two
+  # ratios out.
+  # @see https://docs.grok.com/developers/release-notes.md (2026-12-23)
+  # @see https://docs.grok.com/developers/migration/imagine-image-quality-nov-2.md (2026-12-23)
+  - id: xai/grok-imagine-image
+    provider: xai
+    media_type: image
+    display_name: Grok Imagine Image
+    description: xAI's Grok Imagine Image 1.0 — text-to-image and edits from up to 3 images, at 1K or 2K for the same price.
+    docs_url: https://docs.grok.com/developers/rest-api-reference/inference/images
+    # Per image made: "1K (1024x1024) $0.02 2K (2048x2048) $0.02"; "You are also
+    # charged when using image as an input.", $0.002 each.
+    # @see https://docs.grok.com/developers/models/grok-imagine-image (2026-12-23)
+    pricing:
+      base_cost_usd: 0.02
+      variable_pricing:
+        - { when: { references: 1 }, add_usd: 0.002 }
+        - { when: { references: 2 }, add_usd: 0.004 }
+        - { when: { references: 3 }, add_usd: 0.006 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # As on Image 2.0, less its two new ratios.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "9:19.5", "19.5:9", "9:20", "20:9", "1:2", "2:1"]
+        description: For text-to-image and edits of 2 or more images. An edit of one image keeps its shape.
+      # The two its price names; the API's third, `1.5k`, has none on this model.
+      resolution: { kind: string, enum_values: ["1K", "2K"], default: "1K" }
+    ref_inputs:
+      max_total: 3
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 3 }
+    extra_allowlist: [user]
+    extra_params:
+      # As on Image 2.0.
+      user: { kind: string }
+    tags: [text-to-image, image-to-image]
+
+  # ─── Video ────────────────────────────────────────────────────────────────
+  # POST /videos/generations answers a `request_id`, polled at GET
+  # /videos/{request_id}; the finished MP4 is at a temporary public URL.
+  #
+  # Grok Imagine Video 1.5: from text; from a first frame; or guided by
+  # reference images and preset voices, with a first frame, a last frame and
+  # frames in between pinned as asked. "In clips up to 15 seconds", with speech.
+  # @see https://docs.grok.com/developers/model-capabilities/video/overview.md (2026-12-23)
+  # @see https://docs.grok.com/openapi.json (2026-12-23) — GenerateVideoRequest
+  - id: xai/grok-imagine-video-1.5
+    provider: xai
+    media_type: video
+    display_name: Grok Imagine Video 1.5
+    description: xAI's Grok Imagine Video 1.5 — text-to-video, image-to-video, up to 14 reference images and 3 preset voices, and pinned first, last and in-between frames, with lip-synced speech; 1 to 15 s, 480p to 1080p.
+    docs_url: https://docs.grok.com/developers/rest-api-reference/inference/videos
+    # Per second of video: "480p $0.08 720p $0.14 1080p $0.25". "You are also
+    # charged when using video or image as an input.", $0.01 an image; "Audio
+    # input (preset voices) is free." The default request, 8 s at 480p, is 8 ×
+    # $0.08 = $0.64.
+    # @see https://docs.grok.com/developers/models/grok-imagine-video-1.5 (2026-12-23)
+    pricing:
+      base_cost_usd: 0.64
+      variable_pricing:
+        - { per_second_usd: 0.08 }
+        - { when: { resolution: 720p }, per_second_usd: 0.14 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.25 }
+        - { when: { references: 1 }, add_usd: 0.01 }
+        - { when: { references: 2 }, add_usd: 0.02 }
+        - { when: { references: 3 }, add_usd: 0.03 }
+        - { when: { references: 4 }, add_usd: 0.04 }
+        - { when: { references: 5 }, add_usd: 0.05 }
+        - { when: { references: 6 }, add_usd: 0.06 }
+        - { when: { references: 7 }, add_usd: 0.07 }
+        - { when: { references: 8 }, add_usd: 0.08 }
+        - { when: { references: 9 }, add_usd: 0.09 }
+        - { when: { references: 10 }, add_usd: 0.10 }
+        - { when: { references: 11 }, add_usd: 0.11 }
+        - { when: { references: 12 }, add_usd: 0.12 }
+        - { when: { references: 13 }, add_usd: 0.13 }
+        - { when: { references: 14 }, add_usd: 0.14 }
+        - { when: { references: 15 }, add_usd: 0.15 }
+        - { when: { references: 16 }, add_usd: 0.16 }
+        - { when: { references: 17 }, add_usd: 0.17 }
+        - { when: { references: 18 }, add_usd: 0.18 }
+        - { when: { references: 19 }, add_usd: 0.19 }
+        - { when: { references: 20 }, add_usd: 0.20 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "Required for text-to-video (T2V) and reference-to-video (R2V). Optional for
+    # image-to-video (I2V)". The guide also has it optional with a last frame or a
+    # keyframe alone; a row can say only that a first frame does without.
+    # @see https://docs.grok.com/openapi.json (2026-12-23)
+    # @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      # Whole seconds: "Set `duration` from 1 to 15 seconds; the default is 8."
+      # @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
+      duration_seconds: { kind: int, min: 1, max: 15, default: 8 }
+      # "Standard definition, faster processing (default)" is 480p.
+      # "`grok-imagine-video-1.5` renders `1080p` natively for text-to-video and
+      # image-to-video; reference-to-video goes up to `720p`.": references,
+      # voices, a last frame or a keyframe each make it reference-to-video
+      # (video/xai.rs refuses 1080p with them).
+      # @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
+      resolution:
+        kind: string
+        enum_values: [480p, 720p, 1080p]
+        default: 480p
+        description: 1080p is for a prompt or a first frame alone. References, voices, a last frame or keyframes go to 720p.
+      # "Image-to-video output always matches the input image's aspect ratio;
+      # `aspect_ratio` is ignored." References beside the frame make it
+      # reference-to-video, whose examples set a ratio, so there it is sent. The
+      # first-and-last-frame example sets one too, which this row can't say.
+      # @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"]
+        default: "16:9"
+        frames_set_shape: without_references
+      # `generate_audio`: "Generated videos include an audio track by default",
+      # at the same price with or without.
+      # @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
+      audio: { kind: bool, default: true }
+    # `image`, `last_frame`, `keyframes` and `reference_images`, any of them
+    # together. The prompt counts the references in their order: "starting at
+    # `<IMAGE_0>` for the first image", or `<IMAGE_1>` beside a first frame.
+    # @see https://docs.grok.com/developers/model-capabilities/video/reference-to-video.md (2026-12-23)
+    ref_inputs:
+      max_total: 20
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # "Pinned last frame. The model generates the opening and lands on the
+        # pinned image.": it needs no first.
+        last_frame: { required: false, min_count: 0, max_count: 1 }
+        # "At most 4 keyframes per request.", each "strictly inside the clip":
+        # one at either end is sent as the first or last frame. "Anchors snap to
+        # a 1/3-second grid. Two keyframes that round to the same slot are
+        # rejected, so keep them at least 1/3 s apart." (video/xai.rs refuses
+        # closer ones).
+        # @see https://docs.grok.com/developers/model-capabilities/video/reference-to-video.md (2026-12-23)
+        keyframe: { required: false, min_count: 0, max_count: 4, timing: any }
+        reference: { required: false, min_count: 0, max_count: 14 }
+    # `reference_audios`: up to three of xAI's preset voices, each an object that
+    # names its `voice_id` (eve, leo …), tagged `<AUDIO_0>` to `<AUDIO_2>` in the
+    # prompt. "voice references with your own audio files are available to trusted
+    # partners on request", and have no published price: video/xai.rs refuses
+    # them. A list of objects, so untyped.
+    # @see https://docs.grok.com/developers/model-capabilities/video/reference-to-video.md (2026-12-23)
+    extra_allowlist: [reference_audios, user]
+    extra_params:
+      # "A unique identifier representing your end-user."
+      # @see https://docs.grok.com/openapi.json (2026-12-23)
+      user: { kind: string }
+    tags: [text-to-video, image-to-video, reference-to-video, keyframes]
+
+  # Grok Imagine Video 1.5 Lite: "text-to-video and image-to-video with
+  # lip-synced speech at the lowest price per second, reaching 1080p by upscaling
+  # 720p". No references, voices, last frame or keyframes.
+  # @see https://docs.grok.com/developers/model-capabilities/video/overview.md (2026-12-23)
+  - id: xai/grok-imagine-video-1.5-lite
+    provider: xai
+    media_type: video
+    display_name: Grok Imagine Video 1.5 Lite
+    description: xAI's Grok Imagine Video 1.5 Lite — text-to-video and image-to-video with lip-synced speech at xAI's lowest price; 1 to 15 s, 480p to 1080p (upscaled from 720p).
+    docs_url: https://docs.grok.com/developers/rest-api-reference/inference/videos
+    # Per second of video: "480p $0.02 720p $0.03 1080p $0.14". "You are also
+    # charged when using video or image as an input.", $0.01 an image. The
+    # default request, 8 s at 480p, is 8 × $0.02 = $0.16.
+    # @see https://docs.grok.com/developers/models/grok-imagine-video-1.5-lite (2026-12-23)
+    pricing:
+      base_cost_usd: 0.16
+      variable_pricing:
+        - { per_second_usd: 0.02 }
+        - { when: { resolution: 720p }, per_second_usd: 0.03 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.14 }
+        - { when: { references: 1 }, add_usd: 0.01 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # As on Video 1.5.
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      duration_seconds: { kind: int, min: 1, max: 15, default: 8 }
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 480p }
+      # Text-to-video only: the frame sets the shape, as on Video 1.5.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"]
+        default: "16:9"
+        frames_set_shape: without_references
+      audio: { kind: bool, default: true }
+    ref_inputs:
+      max_total: 1
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [user]
+    extra_params:
+      # As on Video 1.5.
+      user: { kind: string }
+    tags: [text-to-video, image-to-video, fast]
+
+  # Grok Imagine Video 1.0: up to 720p, from text, a first frame or up to 7
+  # reference images. It alone edits and extends a clip, which litegen doesn't
+  # carry (see the top of this file).
+  # @see https://docs.grok.com/developers/model-capabilities/video/overview.md (2026-12-23)
+  - id: xai/grok-imagine-video
+    provider: xai
+    media_type: video
+    display_name: Grok Imagine Video
+    description: xAI's Grok Imagine Video 1.0 — text-to-video, image-to-video or up to 7 reference images, with sound; 1 to 15 s (10 with references), 480p or 720p.
+    docs_url: https://docs.grok.com/developers/rest-api-reference/inference/videos
+    # Per second of video: "480p $0.05 720p $0.07". "You are also charged when
+    # using video or image as an input.", $0.002 an image. The default request,
+    # 8 s at 480p, is 8 × $0.05 = $0.40.
+    # @see https://docs.grok.com/developers/models/grok-imagine-video (2026-12-23)
+    pricing:
+      base_cost_usd: 0.40
+      variable_pricing:
+        - { per_second_usd: 0.05 }
+        - { when: { resolution: 720p }, per_second_usd: 0.07 }
+        - { when: { references: 1 }, add_usd: 0.002 }
+        - { when: { references: 2 }, add_usd: 0.004 }
+        - { when: { references: 3 }, add_usd: 0.006 }
+        - { when: { references: 4 }, add_usd: 0.008 }
+        - { when: { references: 5 }, add_usd: 0.010 }
+        - { when: { references: 6 }, add_usd: 0.012 }
+        - { when: { references: 7 }, add_usd: 0.014 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # As on Video 1.5.
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      # "Reference-to-video on `grok-imagine-video` allows up to 10 seconds."
+      # (video/xai.rs refuses a longer one).
+      # @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
+      duration_seconds: { kind: int, min: 1, max: 15, default: 8, description: "1 to 15 s, or up to 10 s with reference images." }
+      # "`grok-imagine-video` supports up to 720p."
+      # @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
+      resolution: { kind: string, enum_values: [480p, 720p], default: 480p }
+      # Text and references: the frame sets the shape, as on Video 1.5.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"]
+        default: "16:9"
+        frames_set_shape: without_references
+      audio: { kind: bool, default: true }
+    ref_inputs:
+      max_total: 7
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # "Classic `grok-imagine-video` still rejects `last_frame` and `keyframes`
+        # and rejects combining `image` with reference inputs."
+        # @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
+        reference: { required: false, min_count: 0, max_count: 7, not_with: [first_frame] }
+    extra_allowlist: [user]
+    extra_params:
+      # As on Video 1.5.
+      user: { kind: string }
+    tags: [text-to-video, image-to-video, reference-to-video]

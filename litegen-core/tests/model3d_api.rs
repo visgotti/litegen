@@ -1015,7 +1015,7 @@ async fn a_provider_that_under_delivers_an_underivable_format_fails_the_generati
 async fn a_format_the_provider_omitted_is_derived_rather_than_failed() {
     // The other half of the same contract, and the reason conversion exists:
     // mock/partial-3d returns ONLY glb, and the caller still gets their obj.
-    // This is the GLB-only vendor case — fal, Replicate, Stability — where
+    // This is the GLB-only vendor case — fal, Replicate — where
     // without derivation `output_formats` could only ever mean ["glb"].
     let (app, _db) = harness::app_with_mock_3d().await;
     let resp = harness::submit_with(&app, serde_json::json!({

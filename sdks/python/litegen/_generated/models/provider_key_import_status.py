@@ -5,6 +5,7 @@ class ProviderKeyImportStatus(str, Enum):
     IMPORTED = "imported"
     INCOMPLETE = "incomplete"
     KEPT = "kept"
+    REFUSED = "refused"
     REPLACED = "replaced"
     UNCHANGED = "unchanged"
 

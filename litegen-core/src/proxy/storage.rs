@@ -667,6 +667,9 @@ impl ImageStorage for S3Storage {
         presigned_put_file(&upload_client(self.guard.is_some()), &self.bucket, key, path, content_type, self.upload_idle).await?;
         Ok(self.object_url(key))
     }
+    fn url_of(&self, key: &str) -> Option<String> {
+        Some(self.object_url(key))
+    }
     fn key_of(&self, url: &str) -> Option<String> {
         let base = self.object_url("");
         url.strip_prefix(&base).filter(|k| !k.is_empty()).map(str::to_string)
@@ -773,6 +776,44 @@ static VIDEO_SPOOL: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLoc
 /// How a spool file's name starts and ends: [`sweep_spool`] removes only these.
 pub const SPOOL_FILE_PREFIX: &str = "litegen-video-";
 pub const SPOOL_FILE_SUFFIX: &str = ".part";
+
+/// A file that bytes wait in between their arrival and the store (a kept
+/// video, an upload): `litegen-video-<uuid>.part` in the spool, removed when
+/// dropped, on every path, a failure included. After a rename into place there
+/// is nothing left to remove. A crash leaves it to [`sweep_spool`].
+pub(crate) struct SpoolFile(std::path::PathBuf);
+
+impl SpoolFile {
+    /// One in `dir` (a store's [`spool_dir`](ImageStorage::spool_dir)), else in
+    /// [`video_spool_dir`], open for writing. An error's text can reach a
+    /// caller, so it names no server path: that goes to the log (payloads
+    /// review #3).
+    pub(crate) async fn create(dir: Option<std::path::PathBuf>) -> Result<(Self, tokio::fs::File), std::io::ErrorKind> {
+        let dir = dir.unwrap_or_else(video_spool_dir);
+        let spool = Self(dir.join(format!("{SPOOL_FILE_PREFIX}{}{SPOOL_FILE_SUFFIX}", uuid::Uuid::new_v4().simple())));
+        let opened = async {
+            tokio::fs::create_dir_all(&dir).await?;
+            tokio::fs::File::create(&spool.0).await
+        };
+        match opened.await {
+            Ok(file) => Ok((spool, file)),
+            Err(e) => {
+                tracing::warn!(dir = %dir.display(), error = %e, "could not make a spool file");
+                Err(e.kind())
+            }
+        }
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for SpoolFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 /// Delete the spool files in `dir` (named `litegen-video-*.part`; nothing
 /// else, since `dir` may be the system temp dir) last modified more than
@@ -895,6 +936,24 @@ mod model3d_storage_tests {
             s3(Some("http://minio:9000"), Some("https://cdn.example.com/")).object_url(key),
             "https://cdn.example.com/litegen/3d/litegen-3d-abc/model.glb",
         );
+    }
+
+    /// An upload's clean-up is recorded before its file exists, by the URL
+    /// the store will give it: one that isn't what the store then reads its
+    /// key back from would leave the file for good.
+    #[tokio::test]
+    async fn a_store_names_a_files_url_before_it_is_there() {
+        let key = "litegen/uploads/app/a1/0b9c";
+        for store in [s3(Some("http://minio:9000"), None), s3(None, None), s3(Some("http://minio:9000"), Some("https://cdn.example.com/files"))] {
+            let url = store.url_of(key).expect("an S3 store knows its URLs");
+            assert_eq!(store.key_of(&url).as_deref(), Some(key), "{url}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let local = LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into());
+        let url = local.url_of(key).expect("a local store knows its URLs");
+        assert_eq!(local.put(key, &bytes::Bytes::from_static(b"file"), "image/png").await.unwrap(), url, "what a put answers");
+        assert_eq!(local.key_of(&url).as_deref(), Some(key));
+        assert_eq!(local.url_of("litegen/uploads/../../etc/passwd"), None, "nor names what it wouldn't store");
     }
 
     #[tokio::test]

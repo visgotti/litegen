@@ -14,7 +14,8 @@ class ReferenceImage:
     """
     Attributes:
         type (RefImageKind):
-        value (str): The generation id, URL, base64 data or part name that `type` says it is.
+        value (str): The generation id, upload id, URL, base64 data or part name that `type`
+            says it is.
         role (Union[None, Unset, str]): What the model uses the image for, such as `init` (the image to edit),
             `mask` or `first_frame`: one of the model's `ref_inputs.roles`. Left
             out, the model's default role.

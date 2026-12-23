@@ -99,7 +99,7 @@ A self-hosted deployment needs a public HTTPS address for it: see
 
 ## How the tools work
 
-- **Find, quote, generate.** `list_models` (filter by `media_type`) lists the
+- **Find, quote, generate.** `list_models` (filter by `media_type` or `provider`) lists the
   models you can use right now: your key or account allows them, and their
   provider is set up. `all: true` lists every model. Then
   `get_model` for one model's parameters, `estimate_image_cost` /
@@ -119,6 +119,14 @@ A self-hosted deployment needs a public HTTPS address for it: see
   and meshes come back as `resource_link`s to their URLs.
   `convert_3d_model` takes a mesh as `source_url` or `data_base64` and
   returns the converted file embedded in the result (up to 8 MiB).
+- **A picture on your machine.** "Make ~/Desktop/photo.png look like night"
+  works in any client whose agent has a shell: `create_upload` gives it a
+  one-use link and the command that sends the file there, and the upload's id
+  is then a reference image, a source clip or a source mesh. The file never
+  passes through the model ([uploads](../uploads.md)).
+- **Notes.** What a result has to say beside its data is in the data, as
+  `_notes`: parameters LiteGen dropped, a replay, an answer from the cache, a
+  job to ask about again.
 - **Errors.** A failed call is a tool error carrying LiteGen's own HTTP
   status, error code and message, for example
   `HTTP 402 budget_exceeded: …`, so the model can read it and change course.
@@ -127,14 +135,15 @@ A self-hosted deployment needs a public HTTPS address for it: see
 - **Setting providers up.** On `/admin/mcp`, `import_provider_keys` copies
   provider keys from a file on LiteGen's server into its database, encrypted.
   The agent sees provider names and last-four-character hints, never a key.
-  The operator lists the files it may read
+  Each key is shown to its vendor first, for free, and one the vendor refuses
+  isn't stored. The operator lists the files it may read
   ([importing keys](../provider-config.md#importing-keys-from-a-file)).
-  `get_provider_health` then checks the keys, where a vendor has a free way to
-  ask; its message says `configured` rather than `valid` where none does.
+  `get_provider_health` asks every vendor again whenever you want to know
+  whether the keys still work.
 
 ### Toolsets
 
-`/mcp` has up to 24 tools and `/admin/mcp` up to 103; each caller sees the
+`/mcp` has up to 25 tools and `/admin/mcp` up to 103; each caller sees the
 ones their credential can use. Clients that cap tool counts, or that work
 better with fewer tools, can ask for groups with `?toolsets=`:
 

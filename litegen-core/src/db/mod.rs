@@ -13,7 +13,7 @@ pub use traits::{
     StoredResponse, TenantAuditFilter, AuditLogOrg, OrgOwner, PasswordChange, ResetConfirm, SignIn, IDEMPOTENCY_IN_PROGRESS_STALE, IDEMPOTENCY_TTL,
 };
 pub use traits::{OutboxAttempt, OutboxDelivery, OutboxOutcome, OutboxRecord, Redelivery, WebhookLogPurged};
-pub use traits::TenantFileDeletion;
+pub use traits::{TenantFileDeletion, UploadReservation};
 pub use traits::{AccountStore, ApiKeyStore, AuditStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore};
 pub(crate) use traits::kept_file_urls;
 

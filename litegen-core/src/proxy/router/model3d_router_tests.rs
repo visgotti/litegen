@@ -404,7 +404,7 @@ impl crate::providers::Model3dProvider for NeverAnswers {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unreachable!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unreachable!()
     }
 }
@@ -497,7 +497,7 @@ impl crate::providers::Model3dProvider for PreflightOutage {
     ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
         unreachable!()
     }
-    async fn health_check(&self) -> crate::providers::HealthCheckResult {
+    async fn check_key(&self) -> crate::providers::KeyCheck {
         unreachable!()
     }
 }

@@ -49,14 +49,28 @@ use std::time::Duration;
 
 use super::download::AssetError;
 use crate::capabilities::ModelSchema;
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, HealthCheckResult, Model3dExtras, Model3dFile,
+    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, Model3dExtras, Model3dFile,
     Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError,
     ProviderInstanceConfig, SourceDelivery,
 };
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::types::*;
+
+/// Meshy's free question about a key: the credit balance ("Calling this
+/// endpoint is free."). A key limited to some permissions may lack this one.
+/// @see <https://docs.meshy.ai/api/v2/balance.md> (2026-12-23) — `GET /openapi/v2/balance`
+/// @see <https://docs.meshy.ai/api/v2/errors.md> (2026-12-23) — "`api_key_invalid` | `authentication_error` | 401", which a
+///   made-up key got (2026-12-23); "`scope_not_granted` | `permission_denied` | 403"; "`account:balance:read` | Read the credit
+///   balance."
+pub(crate) const KEY_QUESTION: Question = Question::get("Meshy", "/v2/balance", |a| {
+    if a.body["code"] == "scope_not_granted" {
+        return Some(a.not_permitted("read the balance (account:balance:read)"));
+    }
+    a.body["balance"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
+});
 
 /// Meshy's API. `api_base` overrides it.
 const DEFAULT_API_BASE: &str = "https://api.meshy.ai/openapi";
@@ -813,16 +827,8 @@ impl Model3dProvider for MeshyModel3dProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
     }
 
-    /// Reports configuration only. `GET /v2/balance` would prove the key
-    /// ("Calling it is free.", docs.meshy.ai/api/v2/openapi.json, 2026-12-23),
-    /// but `/health` does not call it yet.
-    async fn health_check(&self) -> HealthCheckResult {
-        let configured = self.is_configured();
-        HealthCheckResult {
-            healthy: configured,
-            message: if configured { "Meshy key configured (not checked with Meshy)".into() } else { "Meshy not configured".into() },
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -1611,5 +1617,31 @@ mod tests {
         let mut served: Vec<String> = MODELS.iter().map(|m| m.to_string()).collect();
         served.sort();
         assert_eq!(rows, served);
+    }
+
+    /// A key is checked by asking for the account's balance: "Calling this
+    /// endpoint is free." A key limited to some permissions may lack this one.
+    /// @see <https://docs.meshy.ai/api/v2/balance.md> (2026-12-23)
+    /// @see <https://docs.meshy.ai/api/v2/errors.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_the_balance() {
+        use crate::providers::key_check::testing::{answer, mesh, reads};
+        use crate::providers::KeyVerdict::*;
+        let balance = |n: i64| json!({ "balance": n, "monthly_credits": 0, "permanent_credits": n, "monthly_resets_at": null });
+        let error = |kind: &str, code: &str, message: &str| json!({ "type": kind, "code": code, "message": message, "doc_url": null });
+        reads(
+            &[mesh::<MeshyModel3dProvider>()],
+            "GET /v2/balance",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, balance(1000)), Accepted, ""),
+                (answer(200, balance(0)), Accepted, "no credit"),
+                // What a made-up key got on 2026-12-23 (its links cut).
+                (answer(401, error("authentication_error", "api_key_invalid", "Invalid API key. Check the key, or create a new one")), Refused, "Invalid API key"),
+                (answer(403, error("permission_denied", "scope_not_granted", "This credential lacks the permissions the request needs")), Accepted, "may not read the balance"),
+                (answer(403, error("permission_denied", "ip_not_authorized", "The request came from 203.0.113.9")), Refused, "203.0.113.9"),
+            ],
+        )
+        .await;
     }
 }

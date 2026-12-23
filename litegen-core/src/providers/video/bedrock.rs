@@ -7,7 +7,7 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{sigv4, AuthSpec, ProviderCredentials};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, HealthCheckResult, ProviderError, ProviderInstanceConfig, VideoExtras,
+    BaseGenerationRequest, CredentialPool, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
     VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
@@ -490,15 +490,8 @@ impl VideoProvider for BedrockVideoProvider {
         false
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Bedrock video provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "Bedrock video provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::bedrock::check_key(&self.client, &self.host_base(RAY_REGION), RAY_REGION, self.creds()).await
     }
 }
 

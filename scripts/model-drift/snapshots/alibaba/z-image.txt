@@ -1,0 +1,53 @@
+models: z-image-turbo
+model `string` (Required)
+input `object` (Required)
+messages `array` (Required)
+role`string` (Required)
+Message role: `user`.
+content`array` (Required)
+text`string`(Required)
+Supports Chinese and English. Max 800 characters (each character, letter, number, or symbol counts as one). Extra characters truncated.
+parameters `object` (Optional)
+size `string` (Optional)
+- Default: `1024*1536`
+- Range: 512×512 to 2048×2048
+- Recommended: 1024×1024 to 1536×1536
+- 1:1: 1024*1024
+- 2:3: 832*1248
+- 3:2: 1248*832
+- 3:4: 864*1152
+- 4:3: 1152*864
+- 7:9: 896*1152
+- 9:7: 1152*896
+- 9:16: 720*1280
+- 9:21: 576*1344
+- 16:9: 1280*720
+- 21:9: 1344*576
+- 1:1: 1280*1280
+- 2:3: 1024*1536
+- 3:2: 1536*1024
+- 3:4: 1104*1472
+- 4:3: 1472*1104
+- 7:9: 1120*1440
+- 9:7: 1440*1120
+- 9:16: 864*1536
+- 9:21: 720*1680
+- 16:9: 1536*864
+- 21:9: 1680*720
+- 1:1: 1536*1536
+- 2:3: 1248*1872
+- 3:2: 1872*1248
+- 3:4: 1296*1728
+- 4:3: 1728*1296
+- 7:9: 1344*1728
+- 9:7: 1728*1344
+- 9:16: 1152*2048
+- 9:21: 864*2016
+- 16:9: 2048*1152
+- 21:9: 2016*864
+prompt_extend `bool` (Optional)
+seed `integer` (optional)
+Random number seed. Valid range: `[0,2147483647]`.
+Using the same `seed` yields similar outputs. If omitted, the algorithm uses a random seed.
+Note: Image generation is probabilistic. Even with the same `seed`, results may vary.
+This example returns an image directly for a faster response. To enable intelligent rewriting, set `prompt_extend=true` — the system returns the optimized prompt, reasoning, and image (increases response time).

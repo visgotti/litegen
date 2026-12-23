@@ -225,6 +225,25 @@ async fn an_unknown_media_type_is_refused() {
     assert_eq!(listed(&app, &key, "?media_type=").await, listed(&app, &key, "").await, "blank filters nothing");
 }
 
+/// One vendor's models: a hub such as fal has hundreds, among hundreds more.
+#[tokio::test]
+async fn a_provider_lists_only_its_own_models() {
+    let (app, _owner, _dir) = app_and_owner().await;
+    let (_, key) = made_key(&app, "agent").await;
+    let everything = listed(&app, &key, "").await;
+    let of = |provider: &str| everything.iter().filter(|m| m.starts_with(&format!("{provider}/"))).cloned().collect::<Vec<_>>();
+    assert!(of("fal").len() > 200, "{}", of("fal").len());
+    assert_eq!(listed(&app, &key, "?provider=fal").await, of("fal"));
+    let images = listed(&app, &key, "?provider=openai&media_type=image").await;
+    assert!(!images.is_empty() && images.iter().all(|m| m.starts_with("openai/")), "{images:?}");
+    assert_eq!(listed(&app, &key, "?provider=").await, everything, "blank filters nothing");
+
+    let bearer = format!("Bearer {key}");
+    let r = send(&app, "GET", "/v1/models?provider=stability", None, &[("authorization", &bearer)]).await;
+    assert_eq!((r.status, r.body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("unknown_provider")), "{:?}", r.body);
+    assert!(r.body["error"]["message"].as_str().unwrap().contains("bfl"), "it names the ones there are: {:?}", r.body);
+}
+
 #[tokio::test]
 async fn a_retired_model_answers_410_naming_its_replacement() {
     let (app, _owner, _dir) = app_and_owner().await;

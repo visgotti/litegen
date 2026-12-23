@@ -9,7 +9,7 @@ Quick reference for on-call engineers. Each section describes a failure mode, it
 **Signals:** `failed_requests` rising in `GET /v1/stats`; alert on `failed_requests / total_requests > threshold`.
 
 1. Check `GET /v1/stats` — compare `failed_requests` trend over recent windows.
-2. Check provider health at `GET /health` — look for `healthy: false` entries.
+2. Check provider health at `GET /health` — look for `healthy: false` entries. Each one's `key` is `refused` (the vendor turned the key down) or `unknown` (it couldn't be asked), and its `message` says why ([Checking a key](provider-config.md#checking-a-key)).
 3. Grep structured logs for `"Image generation failed"` / `"Video generation failed"` to find the error message.
 4. If failures are provider-scoped, see **Provider returning 5xx repeatedly** below.
 5. If failures are broad (all providers), check DB connectivity, process memory, and network egress.
@@ -136,23 +136,27 @@ To get a service going again:
 
 **Signals:** an org or an app was deleted and you want to know its files are gone from litegen's store; or the log says `could not delete a deleted org's or app's file; it is tried again`.
 
-1. Deleting an org or an app (`DELETE /v1/orgs/{id}`, `DELETE /v1/apps/{app_id}`) records each file litegen kept for it in `tenant_file_deletions` (migration 031), in the transaction that deletes its rows: once the delete has answered, a crash, a stop or a store that is down can't lose them. The replica that deleted it starts at once, and every replica takes the due ones every minute (4 at a time, each held for 5 minutes, and four deletes of up to a minute each end within that hold, so two replicas never take one at once). A file deleted is its row deleted, so an empty table means every deleted org's and app's files are gone. Files in an app's own bucket are the customer's and stay. A job that was still delivering when its org or app was deleted stores its files, then finds its row gone: what it stored is recorded here too (log line `a job finished after its org or app was deleted: its files are recorded for deletion`). An image request still running at the delete answers its caller, then removes the rows it wrote after the delete (its generation and request-log rows) and records the files it kept. Every other request removes its rows the same way (its log row, spend tags and artifact): a segmentation, or a request that failed, still answers; a video or 3D job submitted at the delete is cancelled at its vendor and fails with `generation_record_failed`, and a late image ([async-images.md](async-images.md)) answers the `504 vendor_timeout` of a job litegen couldn't record, with no `generation_id`. The delete takes its requests' spend tags too, and on Postgres a tag references its log row (migration 037), so a tag written while the delete runs goes with that row or is refused. The delete itself runs to its end even when its caller hangs up (a proxy's read timeout included): ask again, and a 404 means it went through.
+1. Deleting an org or an app (`DELETE /v1/orgs/{id}`, `DELETE /v1/apps/{app_id}`) records each file litegen kept for it in `tenant_file_deletions` (migration 031), in the transaction that deletes its rows: once the delete has answered, a crash, a stop or a store that is down can't lose them. The replica that deleted it starts at once, and every replica takes the due ones every minute (4 at a time, each held for 5 minutes, and four deletes of up to a minute each end within that hold, so two replicas never take one at once). A file deleted is its row deleted, so no row left (but the uploads below) means every deleted org's and app's files are gone. Files in an app's own bucket are the customer's and stay. A job that was still delivering when its org or app was deleted stores its files, then finds its row gone: what it stored is recorded here too (log line `a job finished after its org or app was deleted: its files are recorded for deletion`). An image request still running at the delete answers its caller, then removes the rows it wrote after the delete (its generation and request-log rows) and records the files it kept. Every other request removes its rows the same way (its log row, spend tags and artifact): a segmentation, or a request that failed, still answers; a video or 3D job submitted at the delete is cancelled at its vendor and fails with `generation_record_failed`, and a late image ([async-images.md](async-images.md)) answers the `504 vendor_timeout` of a job litegen couldn't record, with no `generation_id`. The delete takes its requests' spend tags too, and on Postgres a tag references its log row (migration 037), so a tag written while the delete runs goes with that row or is refused. The delete itself runs to its end even when its caller hangs up (a proxy's read timeout included): ask again, and a 404 means it went through.
 2. See what is left, per deleted org or app (`scope` is `org` or `app`, `tenant_id` its id):
 
    ```sql
    SELECT scope, tenant_id, COUNT(*) AS files, MAX(attempts) AS attempts,
           MIN(next_attempt_at) AS next_attempt, MAX(last_error) AS last_error
    FROM tenant_file_deletions
+   WHERE size_bytes IS NULL OR next_attempt_at <= CURRENT_TIMESTAMP
    GROUP BY scope, tenant_id;
    ```
+
+   The rows this leaves out are not leftovers: they are the [uploads](uploads.md) of apps that stand, each waiting to be deleted 24 hours after it was sent. `size_bytes` is what an upload holds of its app's 2 GiB, and is null for a deleted org's or app's own files.
 
 3. A row whose `attempts` is above 1 failed before; `last_error` says why (the store's answer, or `the delete took more than 60 s`). It is tried again at `next_attempt_at`: a minute after its first failure, then 2, 4, 8 minutes and so on, up to every 6 hours, for as long as it takes. Once the store is fixed (its credentials, the bucket's policy, the endpoint), make them due now, and a replica deletes them within a minute:
 
    ```sql
+   -- Those that failed before: never the uploads still in use.
    -- Postgres
-   UPDATE tenant_file_deletions SET next_attempt_at = now();
+   UPDATE tenant_file_deletions SET next_attempt_at = now() WHERE attempts > 0;
    -- SQLite
-   UPDATE tenant_file_deletions SET next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', 'now');
+   UPDATE tenant_file_deletions SET next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE attempts > 0;
    ```
 
 4. A URL litegen's store doesn't recognise is let go: nothing is deleted, and its row goes. That is a file in an app's own bucket, a vendor's link (a file litegen didn't keep is never recorded), or a file of litegen's store from before its address changed (`server.public_base_url` for the local store, the bucket or `custom_public_url` for S3). Delete those by hand if they are yours to delete.

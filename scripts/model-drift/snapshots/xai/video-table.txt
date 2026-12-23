@@ -1,0 +1,14 @@
+| Capability | `grok-imagine-video-1.5` | `grok-imagine-video-1.5-lite` | `grok-imagine-video` |
+| Text-to-video | Yes: Up to 1080p, native | Yes: Up to 1080p, upscaled from 720p | Yes: Up to 720p |
+| Image-to-video | Yes: Up to 1080p, native | Yes: Up to 1080p, upscaled from 720p | Yes: Up to 720p |
+| Reference images | Yes: Up to 14 images, 15 s, 720p | Not supported | Yes: Up to 7 images, 10 s, 720p |
+| Voice references | Yes: Up to 3 voices | Not supported | Not supported |
+| First & last frame | Yes | Not supported | Not supported |
+| Keyframes | Yes: Up to 4 mid-video frames | Not supported | Not supported |
+| Video editing | Not supported | Not supported | Yes: Source up to 8.7 s |
+| Video extension | Not supported | Not supported | Yes: Adds 2–10 s |
+| Duration | Yes: 1–15 s | Yes: 1–15 s | Yes: 1–15 s |
+| Resolution | Yes: 480p, 720p, 1080p | Yes: 480p, 720p, 1080p | Yes: 480p, 720p |
+| Aspect ratio | Yes: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 5:2 | Yes: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 5:2 | Yes: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 5:2 |
+| Image-to-video aspect ratio | Yes: Automatic: matches the input image | Yes: Automatic: matches the input image | Yes: Automatic: matches the input image |
+| Audio | Yes: Native audio with lip-synced speech | Yes: Native audio with lip-synced speech | Yes: Generated audio |

@@ -1,0 +1,66 @@
+models: pixverse/pixverse-v6-r2v
+model `string` (required)
+- pixverse/pixverse-v6-r2v
+input `object` (required)
+prompt `string` (required)
+Both Chinese and English are supported. Each Chinese character or letter counts as one character. The character encoding is UTF-8, and any part that exceeds the limit is automatically truncated.
+- pixverse/pixverse-v6-r2v: no more than 2048 characters.
+Image reference notes: When you pass reference images in the media parameter, you can directly reference an image in the prompt using `@ref_name`.
+- Syntax: You must keep a space after `@ref_name` as a separator.
+media `array` (required)
+Each element of the array is a media object that contains the `type` and `url` fields.
+type `string` (required)
+- `image_url`: The image URL.
+Asset quantity limit: up to 7 images.
+url `string` (required)
+- Resolution: The image width and height must not exceed 10000 pixels.
+- File size: no more than 20MB.
+ref_name `string` (optional)
+The name identifier of the subject in the reference image, used for referencing it in the prompt via `@ref_name`. The length must not exceed 30 characters.
+parameters `object` (required)
+size `string` (required)
+The resolution of the generated video, in the format of `width*height` pixel values.
+360P | 16:9 | 640*360
+4:3 | 640*480
+1:1 | 640*640
+3:4 | 480*640
+9:16 | 360*640
+3:2 | 640*432
+2:3 | 432*640
+21:9 | 640*288
+540P | 16:9 | 1024*576
+4:3 | 1024*768
+1:1 | 1024*1024
+3:4 | 768*1024
+9:16 | 576*1024
+3:2 | 1024*688
+2:3 | 688*1024
+21:9 | 1024*448
+720P | 16:9 | 1280*720
+4:3 | 1108*832
+1:1 | 960*960
+3:4 | 832*1108
+9:16 | 720*1280
+3:2 | 1200*800
+2:3 | 800*1200
+21:9 | 1280*560
+1080P | 16:9 | 1920*1080
+4:3 | 1664*1248
+1:1 | 1440*1440
+3:4 | 1248*1664
+9:16 | 1080*1920
+3:2 | 1776*1184
+2:3 | 1184*1776
+21:9 | 1920*832
+duration `integer` (required)
+- pixverse/pixverse-v6-r2v: an integer in the range [1, 15].
+audio `boolean` (optional)
+- `false`: default value, outputs a silent video.
+- `true`: outputs a video with sound.
+watermark `boolean` (optional)
+- `false`: default value, no watermark added.
+- `true`: adds the watermark.
+seed`integer`(optional)
+The random seed, in the range `[0, 2147483647]`.
+Pass the reference image via `media`, and set `size` and `duration` to control the video resolution and duration.
+Pass the reference image in `media`, and pass `ref_name` to set the subject name of the reference image.

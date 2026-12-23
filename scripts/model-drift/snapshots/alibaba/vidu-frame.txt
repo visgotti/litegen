@@ -1,0 +1,26 @@
+models: vidu/viduq2-pro-fast_img2video
+model `string` (Required)
+- `vidu/viduq2-pro-fast_img2video`
+input `object` (Required)
+prompt `string` (Optional)
+Supports Chinese and English. Each Chinese character or letter counts as one character, and the length cannot exceed 5,000 characters. Any excess is automatically truncated.
+media `array` (required)
+The list of media assets used to specify the images required for I2V.
+Each element of the array is a media object containing the `type` and `url` fields.
+type `string` (required)
+- `image`: The image URL.
+Asset constraint: there must be exactly 1 image.
+url `string` (required)
+- Aspect ratio: 1:4 to 4:1.
+- File size: no more than 50MB.
+parameters `object` (optional)
+resolution `string` (optional)
+Valid values: 720P and 1080P. The default value is `720P`.
+duration `integer` (optional)
+An integer in the range [1, 10]. The default value is 5.
+audio `boolean` (optional)
+watermark `boolean` (optional)
+- `false`: The default value. No watermark is added.
+- `true`: Adds the watermark.
+seed`integer`(optional)
+Random seed. The value range is `[0, 2147483647]`.

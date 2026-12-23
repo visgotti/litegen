@@ -1,0 +1,435 @@
+## fal-ai/veo3.1/extend-video — active video-to-video
+{
+  "POST /fal-ai/veo3.1/extend-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "const": "7s",
+        "default": "7s",
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "const": "720p",
+        "default": "720p",
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/veo3.1/fast/extend-video — active video-to-video
+{
+  "POST /fal-ai/veo3.1/fast/extend-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "const": "7s",
+        "default": "7s",
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "const": "720p",
+        "default": "720p",
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## google/gemini-omni-flash/v1.1/image-to-video — active image-to-video (spec written for fal-ai/gemini-omni-1.1-flash/image-to-video)
+{
+  "POST /fal-ai/gemini-omni-1.1-flash/image-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 8,
+        "maximum": 10,
+        "minimum": 3,
+        "type": "integer"
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## google/gemini-omni-flash/v1.1/reference-to-video — active image-to-video (spec written for fal-ai/gemini-omni-1.1-flash/reference-to-video)
+{
+  "POST /fal-ai/gemini-omni-1.1-flash/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 8,
+        "maximum": 10,
+        "minimum": 3,
+        "type": "integer"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "reference_video_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 3,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## google/gemini-omni-flash/v1.1/text-to-video — active text-to-video (spec written for fal-ai/gemini-omni-1.1-flash)
+{
+  "POST /fal-ai/gemini-omni-1.1-flash (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 8,
+        "maximum": 10,
+        "minimum": 3,
+        "type": "integer"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## google/gemini-omni-flash/v1.2/extend — active video-to-video (spec written for fal-ai/gemini-omni-1.2-flash/extend)
+{
+  "POST /fal-ai/gemini-omni-1.2-flash/extend (application/json)": {
+    "properties": {
+      "duration": {
+        "default": 8,
+        "maximum": 10,
+        "minimum": 3,
+        "type": "integer"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## google/gemini-omni-flash/v1.2/image-to-video — active image-to-video (spec written for fal-ai/gemini-omni-1.2-flash/image-to-video)
+{
+  "POST /fal-ai/gemini-omni-1.2-flash/image-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 8,
+        "maximum": 15,
+        "minimum": 3,
+        "type": "integer"
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## google/gemini-omni-flash/v1.2/text-to-video — active text-to-video (spec written for fal-ai/gemini-omni-1.2-flash)
+{
+  "POST /fal-ai/gemini-omni-1.2-flash (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 8,
+        "maximum": 15,
+        "minimum": 3,
+        "type": "integer"
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}

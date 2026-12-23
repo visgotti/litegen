@@ -17,6 +17,9 @@ from dateutil.parser import isoparse
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.provider_config_view_credentials_extra import (
+        ProviderConfigViewCredentialsExtra,
+    )
     from ..models.provider_config_view_model_mapping import (
         ProviderConfigViewModelMapping,
     )
@@ -31,6 +34,8 @@ class ProviderConfigView:
 
     Attributes:
         active (bool): Whether a live instance is registered and serving requests.
+        credentials_extra (ProviderConfigViewCredentialsExtra): What the vendor is told beside the key, such as
+            Alibaba's `workspace_id`.
         enabled (bool):
         extra_header_names (List[str]): Header names only; values can carry secrets.
         has_secret (bool):
@@ -50,6 +55,7 @@ class ProviderConfigView:
     """
 
     active: bool
+    credentials_extra: "ProviderConfigViewCredentialsExtra"
     enabled: bool
     extra_header_names: List[str]
     has_secret: bool
@@ -66,6 +72,8 @@ class ProviderConfigView:
 
     def to_dict(self) -> Dict[str, Any]:
         active = self.active
+
+        credentials_extra = self.credentials_extra.to_dict()
 
         enabled = self.enabled
 
@@ -114,6 +122,7 @@ class ProviderConfigView:
         field_dict.update(
             {
                 "active": active,
+                "credentials_extra": credentials_extra,
                 "enabled": enabled,
                 "extra_header_names": extra_header_names,
                 "has_secret": has_secret,
@@ -138,12 +147,19 @@ class ProviderConfigView:
 
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
+        from ..models.provider_config_view_credentials_extra import (
+            ProviderConfigViewCredentialsExtra,
+        )
         from ..models.provider_config_view_model_mapping import (
             ProviderConfigViewModelMapping,
         )
 
         d = src_dict.copy()
         active = d.pop("active")
+
+        credentials_extra = ProviderConfigViewCredentialsExtra.from_dict(
+            d.pop("credentials_extra")
+        )
 
         enabled = d.pop("enabled")
 
@@ -207,6 +223,7 @@ class ProviderConfigView:
 
         provider_config_view = cls(
             active=active,
+            credentials_extra=credentials_extra,
             enabled=enabled,
             extra_header_names=extra_header_names,
             has_secret=has_secret,

@@ -1,0 +1,88 @@
+models: wan3.0-video, wan3.0-video-prime
+model `string` (Required)
+- `wan3.0-video-prime`: Its capabilities are aligned with the standard version. When resources are constrained, some tasks may run at the standard inference rate. The system automatically identifies these tasks and charges them at the standard-rate model price.
+- `wan3.0-video`: Standard version.
+input `object` (Required)
+Basic input information. Either `prompt` or `media` must be provided.
+prompt `string` (Conditionally required)
+Text prompt used to describe the desired video content. Either this or `media` must be provided.
+Supports both Chinese and English. Each Chinese character or letter counts as one character, with a maximum of 20,000 characters. Content exceeding this limit will be automatically truncated.
+In reference mode, you can use "Image 1", "Video 1", etc. in the prompt to refer to media assets in the corresponding order within the media array.
+media `array` (Conditionally required)
+Media asset array that supports images, videos, audio, files, and web pages as input. Either this or `prompt` must be provided.
+- Each element in the array is a media object containing the `type` and `url` fields.
+- In reference-based video generation mode, the array order defines the reference order of assets in the `prompt`. Images and videos are counted separately, meaning Image 1 and Video 1 can coexist.
+- The 1st `reference_video` in the array corresponds to Video 1, the 2nd corresponds to Video 2, and so on.
+- The 1st `reference_image` in the array corresponds to Image 1, the 2nd corresponds to Image 2, and so on.
+- The 1st `reference_audio` in the array corresponds to Audio 1, the 2nd corresponds to Audio 2, and so on.
+type `string` (Required)
+- `first_frame`: First frame image. Maximum 1 image, strictly used as the first frame of the video.
+- `last_frame`: Last frame image. Maximum 1 image, strictly used as the last frame of the video.
+- `reference_image`: Reference image. Maximum 10 images.
+- `reference_video`: Reference video. Maximum 5 clips, with a total duration of no more than 15 seconds.
+- `reference_audio`: Reference audio. Maximum 5 clips, with a total duration of no more than 15 seconds.
+- `file`: File. Maximum 1 file, cannot be used together with link.
+- `link`: Web link. Maximum 1 link, cannot be used together with file.
+For combination rules and restrictions for different `type` values, see Material combinations.
+url `string` (Required)
+Media asset URL or Base64 encoded data.
+Image URL or Base64 encoded data.
+- Resolution: [240, 8000] pixels per side.
+- Aspect ratio: no more than 8:1.
+- File size: no more than 20MB.
+1. Public URL:
+2. Base64 encoded image string:
+- Data format: `data:{MIME_type};base64,{base64_data}`.
+- Format: mp4, mov.
+- Duration: [1, 15] seconds per clip, with a total duration of no more than 15 seconds.
+- Frame rate: ≥16 fps.
+- Resolution: [240, 4096] pixels per side.
+- Aspect ratio: no more than 8:1.
+- File size per clip: no more than 100MB.
+1. Public URL:
+- Format: wav, mp3.
+- Duration: [1, 15] seconds per clip, with a total duration of no more than 15 seconds.
+- File size: no more than 15MB.
+1. Public URL:
+- File size: no more than 100MB.
+- Page limit: no more than 50 pages (validated for pdf, docx, doc, pptx, ppt, key, pages formats).
+1. Public URL:
+1. Public URL:
+parameters `object` (Optional)
+resolution `string` (Optional)
+Resolution tier of the generated video. Default value: `1080P`. Valid values:
+- `1080P`
+- `720P`
+- `480P`
+ratio `string` (Optional)
+- `adaptive` (Default value): Adaptive aspect ratio that automatically recommends a suitable aspect ratio based on the input media proportions and intent.
+- `21:9`
+- `16:9`
+- `4:3`
+- `1:1`
+- `3:4`
+- `9:16`
+duration `integer` (Optional)
+Duration of the generated video, in seconds. Default value: 5.
+- Without video input: an integer in the range [2, 30].
+- With video input: the total input video duration + output video duration must not exceed 30 seconds.
+- When set to `-1`: Smart duration mode, where the model automatically recommends a suitable duration based on the input prompt, content, and rich media.
+audio `boolean` (Optional)
+- `true`: Default value, the output video contains audio.
+- `false`: The output video does not contain an audio track.
+seed `integer` (Optional)
+Random seed. Used to reproduce generation results. Value range: -1 or [0, 2147483647]. When set to -1 or not specified, the system automatically generates a random seed. Even with the same seed value, generation results may not be perfectly identical.
+prompt_extend `boolean` (Optional)
+- `true`: Default value, intelligent rewriting is enabled.
+- `false`: Intelligent rewriting is disabled.
+When a document (`file`) or webpage (`link`) is provided as input, `prompt_extend` must be set to `true`.
+watermark `boolean` (Optional)
+- `false`: Default value, no watermark is added.
+- `true`: A watermark is added.
+Pass in a file through the `file` type, and the model automatically understands the file content to generate a video.
+Pass in reference images, videos, audio, files, or web links through `input.media`, and the model automatically understands the intent to generate a video.
+Generate a video using only `prompt`, without passing in any media files.
+Only pass in `first_frame` to strictly specify the first frame image of the video.
+Only `first_frame` and `last_frame` are supported to strictly specify the first and last frame images of the video.
+Pass in a video to edit through the `reference_video` type, combined with a `prompt` instruction to edit the video content.
+Pass in the original video through the `reference_video` type, combined with a `prompt` containing extension-intent keywords to extend the video content. Set `ratio` to `adaptive`.

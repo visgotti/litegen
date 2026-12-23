@@ -77,7 +77,8 @@ def sync_detailed(
     falls back to env/YAML), and a field left out keeps its stored value.
     A key left out or `null` keeps its stored value, and one sent as `\"\"`
     removes it (the env/YAML key applies again). A map (`model_mapping`,
-    `extra_headers`) or `options` sent replaces the stored one whole.
+    `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
+    one whole.
     In-flight jobs finish on the instance they started with.
 
     Args:
@@ -120,7 +121,8 @@ def sync(
     falls back to env/YAML), and a field left out keeps its stored value.
     A key left out or `null` keeps its stored value, and one sent as `\"\"`
     removes it (the env/YAML key applies again). A map (`model_mapping`,
-    `extra_headers`) or `options` sent replaces the stored one whole.
+    `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
+    one whole.
     In-flight jobs finish on the instance they started with.
 
     Args:
@@ -158,7 +160,8 @@ async def asyncio_detailed(
     falls back to env/YAML), and a field left out keeps its stored value.
     A key left out or `null` keeps its stored value, and one sent as `\"\"`
     removes it (the env/YAML key applies again). A map (`model_mapping`,
-    `extra_headers`) or `options` sent replaces the stored one whole.
+    `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
+    one whole.
     In-flight jobs finish on the instance they started with.
 
     Args:
@@ -199,7 +202,8 @@ async def asyncio(
     falls back to env/YAML), and a field left out keeps its stored value.
     A key left out or `null` keeps its stored value, and one sent as `\"\"`
     removes it (the env/YAML key applies again). A map (`model_mapping`,
-    `extra_headers`) or `options` sent replaces the stored one whole.
+    `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
+    one whole.
     In-flight jobs finish on the instance they started with.
 
     Args:

@@ -1,0 +1,29 @@
+models: happyhorse-1.0-t2v, happyhorse-1.1-t2v
+model `string` (Required)
+- `happyhorse-1.1-t2v`
+- `happyhorse-1.0-t2v`
+input `object` (Required)
+prompt `string` (Required)
+Input in any language is supported. The length must not exceed 5,000 non-Chinese characters or 2,500 Chinese characters; any excess will be automatically truncated.
+parameters `object` (Optional)
+resolution `string` (Optional)
+- `480P`
+- `720P`
+- `1080P`: Default value.
+ratio `string` (Optional)
+- `16:9`: Default value.
+- `9:16`
+- `1:1`
+- `4:3`
+- `3:4`
+- `4:5`
+- `5:4`
+- `9:21`
+- `21:9`
+duration `integer` (Optional)
+An integer in the range [3, 15]. The default value is `5`.
+watermark `boolean` (Optional)
+- `true`: Default value, add watermark.
+- `false`: Do not add watermark.
+seed`integer`(Optional)
+The random seed, in the range `[0, 2147483647]`.

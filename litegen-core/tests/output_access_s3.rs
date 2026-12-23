@@ -233,3 +233,55 @@ async fn a_kept_video_lands_in_the_bucket_whole() {
     }
     bucket.remove().await;
 }
+
+/// An upload (docs/uploads.md) goes to litegen's own bucket, is read back
+/// from it as an input, and is deleted from it once its day is over. One that
+/// was never sent isn't there, whatever the bucket answers.
+#[tokio::test]
+async fn an_upload_is_kept_read_and_deleted_in_the_bucket() {
+    let Some(bucket) = TestBucket::create().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let s3 = bucket.storage_config();
+    let db_url = format!("sqlite://{}/uploads.db?mode=rwc", dir.path().display());
+    let db = std::sync::Arc::new(litegen::db::sqlite::SqliteDatabase::connect(&db_url).await.unwrap());
+    let (app, state) = harness::app_and_state_over_with(db.clone(), dir.path(), |c| {
+        c.image_storage.backend = "s3".into();
+        c.image_storage.s3 = Some(s3);
+    })
+    .await;
+    let send = |req: Request<Body>| {
+        let app = app.clone();
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            (resp.status(), harness::json_body(resp).await)
+        }
+    };
+    let edit = |id: &str| {
+        let body = serde_json::json!({ "model": "mock/base64-refs-image", "prompt": "make it blue", "reference_images": [{ "type": "upload", "value": id, "role": "init" }] });
+        Request::post("/v1/images/generations").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+
+    let (status, link) = send(Request::post("/v1/uploads").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::CREATED, "{link}");
+    let id = link["id"].as_str().unwrap();
+    let (status, early) = send(edit(id)).await;
+    assert_eq!((status, early["error"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("source_not_found")), "{early}");
+
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(32, 24, image::Rgb([200, 30, 30])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let url = link["upload_url"].as_str().unwrap();
+    let put = Request::put(&url[url.find("/v1/").unwrap()..]).body(Body::from(png.clone())).unwrap();
+    let (status, sent) = send(put).await;
+    assert_eq!((status, sent["width"].as_u64()), (StatusCode::CREATED, Some(32)), "{sent}");
+    let kept = objects_under(&bucket.bucket, "litegen/uploads/").await.unwrap();
+    assert_eq!(kept.iter().map(|o| o.size).collect::<Vec<_>>(), [png.len() as u64], "the file as it was sent");
+    let (status, made) = send(edit(id)).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+
+    let clock = sqlx::SqlitePool::connect(&db_url).await.unwrap();
+    sqlx::query("UPDATE tenant_file_deletions SET next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-1 seconds')").execute(&clock).await.unwrap();
+    let done = litegen::proxy::tenant_files::delete_all_due(&*db, &*state.router.model3d_store, None, 10).await;
+    assert_eq!((done.deleted, done.let_go, done.failed), (1, 0, 0), "found by the URL recorded before it was stored");
+    assert!(objects_under(&bucket.bucket, "litegen/uploads/").await.unwrap().is_empty());
+    bucket.remove().await;
+}

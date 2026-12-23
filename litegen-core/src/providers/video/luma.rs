@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRequest, MaterializedRefForm};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
+    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
     VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
@@ -326,49 +326,8 @@ impl VideoProvider for LumaProvider {
         ))
     }
 
-    /// Validate the API key via `GET {api_base}/generations?limit=1`.
-    ///
-    /// @see <https://docs.lumalabs.ai/reference/listgenerations> — list generations
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Luma provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        let start = std::time::Instant::now();
-        let api_key = match self.api_key() {
-            Ok(k) => k,
-            Err(_) => {
-                return HealthCheckResult {
-                    healthy: false,
-                    message: "No API key".into(),
-                    latency_ms: None,
-                }
-            }
-        };
-        let request = match self.client.get(format!("{}/generations?limit=1", self.api_base())).authorized(&self.auth, &api_key) {
-            Ok(request) => request,
-            Err(e) => return HealthCheckResult { healthy: false, message: format!("Luma health check failed: {e}"), latency_ms: None },
-        };
-        match request.timeout(std::time::Duration::from_secs(10)).send().await {
-            Ok(resp) if resp.status().is_success() => HealthCheckResult {
-                healthy: true,
-                message: "Luma API key valid".into(),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Ok(resp) => HealthCheckResult {
-                healthy: false,
-                message: format!("Luma returned HTTP {}", resp.status()),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Err(e) => HealthCheckResult {
-                healthy: false,
-                message: format!("Luma health check failed: {e}"),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-        }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::luma::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.api_key()).await
     }
 }
 

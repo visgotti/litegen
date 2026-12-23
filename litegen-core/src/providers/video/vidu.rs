@@ -5,12 +5,25 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
+    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
     VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Vidu's free question about a key: the account's credits. A concurrency
+/// package pays for jobs without any.
+/// @see <https://platform.vidu.com/docs/api-reference/task-management/account-balance.md> (2026-12-23) — `GET /ent/v2/credits`;
+///   the table names the list `remaining_credits`, the example `remains`
+/// @see <https://platform.vidu.com/docs/api-reference/other-documentation/error-codes.md> (2026-12-23) — "Unauthorized |
+///   unauthorized | Not authenticated", which a made-up key got as a 401 (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("Vidu", "/ent/v2/credits", |a| {
+    let left = a.body["remains"].as_array().or_else(|| a.body["remaining_credits"].as_array())?;
+    let spent = |r: &Value| r["type"] != "concurrent" && r["credit_remain"].as_f64().unwrap_or(0.0) <= 0.0;
+    left.iter().all(spent).then(|| a.no_credit())
+});
 
 /// Vidu's API, for its videos here and its images in `image/vidu.rs`.
 pub(crate) const API_BASE: &str = "https://api.vidu.com";
@@ -440,15 +453,8 @@ impl VideoProvider for ViduProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Vidu provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "Vidu provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -1049,5 +1055,30 @@ mod tests {
             "the two frames set the shape"
         );
         assert_eq!(sent[2].0, "/ent/v2/img2video");
+    }
+
+    /// Both Vidu adapters check a key by asking for the account's credits. A
+    /// concurrency package ("`concurrent` Concurrency resource package") pays
+    /// for jobs with no credits.
+    /// @see <https://platform.vidu.com/docs/api-reference/task-management/account-balance.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_the_accounts_credits() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let left = |kind: &str, credits: i64| json!({ "remains": [{ "type": kind, "credit_remain": credits, "concurrency_limit": 5, "current_concurrency": 0, "queue_count": 0 }], "packages": [] });
+        reads(
+            &[image::<crate::providers::image::vidu::ViduImageProvider>(), video::<ViduProvider>()],
+            "GET /ent/v2/credits",
+            ("authorization", "Token the-key"),
+            &[
+                (answer(200, left("metered", 4000)), Accepted, ""),
+                (answer(200, left("metered", 0)), Accepted, "no credit"),
+                (answer(200, left("concurrent", 0)), Accepted, ""),
+                (answer(200, json!({ "remaining_credits": [] })), Accepted, "no credit"),
+                // What a made-up key got on 2026-12-23.
+                (answer(401, json!({ "code": 401, "reason": "Unauthorized", "message": "unauthorized", "metadata": { "trace_id": "t" } })), Refused, "Vidu refused the key (HTTP 401): unauthorized"),
+            ],
+        )
+        .await;
     }
 }

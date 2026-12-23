@@ -1,0 +1,67 @@
+models: vidu/viduq3-ad_reference2video, vidu/viduq3-drama_reference2video, vidu/viduq3-mix_reference2video
+model `string` (required)
+- `vidu/viduq3-ad_reference2video`
+- `vidu/viduq3-drama_reference2video`
+- `vidu/viduq3-mix_reference2video`
+* Advertising videos: viduq3-ad is recommended. Designed for the advertising industry, it supports marketing-grade intelligent shot switching, camera movement, and direct sound effect output. You can generate an advertising video by uploading a product image.
+* Premium drama / AI anime drama: viduq3-drama is recommended. It features strong character consistency, delicate motion effects, and realistic emotional expression, making it suitable for story-driven content production.
+* General scenarios: viduq3-mix is recommended. It balances image quality and dynamic effects, making it suitable for most reference-to-video needs.
+input `object` (required)
+prompt `string` (required)
+Supports Chinese and English, up to 5000 characters; any excess is automatically truncated.
+media `array` (required)
+Each element of the array is a media object containing the `type` and `url` fields.
+type `string` (required)
+Supported models: vidu/viduq3-ad_reference2video, vidu/viduq3-drama_reference2video, vidu/viduq3-mix_reference2video
+- `image`: Reference image.
+Asset limits: the number of images is 1 to 7.
+url `string` (required)
+- Aspect ratio: 1:4 to 4:1.
+- File size: no more than 50MB.
+parameters `object` (required)
+resolution `string` (optional)
+- vidu/viduq3-ad_reference2video: Options are 720P and 1080P. The default value is 720P.
+- vidu/viduq3-drama_reference2video: Options are 720P and 1080P. The default value is 1080P.
+- vidu/viduq3-mix_reference2video: Options are 540P, 720P, and 1080P. The default value is 720P.
+size `string` (optional)
+The resolution of the generated video, expressed as pixel values in the `width*height` format.
+The default value depends on `resolution`:
+- When resolution=540P, the default size is `1024*576`.
+- When resolution=720P, the default size is `1280*720`.
+- When resolution=1080P, the default size is `1920*1080`.
+- vidu/viduq3-drama_reference2video: supports only 16:9 and 9:16.
+- Other models: support 16:9, 4:3, 1:1, 3:4, and 9:16.
+- **540P**
+- 16:9:`1024*576`
+- 4:3:`1024*768`
+- 1:1:`1024*1024`
+- 3:4:`768*1024`
+- 9:16:`576*1024`
+- **720P**
+- 16:9:`1280*720`
+- 4:3:`1280*960`
+- 1:1:`1280*1280`
+- 3:4:`960*1280`
+- 9:16:`720*1280`
+- **1080P**
+- 16:9:`1920*1080`
+- 4:3:`1920*1440`
+- 1:1:`1808*1808`
+- 3:4:`1440*1920`
+- 9:16:`1080*1920`
+duration `integer` (required)
+- vidu/viduq3-ad_reference2video: The value is an integer in the range [3, 15]. The default value is `5`.
+- vidu/viduq3-drama_reference2video: The value is an integer in the range [2, 15]. The default value is `5`.
+- vidu/viduq3-mix_reference2video: The value is an integer in the range [1, 16]. The default value is `5`.
+audio `boolean` (optional)
+Supported models: vidu/viduq3-ad_reference2video and vidu/viduq3-mix_reference2video.
+- `false`: the default value, outputs a video without audio.
+- `true`: outputs a video with audio.
+vidu/viduq3-drama_reference2video does not support this parameter and outputs a video with audio by default.
+watermark `boolean` (optional)
+- `false`: the default value, no watermark is added.
+- `true`: adds a watermark.
+seed`integer`(optional)
+The random number seed, in the range `[0, 2147483647]`.
+Supported model: vidu/viduq3-ad_reference2video.
+Supported model: vidu/viduq3-drama_reference2video.

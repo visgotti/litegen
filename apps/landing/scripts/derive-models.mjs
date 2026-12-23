@@ -47,6 +47,8 @@ export const PROVIDER_DOCS = {
   fal: 'https://fal.ai/docs/documentation',
   tripo: 'https://developers.tripo3d.ai/en/docs/introduction',
   meshy: 'https://docs.meshy.ai/en/api/quick-start',
+  xai: 'https://docs.grok.com/developers/model-capabilities/images/generation',
+  alibaba: 'https://www.alibabacloud.com/help/en/model-studio/what-is-model-studio',
 };
 
 /**

@@ -21,7 +21,7 @@ use crate::db::rows::{
     api_key_owner_from_row, generation_access_from_row, key_cols_of_k, session_user_from_row, ApiKeyOwnerRow,
     GenerationAccessRow, SessionUserRow, GENERATION_ACCESS_COLS, SESSION_USER_COLS,
 };
-use super::traits::{AccountStore, ApiKeyStore, AuditStore, DatabaseStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore};
+use super::traits::{AccountStore, ApiKeyStore, AuditStore, DatabaseStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore, UploadReservation};
 
 /// Full column list for api_keys selects (Postgres).
 const API_KEY_COLS: &str = "id, name, key_hash, key_prefix, created_at, expires_at, is_active, \
@@ -112,7 +112,18 @@ async fn record_tenant_files(tx: &mut sqlx::PgConnection, scope: &str, id: &str)
             }
         }
     }
-    insert_tenant_files(tx, scope, id, &files).await
+    insert_tenant_files(tx, scope, id, &files).await?;
+    // Its uploads (migration 045), as SQLite's does.
+    let apps = if scope == "org" { "tenant_id IN (SELECT id FROM applications WHERE org_id = $2)" } else { "tenant_id = $2" };
+    sqlx::query(&format!(
+        "UPDATE tenant_file_deletions SET scope = $1, tenant_id = $2, next_attempt_at = now() \
+         WHERE size_bytes IS NOT NULL AND ((scope = 'app' AND {apps}) OR (scope = $1 AND tenant_id = $2))"
+    ))
+    .bind(scope)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
 }
 
 /// Insert `files` (generation, URL) as file deletions of `scope` `tenant`,
@@ -3657,6 +3668,60 @@ impl FileStore for PostgresDatabase {
         let files: Vec<(String, String)> = urls.iter().map(|url| (generation_id.to_string(), url.clone())).collect();
         let mut conn = self.pool.acquire().await?;
         insert_tenant_files(&mut conn, scope, tenant_id, &files).await
+    }
+
+    async fn reserve_upload(
+        &self,
+        scope: &str,
+        tenant_id: &str,
+        upload_id: &str,
+        url: &str,
+        size: i64,
+        keep: chrono::Duration,
+        cap: i64,
+    ) -> Result<UploadReservation, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        // One owner's reservations one at a time: two at once would each see
+        // the room the other is about to take.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('uploads:' || $1 || ':' || $2, 0))").bind(scope).bind(tenant_id).execute(&mut *tx).await?;
+        let (used, held): (bool, i64) = sqlx::query_as(
+            "SELECT COALESCE(BOOL_OR(generation_id = $3), FALSE), COALESCE(SUM(size_bytes), 0)::BIGINT \
+             FROM tenant_file_deletions WHERE scope = $1 AND tenant_id = $2",
+        )
+        .bind(scope)
+        .bind(tenant_id)
+        .bind(upload_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if used {
+            return Ok(UploadReservation::Used);
+        }
+        if held + size > cap {
+            return Ok(UploadReservation::Full);
+        }
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO tenant_file_deletions (scope, tenant_id, generation_id, url, size_bytes, next_attempt_at) \
+             VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6)) RETURNING id",
+        )
+        .bind(scope)
+        .bind(tenant_id)
+        .bind(upload_id)
+        .bind(url)
+        .bind(size)
+        .bind(keep.num_milliseconds() as f64 / 1000.0)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(UploadReservation::Reserved(id))
+    }
+
+    async fn settle_upload(&self, id: i64, size: i64) -> Result<bool, sqlx::Error> {
+        let done = sqlx::query("UPDATE tenant_file_deletions SET size_bytes = $2 WHERE id = $1 AND attempts = 0 AND next_attempt_at > now()")
+            .bind(id)
+            .bind(size)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     async fn forget_request_rows(&self, generation_id: Option<&str>, request_id: &str) -> Result<(), sqlx::Error> {

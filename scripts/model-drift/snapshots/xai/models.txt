@@ -1,0 +1,39 @@
+grok-imagine-image
+  also named grok-imagine-image-2026-03-02
+  reads TEXT, IMAGE
+  1K: $0.02 per image
+  2K: $0.02 per image
+  input image: $0.002
+
+grok-imagine-image-2.0
+  reads TEXT, IMAGE
+  1K low: $0.04 per image
+  1.5K low: $0.05 per image
+  2K low: $0.06 per image
+  1K medium: $0.06 per image
+  1.5K medium: $0.07 per image
+  2K medium: $0.08 per image
+  input image: $0.01
+  quality: low, medium, auto (default auto)
+
+grok-imagine-video
+  reads TEXT, IMAGE, VIDEO
+  480P: $0.05 per second
+  720P: $0.07 per second
+  input image: $0.002
+  input video second: $0.01
+
+grok-imagine-video-1.5
+  also named grok-imagine-video-1.5-preview, grok-imagine-video-1.5-2026-05-30
+  reads TEXT, IMAGE, AUDIO
+  480P: $0.08 per second
+  720P: $0.14 per second
+  1080P: $0.25 per second
+  input image: $0.01
+
+grok-imagine-video-1.5-lite
+  reads TEXT, IMAGE
+  480P: $0.02 per second
+  720P: $0.03 per second
+  1080P: $0.14 per second
+  input image: $0.01

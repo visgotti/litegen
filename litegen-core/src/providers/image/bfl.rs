@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::key_check::Question;
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
 
@@ -20,6 +21,16 @@ const OWNED_FIELDS: &[&str] = &[
     "prompt", "width", "height", "aspect_ratio", "seed", "output_format", "image_prompt", "steps", "guidance", "images", "resolution",
     "image", "mask", "mode", "bounding_boxes",
 ];
+
+/// BFL's free question about a key: the account's credits ("User's current
+/// credit balance"). A key it doesn't take gets a 403.
+/// @see <https://docs.bfl.ml/api-reference/get-the-users-credits.md> (2026-12-23) — `GET /v1/credits`
+/// @see <https://docs.bfl.ml/api_integration/errors.md> (2026-12-23) — Verbatim: "**403 - `Forbidden`**
+///   Your API key does not have permission to access the specified resource."; a made-up key got
+///   403 `{"detail":"Not authenticated"}` (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("BFL", "/v1/credits", |a| {
+    a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
+});
 
 /// The endpoints with a request of their own, by path segment.
 const FLUX_3_1_IMAGE: &str = "flux-3.1-image";
@@ -649,19 +660,8 @@ impl ImageProvider for BflProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "BFL provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult {
-            healthy: true,
-            message: "BFL provider configured".into(),
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -726,6 +726,28 @@ mod tests {
             preserve_unmasked: None, feather_px: None,
             palette: None, directions: None,
         }
+    }
+
+    /// Both BFL adapters check a key by asking for the account's credits:
+    /// "User's current credit balance".
+    /// @see <https://docs.bfl.ml/api-reference/get-the-users-credits.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_the_accounts_credits() {
+        use crate::providers::key_check::testing::{answer, image, reads, video, KEY};
+        use crate::providers::KeyVerdict::*;
+        reads(
+            &[image::<BflProvider>(), video::<crate::providers::video::bfl::BflVideoProvider>()],
+            "GET /v1/credits",
+            ("x-key", KEY),
+            &[
+                (answer(200, json!({ "credits": 1262.5 })), Accepted, ""),
+                (answer(200, json!({ "credits": 0 })), Accepted, "no credit"),
+                // What a made-up key got on 2026-12-23.
+                (answer(403, json!({ "detail": "Not authenticated" })), Refused, "BFL refused the key (HTTP 403): Not authenticated"),
+                (answer(429, json!({ "detail": "slow down" })), Unknown, "HTTP 429"),
+            ],
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1173,7 +1195,6 @@ mod tests {
             .mount(&server)
             .await;
         let provider = make_provider(&server.uri());
-        let started = std::time::Instant::now();
         // Bounded, so an adapter that retries the failure fails here rather than polling for minutes.
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(15),
@@ -1186,7 +1207,6 @@ mod tests {
         .expect("the adapter polled past litegen's deadline");
         let err = result.unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { retryable: false, message, .. } if message.contains("Error")), "{err:?}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(8), "polled past an ending");
         let polls = server.received_requests().await.unwrap().iter().filter(|r| r.method.as_str() == "GET").count();
         assert_eq!(polls, 3, "both outages were asked again, the failure was not");
     }

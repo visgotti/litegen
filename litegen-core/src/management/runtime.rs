@@ -516,6 +516,7 @@ pub fn effective_config(
     if let Some(v) = &settings.extra_headers { c.extra_headers = v.clone(); }
     if let Some(v) = &settings.options { c.options = Some(v.clone()); }
     if let Some(v) = &settings.region { c.region = Some(v.clone()); }
+    if let Some(v) = &settings.credentials_extra { c.credentials_extra = v.clone(); }
     if let Some(v) = settings.enabled { c.enabled = v; }
     c
 }
@@ -615,6 +616,7 @@ pub async fn provider_view(state: &AppState, store: &dyn ManagementStore, name: 
         has_secret: secret.is_some() || effective.key_secret.is_some(),
         api_base: effective.api_base.as_deref().map(shown_api_base),
         region: effective.region.clone(),
+        credentials_extra: effective.credentials_extra.clone(),
         model_mapping: effective.model_mapping.clone(),
         extra_header_names: header_names,
         options: effective.options.as_ref().map(shown_options),
@@ -1214,6 +1216,7 @@ mod tests {
         env.api_key = Some("env-key".into());
         env.api_base = Some("https://env.example".into());
         env.region = Some("us-east-1".into());
+        env.credentials_extra.insert("workspace_id".into(), "llm-env".into());
         let secrets = ProviderSecrets { api_key: None, ..Default::default() };
         let mut mapping = std::collections::HashMap::new();
         mapping.insert("a".to_string(), "b".to_string());
@@ -1227,6 +1230,9 @@ mod tests {
         assert_eq!(c.api_key.as_deref(), Some("env-key"), "unset secret falls through to env");
         assert_eq!(c.api_base.as_deref(), Some("https://runtime.example"));
         assert_eq!(c.region.as_deref(), Some("us-east-1"));
+        assert_eq!(c.credentials_extra["workspace_id"], "llm-env");
+        let workspace = ProviderSettings { credentials_extra: Some([("workspace_id".to_string(), "llm-rt".to_string())].into()), ..Default::default() };
+        assert_eq!(effective_config(Some(&env), &secrets, &workspace).credentials_extra["workspace_id"], "llm-rt");
         assert_eq!(sorted(&c.model_mapping), sorted(&mapping));
         assert!(!c.enabled);
 

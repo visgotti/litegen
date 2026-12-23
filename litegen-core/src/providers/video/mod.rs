@@ -1,3 +1,4 @@
+pub mod alibaba;
 pub mod bedrock;
 pub mod bfl;
 pub mod bytedance;
@@ -12,6 +13,7 @@ pub mod pixverse;
 pub mod runway;
 pub mod luma;
 pub mod vidu;
+pub mod xai;
 pub mod mock;
 pub mod openai;
 pub mod fal;

@@ -43,7 +43,7 @@ use super::download::AssetError;
 use crate::capabilities::ModelSchema;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, HealthCheckResult, Model3dExtras,
+    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, Model3dExtras,
     Model3dFile, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider,
     ProviderError, ProviderInstanceConfig,
 };
@@ -362,8 +362,10 @@ impl Model3dProvider for AcmeModel3dProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        HealthCheckResult { healthy: self.is_configured(), message: format!("acme 3d configured: {}", self.is_configured()), latency_ms: None }
+    /// The question every Acme adapter asks about a key (rule 19). A vendor
+    /// with only 3D has its `KEY_QUESTION` here, as in the image template.
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::acme::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 ```

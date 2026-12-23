@@ -6,12 +6,22 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Recraft's free question about a key: who it belongs to.
+/// @see <https://www.recraft.ai/docs/api-reference/endpoints.md> (2026-12-23) — `GET /users/me`: "Returns information of
+///   the current user including credits balance."
+/// @see <https://www.recraft.ai/docs/api-reference/error-handling.md> (2026-12-23) — "`401` | The `Authorization` header is
+///   missing, or the token is invalid | `text/plain`: `request unauthorized`", which a made-up key got (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("Recraft", "/users/me", |a| {
+    a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
+});
 
 /// A tool request without its init image (the preflight's words).
 fn no_init(what: &str) -> ProviderError {
@@ -537,44 +547,8 @@ impl ImageProvider for RecraftProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Recraft provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        let start = std::time::Instant::now();
-        let creds = match self.creds() {
-            Ok(c) => c,
-            Err(_) => return HealthCheckResult { healthy: false, message: "No API key".into(), latency_ms: None },
-        };
-        let builder = match crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.get(format!("{}/users/me", self.api_base())).timeout(std::time::Duration::from_secs(10)),
-        ) {
-            Ok(b) => b,
-            Err(e) => return HealthCheckResult { healthy: false, message: e.to_string(), latency_ms: None },
-        };
-        match builder.send().await {
-            Ok(resp) if resp.status().is_success() => HealthCheckResult {
-                healthy: true,
-                message: "Recraft API token valid".into(),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Ok(resp) => HealthCheckResult {
-                healthy: false,
-                message: format!("Recraft returned HTTP {}", resp.status()),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-            Err(e) => HealthCheckResult {
-                healthy: false,
-                message: format!("Recraft health check failed: {e}"),
-                latency_ms: Some(start.elapsed().as_millis() as u64),
-            },
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -1187,5 +1161,29 @@ mod tests {
         for r in server.received_requests().await.unwrap() {
             assert_eq!(multipart_field(&r.body, "zdr").as_deref(), Some("true"), "{}", r.url.path());
         }
+    }
+
+    /// A key is checked by asking who it belongs to: "information of the
+    /// current user including credits balance". Recraft refuses in plain text.
+    /// @see <https://www.recraft.ai/docs/api-reference/endpoints.md> (2026-12-23) — "Get user information"
+    /// @see <https://www.recraft.ai/docs/api-reference/error-handling.md> (2026-12-23) — "`401` | The `Authorization`
+    ///   header is missing, or the token is invalid | `text/plain`: `request unauthorized`"
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_who_it_belongs_to() {
+        use crate::providers::key_check::testing::{answer, image, plain, reads};
+        use crate::providers::KeyVerdict::*;
+        let user = |credits: i64| json!({ "credits": credits, "email": "test@example.com", "id": "c18a1988-45e7-4c00-82c4-4ad7d3dbce3a", "name": "Recraft Test" });
+        reads(
+            &[image::<RecraftProvider>()],
+            "GET /users/me",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, user(1000)), Accepted, ""),
+                (answer(200, user(0)), Accepted, "no credit"),
+                // What a made-up key got on 2026-12-23.
+                (plain(401, "request unauthorized\n"), Refused, "Recraft refused the key (HTTP 401): request unauthorized"),
+            ],
+        )
+        .await;
     }
 }

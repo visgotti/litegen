@@ -5,12 +5,23 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, CancelOutcome, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, CancelOutcome, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Runway's free question about a key: its organization.
+/// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23) — `GET /v1/organization`: "Get usage tier and credit balance
+///   information about the organization associated with the API key used to make the request."
+/// @see <https://docs.dev.runwayml.com/errors/errors.md> (2026-12-23) — "401 | The provided API key is not valid.", which a
+///   made-up key got (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("Runway", "/organization", |a| {
+    a.body["creditBalance"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
+})
+.with(|request| request.header("X-Runway-Version", RUNWAY_VERSION));
 
 /// Runway image generation provider: Runway's Gen-4 image models, the
 /// third-party models Runway resells on the same endpoint ([`RESOLD`]: GPT
@@ -965,20 +976,8 @@ impl ImageProvider for RunwayImageProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Runway image provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        // Runway has no cheap unauthenticated ping; report configured.
-        HealthCheckResult {
-            healthy: true,
-            message: "Runway image provider configured".into(),
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -1681,5 +1680,40 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
         assert!(image_server.received_requests().await.unwrap().is_empty(), "a private address was fetched");
+    }
+
+    /// Runway's three adapters check a key by asking for its organization:
+    /// "usage tier and credit balance information about the organization
+    /// associated with the API key used to make the request".
+    /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23) — `GET /v1/organization`
+    /// @see <https://docs.dev.runwayml.com/errors/errors.md> (2026-12-23) — "401 | The provided API key is not valid."
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_its_organization() {
+        use crate::providers::key_check::testing::{answer, image, mesh, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let organization = |credits: i64| json!({ "tier": { "maxMonthlyCreditSpend": 100000, "models": {} }, "creditBalance": credits, "usage": { "models": {} } });
+        let sent = reads(
+            &[
+                image::<RunwayImageProvider>(),
+                video::<crate::providers::video::runway::RunwayProvider>(),
+                mesh::<crate::providers::model3d::runway::RunwayModel3dProvider>(),
+            ],
+            "GET /organization",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, organization(2500)), Accepted, ""),
+                (answer(200, organization(0)), Accepted, "no credit"),
+                // What a made-up key got on 2026-12-23.
+                (
+                    answer(401, json!({ "error": "The API key you provided is correctly formatted, but it doesn't represent an active key. Has it been deactivated? The last 3 characters of the key we received are \"000\". You should check that this matches what you expect to be sending.", "docUrl": "https://docs.dev.runwayml.com/api" })),
+                    Refused,
+                    "it doesn't represent an active key",
+                ),
+            ],
+        )
+        .await;
+        for r in sent {
+            assert_eq!(r.headers.get("x-runway-version").unwrap(), RUNWAY_VERSION);
+        }
     }
 }

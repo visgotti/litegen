@@ -113,6 +113,24 @@ impl LinkSigner {
         format!("expires={expires}&issued={issued}&signature={signature}")
     }
 
+    /// What an upload link signs: whose upload it is and its id. The NUL
+    /// bytes keep it apart from the other links' strings, as above.
+    fn upload_key(owner: &str, upload_id: &str) -> String {
+        format!("\0upload\0{owner}\0{upload_id}")
+    }
+
+    /// The query string of the link that takes `owner`'s upload `upload_id`
+    /// (`PUT /v1/uploads/{id}`) until `expires` (unix seconds).
+    pub fn upload_query(&self, owner: &str, upload_id: &str, expires: i64) -> String {
+        let signature = self.sign(&Self::upload_key(owner, upload_id), expires);
+        format!("owner={}&expires={expires}&signature={signature}", urlencoding::encode(owner))
+    }
+
+    /// Whether this signer made that link. Says nothing about its expiry.
+    pub fn verify_upload(&self, owner: &str, upload_id: &str, expires: i64, signature: &str) -> bool {
+        self.verify(&Self::upload_key(owner, upload_id), expires, signature)
+    }
+
     /// Whether `signature` was made by this signer for exactly this file,
     /// issue time and expiry. Says nothing about expiry or revocation.
     pub fn verify_file_route(&self, generation_id: &str, index: usize, issued: i64, expires: i64, signature: &str) -> bool {

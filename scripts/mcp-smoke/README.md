@@ -8,7 +8,10 @@ Smoke-tests a LiteGen MCP endpoint with the official MCP TypeScript SDK
 3. calls `list_models` with `media_type: image`, or `get_my_limits` on
    `/admin/mcp`, which serves no `list_models`;
 4. with `--generate <model>`, calls `generate_image` with that model and
-   checks an image comes back.
+   checks an image comes back;
+5. with `--edit <model> <image file>`, sends the file through a
+   `create_upload` link, as an agent does with a picture on your machine
+   ([uploads](../../docs/uploads.md)), and edits it with that model.
 
 It exits 0 when every step succeeds and 1 on any failure, so it can gate a
 deploy.
@@ -19,6 +22,7 @@ deploy.
 npm --prefix scripts/mcp-smoke install
 LITEGEN_MCP_URL=http://127.0.0.1:4000/mcp LITEGEN_API_KEY=sk_live_… npm run mcp:smoke
 LITEGEN_MCP_URL=http://127.0.0.1:4000/mcp LITEGEN_API_KEY=sk_live_… npm run mcp:smoke -- --generate mock/visual-image-gen
+LITEGEN_MCP_URL=http://127.0.0.1:4000/mcp LITEGEN_API_KEY=sk_live_… npm run mcp:smoke -- --edit mock/base64-refs-image ~/photo.png
 ```
 
 | Variable | Default | |
@@ -26,9 +30,9 @@ LITEGEN_MCP_URL=http://127.0.0.1:4000/mcp LITEGEN_API_KEY=sk_live_… npm run mc
 | `LITEGEN_MCP_URL` | `http://127.0.0.1:4000/mcp` | The endpoint: `/mcp`, `/admin/mcp`, or either with `?toolsets=` |
 | `LITEGEN_API_KEY` | unset | Sent as the bearer token; leave it unset only for a dev server with no master key |
 
-`--generate` spends the key's budget on a real model. On a local server,
+`--generate` and `--edit` spend the key's budget on a real model. On a local server,
 enable the `mock` provider (`providers: { mock: {} }` in `litegen.yaml`) and
-use `mock/visual-image-gen`, which costs nothing. `generate_image` gets ten
+use `mock/visual-image-gen` and `mock/base64-refs-image`, which cost nothing. `generate_image` gets ten
 minutes; the SDK's default is 60 seconds.
 
 Output against a local dev server with the mock provider:

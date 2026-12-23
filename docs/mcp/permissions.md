@@ -14,7 +14,7 @@ offers them as presets, the way LiteLLM offers key types:
 
 | Preset | Scopes | LiteLLM key type | Use it for |
 |---|---|---|---|
-| AI | `generate` | `llm_api` | An app or agent that generates. Sees the 23 AI tools on `/mcp`, and nothing of the management API. |
+| AI | `generate` | `llm_api` | An app or agent that generates. Sees the 24 AI tools on `/mcp`, and nothing of the management API. |
 | Management | `read,admin` | `management` | An agent that manages keys, budgets, end users and settings on `/admin/mcp`. Cannot generate. |
 | AI + management | `generate,read,admin` | `default` | Both endpoints, everything the org allows a key. |
 | Read-only | `read` | `read_only` | Monitoring and reporting: models, generations, request logs, spend and limits, on both endpoints. Changes nothing. |

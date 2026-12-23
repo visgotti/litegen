@@ -85,6 +85,14 @@ import { config as viduConfig } from './vidu/vidu.config';
 import { seed as viduSeed } from './vidu/vidu.seed';
 import { scraper as viduScraper } from './vidu/vidu.scraper';
 
+import { config as xaiConfig } from './xai/xai.config';
+import { seed as xaiSeed } from './xai/xai.seed';
+import { scraper as xaiScraper } from './xai/xai.scraper';
+
+import { config as alibabaConfig } from './alibaba/alibaba.config';
+import { seed as alibabaSeed } from './alibaba/alibaba.seed';
+import { scraper as alibabaScraper } from './alibaba/alibaba.scraper';
+
 /**
  * A provider's definition, with every model its scraper doesn't report pinned
  * to manual: a scrape only refreshes what it reads, and would otherwise mark
@@ -133,6 +141,8 @@ export const PROVIDER_REGISTRY: ProviderDefinition[] = [
   define(recraftConfig, recraftSeed, recraftScraper),
   define(tripoConfig, tripoSeed, tripoScraper),
   define(viduConfig, viduSeed, viduScraper),
+  define(xaiConfig, xaiSeed, xaiScraper),
+  define(alibabaConfig, alibabaSeed, alibabaScraper),
 ];
 
 export function getProviderDefinition(id: string): ProviderDefinition | undefined {

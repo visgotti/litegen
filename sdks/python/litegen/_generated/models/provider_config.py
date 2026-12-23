@@ -20,7 +20,7 @@ class ProviderConfig:
 
     Attributes:
         api_keys (List['ApiKeyEntry']): API key(s) with optional weights.
-        provider (str): Provider name (e.g. "openai", "stability", "replicate").
+        provider (str): Provider name (e.g. "openai", "recraft", "replicate").
         api_base (Union[None, Unset, str]): Base URL override.
         enabled (Union[Unset, bool]): Whether this provider config is enabled.
         extra_headers (Union[Unset, ProviderConfigExtraHeaders]): Extra headers.

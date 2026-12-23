@@ -9,7 +9,7 @@ use crate::providers::model3d::glb::{generate_cube_glb, CUBE_TRIANGLE_COUNT};
 use crate::providers::image::visual_mock::generate_visual_image_png;
 use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::{
-    build_cost_estimate, BaseGenerationRequest, HealthCheckResult, Model3dExtras, Model3dFile,
+    build_cost_estimate, BaseGenerationRequest, KeyCheck, Model3dExtras, Model3dFile,
     Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, ProviderError,
     ProviderInstanceConfig,
 };
@@ -752,12 +752,8 @@ impl Model3dProvider for MockModel3dProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        HealthCheckResult {
-            healthy: true,
-            message: "Mock 3D provider always healthy".into(),
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KeyCheck::accepted("Mock 3D provider always healthy")
     }
 }
 

@@ -1,0 +1,41 @@
+models: qwen-image-2.1-pro, qwen-image-2.1-turbo, qwen-image-3.0, qwen-image-3.0-pro
+model `string` (required)
+Model name. Valid values are `qwen-image-3.0-pro`, `qwen-image-3.0`, `qwen-image-2.1-pro`, and `qwen-image-2.1-turbo`.
+input `object` (Required)
+messages `array` (Required)
+An array of request content. Currently, only single-turn conversations are supported, so the array contains one and only one object, which has the `role` and `content` properties.
+role`string` (Required)
+The role of the message sender, which must be set to `user`.
+content`array` (Required)
+- Text-to-image (T2I): contains only one `{"text": "..."}` object.
+- Image-to-image (I2I): the qwen-image-2.1 series contains 1-10 `{"image": "..."}` objects, the qwen-image-3.0 series contains 1-3, plus one `{"text": "..."}` object.
+image `string` (Optional)
+The URL or Base64-encoded data of the input image. In I2I scenarios, the qwen-image-2.1 series supports 1-10 input images, and the qwen-image-3.0 series supports 1-3 input images. For multi-image input, the images are ordered by their position in the array.
+- Image resolution: width and height must be between 1 and 8000 pixels; otherwise a 400 error will be returned. For best results, a range of 384 to 2048 pixels is recommended.
+- Image aspect ratio: the ratio of the long side to the short side must not exceed 10:1.
+- Image size: no more than 10 MB.
+1. Public URL: HTTP and HTTPS protocols are supported.
+2. Base64 encoding: the format is `data:{MIME_type};base64,{base64_data}`.
+text`string`(Required)
+The positive prompt that describes the content, style, and composition of the image you want to generate or edit. Both Chinese and English are supported. We recommend keeping the prompt within 4,500 tokens.
+parameters `object` (optional)
+prompt_extend `boolean` (Optional)
+Whether to enable intelligent prompt rewriting. The default value is `true` (recommended). When enabled, the model optimizes the positive prompt according to the method specified by `prompt_extend_mode`, with notable improvement for prompts with simple descriptions.
+prompt_extend_mode `string` (Optional)
+Prompt rewriting method. The default value is `direct`. Valid values:
+- `direct`: Direct Prompt Enhancement (DPE), suitable for most scenarios. Supported by both T2I and I2I.
+- `agent`: Agentic Prompt Enhancement (APE), which provides more refined rewriting. Only text-to-image (T2I) is supported; passing `agent` in an image-to-image (I2I) scenario returns a 400 error.
+enable_thinking `boolean` (Optional)
+Whether to enable thinking mode. The default value is `true`. When enabled, the model enhances its reasoning capability to improve image quality, at the cost of longer generation time. It only takes effect when prompt_extend=true, and applies to Direct T2I, Direct I2I, and Agent T2I. I2I Agent is not supported yet.
+n `integer` (optional)
+The number of output images. 1 to 6 images can be output, and the default value is 1.
+size `string` (optional)
+Sets the resolution of the output image in the format `width*height`, for example `"1024*1024"`. If not specified, the model automatically recommends a resolution based on the prompt.
+- Text-to-image (T2I): The pixel area ranges from 512*512 to 2048*2048, and the aspect ratio ranges from 1:8 to 8:1.
+- Image-to-image (I2I): The pixel area ranges from 512*512 to 2048*2048, and the aspect ratio ranges from 1:8 to 8:1.
+negative_prompt `string` (optional)
+Negative prompt, used to describe the content you do not want to see in the image, which constrains the image. Only the qwen-image-3.0 series supports this parameter.
+seed `integer` (optional)
+Random number seed. The value range is `[0, 2147483647]`. If not specified, the service randomly selects a seed. A fixed seed makes the generation result relatively stable.
+watermark `boolean` (Optional)
+Whether to add a watermark. The default value is `false`.

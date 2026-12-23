@@ -8,7 +8,7 @@ describe("expand types", () => {
     expectTypeOf<ImageResult["width"]>().toEqualTypeOf<number | null | undefined>();
     expectTypeOf<ModelCapabilities["supports_expand"]>().toEqualTypeOf<boolean | undefined>();
     const request: ImageGenerationRequest = {
-      model: "stability/outpaint",
+      model: "recraft/outpaint",
       reference_images: [{ type: "url", value: "https://example.com/a.png", role: "init" }],
       expand: { left: 64, right: 64 },
     };

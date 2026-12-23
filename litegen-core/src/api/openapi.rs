@@ -48,6 +48,9 @@ use utoipa::OpenApi;
         crate::api::handlers::get_generation_asset,
         crate::api::handlers::get_signed_generation_asset,
         crate::api::handlers::revoke_generation_links,
+        // Files from the caller's machine, as inputs
+        crate::api::handlers::uploads::create_upload,
+        crate::api::handlers::uploads::put_upload,
         crate::api::handlers::delete_generation,
         crate::api::handlers::orgs::revoke_app_links,
         crate::api::handlers::management::admin::revoke_links,
@@ -765,6 +768,33 @@ mod tests {
         }
         assert_eq!(s["InPlaceMode"]["enum"], json!(["litegen", "native"]));
         assert!(mentions(&s["ParamSpec"], "animation_list"), "the union names the new kind");
+    }
+
+    /// `SourceRef.format` is one vocabulary for meshes and clips. It was the
+    /// mesh one alone, so a typed client could not say `mp4` of a
+    /// `source_video`.
+    #[test]
+    fn a_sources_format_covers_every_mesh_and_every_clip_a_model_takes() {
+        let d = doc();
+        let s = &d["components"]["schemas"];
+        let listed: Vec<&str> = s["SourceFormat"]["enum"].as_array().expect("an enum").iter().filter_map(|f| f.as_str()).collect();
+        for format in crate::types::Model3dFormat::ALL {
+            assert!(listed.contains(&format.as_str()), "{}", format.as_str());
+        }
+        let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&models).expect("the catalog loads");
+        let mut clips = 0;
+        for model in catalog.all() {
+            let Some(crate::capabilities::ParamSpec::SourceVideo(clip)) = model.params.get("source_video") else { continue };
+            clips += 1;
+            for format in &clip.formats {
+                assert!(listed.contains(&format.as_str()), "{} takes {format}", model.id);
+            }
+        }
+        assert!(clips > 3, "only {clips} models take a clip");
+        for schema in ["SourceRef", "UploadReference"] {
+            assert!(mentions(property(&s[schema], "format"), "#/components/schemas/SourceFormat"), "{schema}");
+        }
     }
 
     #[test]

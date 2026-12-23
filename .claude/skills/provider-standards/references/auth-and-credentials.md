@@ -8,6 +8,7 @@ family. This file explains what makes that true.
 
 - [Schemes](#schemes)
 - [The adapter pattern](#the-adapter-pattern)
+- [The key check](#the-key-check)
 - [How a dashboard key reaches your adapter](#how-a-dashboard-key-reaches-your-adapter)
 - [Adding a scheme or a credential field](#adding-a-scheme-or-a-credential-field)
 - [Tests that prove it just works](#tests-that-prove-it-just-works)
@@ -20,7 +21,7 @@ users supply only credentials.
 
 | `AuthSpec` | On the wire | `required_fields` | Dashboard `pool_field` | Used today by |
 |---|---|---|---|---|
-| `AuthSpec::bearer()` | `Authorization: Bearer <key>` | `api_key` | `api_keys` | luma image, runway image, recraft, minimax, bytedance, leonardo, kling (image and video, since 2026-11-03: "API Key authentication must be used to call Kling AI API"), tokenhub (image and video, since 2026-11-04: "鉴权方式为请求头 Authorization: Bearer YOUR_API_KEY") |
+| `AuthSpec::bearer()` | `Authorization: Bearer <key>` | `api_key` | `api_keys` | luma image, runway image, recraft, minimax, bytedance, leonardo, kling (image and video, since 2026-11-03: "API Key authentication must be used to call Kling AI API"), tokenhub (image and video, since 2026-11-04: "鉴权方式为请求头 Authorization: Bearer YOUR_API_KEY"), alibaba (image and video; its `region` and a `workspace_id` in `extra` pick the host) |
 | `AuthSpec::raw_header("<name>")` | `<name>: <key>` | `api_key` | `api_keys` | bfl `x-key`, ideogram `Api-Key`, pixverse `API-KEY`, google video `x-goog-api-key` |
 | `AuthSpec::Header { name, value_prefix }` | `<name>: <prefix><key>` | `api_key` | `api_keys` | vidu `Authorization: Token <key>`. fal needs `Authorization: Key <key>`, which its adapters hand-write today |
 | `AuthSpec::QueryParam { name }` | `?<name>=<key>` | `api_key` | `api_keys` | google image `?key=` (hand-written today) |
@@ -33,10 +34,12 @@ signing schemes need the finalized body bytes, so they go through
 pass it one. A region is interpolated into hosts such as
 `bedrock-runtime.{region}.amazonaws.com`, and BYO credentials are
 tenant-controlled, so normalize it the way `normalize_aws_region` does: an
-injected host is a security bug.
+injected host is a security bug. Alibaba's workspace host has two such parts:
+its region comes from a list, and its workspace must be one DNS label
+(`is_host_label` in `image/alibaba.rs`).
 
 **Legacy adapters hand-write their auth:** openai (image and video),
-stability, replicate (image and video), fal (image, video and 3D), luma video,
+replicate (image and video), fal (image, video and 3D), luma video,
 runway video and google image. Don't copy them. If you change one, migrating
 it to `AuthSpec` is welcome, behind a test that asserts the header. A vendor's
 image and video adapters can disagree today: Luma image uses `AuthSpec` while
@@ -116,6 +119,11 @@ fn is_configured(&self) -> bool {
         .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
 }
 
+/// Whether the vendor takes the key (see "The key check").
+async fn check_key(&self) -> KeyCheck {
+    KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+}
+
 // each request:
 let creds = self.creds()?;
 let builder = crate::providers::auth::apply(
@@ -167,6 +175,72 @@ Notes:
   often point at a CDN or object store that isn't the vendor's API host.
   Send auth there only when the vendor documents that it's required, as
   Veo's `video.uri` does.
+
+## The key check
+
+`check_key()` asks the vendor whether it takes the key
+(`litegen-core/src/providers/key_check.rs`). It answers `Accepted`, `Refused`
+or `Unknown`, with one sentence for the operator.
+
+**Pick the request** in the vendor's docs. Take the first of these it has:
+
+1. a balance, credits or account endpoint;
+2. a list of models;
+3. a list of jobs, one item long;
+4. a job id that can't exist, only when the docs tell "not found" apart from a
+   refused key (Tencent, and fal behind a proxy).
+
+Never ask with a request that could start, reserve or bill a job, even one that
+looks sure to be refused. A vendor with nothing safe answers
+`KeyCheck::unknown("…")`, and the message says there is no free way to check.
+
+**Write it once per vendor**, under one adapter's imports, and ask it from
+every family's adapter:
+
+```rust
+/// Acme's free question about a key: the account's credits.
+/// @see <https://docs.acme.example/credits> (2026-12-23) — `GET /v1/credits`
+/// @see <https://docs.acme.example/errors> (2026-12-23) — "401 | The API key is missing or invalid",
+///   which a made-up key got (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("Acme", "/v1/credits", |a| {
+    a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
+});
+```
+
+`ask` sends it with the adapter's own client, base, auth and credential, so
+`extra_headers`, a proxy and a key pool apply as they do to a generation. It
+gives up after 10 seconds and keeps the key out of the message.
+`.with(|request| …)` adds what else the vendor needs (Runway's version header,
+Kling's dates). A vendor whose requests are signed builds the request itself
+and calls `key_check::ask` (`image/bedrock.rs`, `video/hunyuan.rs`).
+
+**Read the answer for what it says about the key**, not about the account or
+the request. The closure returns `None` for the common reading (the statuses
+below), or one of `Answer`'s verdicts where the vendor's own code says more:
+
+| The vendor says | Verdict |
+|---|---|
+| 2xx with JSON | `accepted()` |
+| 402, a balance of 0, or its own code for an account that can't pay | `no_credit()`: accepted, and the message says so |
+| the key may not do the one thing the check asks (a missing scope or IAM action) | `not_permitted("list models")`: accepted, and the message says so |
+| 401 or 403, or its own code for a key that is wrong, revoked or not allowed | `refused()` |
+| a signed request's date is off | `wrong_time()`: unknown |
+| 429, 5xx, no answer, or anything its docs don't explain | unknown |
+
+A web page, or a block by the Cloudflare in front of the vendor, never reaches
+the closure: it reads as unknown.
+
+Statuses mislead more often than you'd think. Google answers a bad key 400.
+PixVerse and Tencent answer it 200, with a code of their own. BFL and Luma
+answer 403, and Kling answers 429 for an account in arrears. When a vendor
+answers everything 200, accept only its own success code.
+
+Don't write the refused case from memory. If the user allows it, one request
+with a made-up key shows the exact status and body: put them in the test and in
+the `@see` line, with the date.
+
+Then add the vendor's row to the table in `docs/provider-config.md`,
+"Checking a key": what the check asks for, and what it can't tell.
 
 ## How a dashboard key reaches your adapter
 
@@ -231,6 +305,8 @@ So for "it just works":
   algorithm token, the date header) using a fixed credential.
 - **Adapter:** `is_configured()` is false on `new()` and true on a
   pool-only config.
+- **Adapter:** the key check, with `key_check::testing::reads`
+  ([testing.md](testing.md#adapter-test-idioms)).
 - **Registry:**
   `<family>_provider_for_request("<p>", Some(ProviderCredentials::from_json(&json!({"api_keys":[{"key":"k"}]}))))`
   returns an instance that is configured. Mirror

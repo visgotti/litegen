@@ -252,8 +252,8 @@ mod late_route_tests {
         ) -> Result<CostEstimate, crate::providers::ProviderError> {
             Ok(crate::providers::build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
-        async fn health_check(&self) -> crate::providers::HealthCheckResult {
-            crate::providers::HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: None }
+        async fn check_key(&self) -> crate::providers::KeyCheck {
+            crate::providers::KeyCheck::accepted("ok")
         }
     }
 
@@ -366,8 +366,8 @@ mod late_route_tests {
         ) -> Result<CostEstimate, crate::providers::ProviderError> {
             crate::providers::ImageProvider::estimate_cost(&self.inner, model, request).await
         }
-        async fn health_check(&self) -> crate::providers::HealthCheckResult {
-            crate::providers::ImageProvider::health_check(&self.inner).await
+        async fn check_key(&self) -> crate::providers::KeyCheck {
+            crate::providers::ImageProvider::check_key(&self.inner).await
         }
         fn resumable(&self, _model: &crate::capabilities::ModelSchema) -> bool {
             self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

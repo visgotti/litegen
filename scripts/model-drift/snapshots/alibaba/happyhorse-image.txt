@@ -1,0 +1,32 @@
+models: happyhorse-1.0-i2v, happyhorse-1.1-i2v
+model `string` (Required)
+- `happyhorse-1.1-i2v`
+- `happyhorse-1.0-i2v`
+input `object` (Required)
+prompt `string` (Optional)
+Input in any language is supported. The length must not exceed 5,000 non-Chinese characters or 2,500 Chinese characters; any excess is automatically truncated.
+media `array` (Required)
+type `string` (Required)
+- `first_frame`: First frame.
+url `string` (Required)
+The first-frame URL, or Base64-encoded data.
+- Resolution: width and height no less than 300 pixels.
+- Aspect ratio: 1:2.5 to 2.5:1.
+- File size: no more than 20 MB.
+1. Public URL:
+2. A string of the Base64-encoded image:
+- Data format: `data:{MIME_type};base64,{base64_data}`.
+Format: `data:{MIME_type};base64,{base64_data}`.
+- {base64_data}: The string obtained by Base64-encoding the image file.
+parameters `object` (Optional)
+resolution `string` (Optional)
+- `480P`
+- `720P`
+- `1080P`: Default value.
+duration `integer` (Optional)
+The value is an integer in the range [3, 15]. The default value is `5`.
+watermark `boolean` (Optional)
+- `true`: Default value, add watermark.
+- `false`: Do not add watermark.
+seed`integer`(Optional)
+Random number seed. The value range is `[0, 2147483647]`.

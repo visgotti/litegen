@@ -1646,10 +1646,10 @@ async fn a_route_serves_its_model_when_a_deployment_can_though_nothing_serves_it
 #[tokio::test]
 async fn a_route_none_of_whose_deployments_can_be_served_refuses_its_models() {
     // The gateway's mock serves the mock models' own vendor, but the route
-    // sends them to Stability, which nothing serves here. Segmentation and 3D
+    // sends them to Recraft, which nothing serves here. Segmentation and 3D
     // are never routed, so the route doesn't touch those.
     let app = spawn_app_cfg_with(&[], Some([7u8; 32]), |c| {
-        c.model_routes = vec![one_deployment("mock/*", "stability")];
+        c.model_routes = vec![one_deployment("mock/*", "recraft")];
     })
     .await;
     let mut c = Client::new(&app.base);
@@ -1673,7 +1673,7 @@ async fn a_route_none_of_whose_deployments_can_be_served_refuses_its_models() {
             "{path} {model}: refused, as its route's deployment can't be served: {:?}",
             r.body
         );
-        assert!(r.body["error"]["message"].as_str().unwrap_or_default().contains("'stability'"), "names the route's provider: {:?}", r.body);
+        assert!(r.body["error"]["message"].as_str().unwrap_or_default().contains("'recraft'"), "names the route's provider: {:?}", r.body);
     }
 }
 
@@ -1685,13 +1685,13 @@ async fn a_route_none_of_whose_deployments_can_be_served_refuses_its_models() {
 #[tokio::test]
 async fn a_routes_deployment_is_served_on_the_orgs_own_key_for_its_provider() {
     let app = spawn_app_cfg_with(&[], Some([7u8; 32]), |c| {
-        c.model_routes = vec![one_deployment("fal/flux-schnell", "openai"), one_deployment("luma/ray-2", "stability")];
+        c.model_routes = vec![one_deployment("fal/flux-schnell", "openai"), one_deployment("luma/ray-2", "recraft")];
     })
     .await;
     let mut c = Client::new(&app.base);
     let (_app_id, secret) = signup_app_and_key(&mut c, "routed-byo").await;
     let org_id = first_org_id(&mut c).await;
-    for provider in ["openai", "stability"] {
+    for provider in ["openai", "recraft"] {
         let csrf = c.csrf().await;
         let stored = c
             .post_with(
@@ -1712,14 +1712,14 @@ async fn a_routes_deployment_is_served_on_the_orgs_own_key_for_its_provider() {
     assert_eq!(
         (refused.status, refused.body["error"]["code"].as_str()),
         (400, Some("provider_not_configured")),
-        "Stability makes no video, so the org's key for it serves no video route: {:?}",
+        "Recraft makes no video, so the org's key for it serves no video route: {:?}",
         refused.body
     );
-    assert!(refused.body["error"]["message"].as_str().unwrap_or_default().contains("'stability'"), "names the route's provider: {:?}", refused.body);
+    assert!(refused.body["error"]["message"].as_str().unwrap_or_default().contains("'recraft'"), "names the route's provider: {:?}", refused.body);
 
     let list = bearer.get_with("/v1/models", &h).await;
     assert_eq!(listed_available(&list.body, "fal/flux-schnell"), Some(true), "the org's OpenAI key serves its route");
-    assert_eq!(listed_available(&list.body, "luma/ray-2"), Some(false), "the org's Stability key makes no video");
+    assert_eq!(listed_available(&list.body, "luma/ray-2"), Some(false), "the org's Recraft key makes no video");
 }
 
 #[tokio::test]

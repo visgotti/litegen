@@ -3,7 +3,7 @@
 //! # Why this exists
 //!
 //! 3D vendors disagree about output containers. Meshy returns glb, obj, fbx,
-//! stl and usdz from one job; Rodin returns exactly one of five; Stability and
+//! stl and usdz from one job; Rodin returns exactly one of five;
 //! most aggregator-hosted models (fal, Replicate, Runware, Segmind) return GLB
 //! and nothing else. Without conversion, `output_formats` on an aggregator
 //! model could only ever be `[glb]` — which is where litegen is most likely to

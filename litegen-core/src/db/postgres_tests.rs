@@ -1765,6 +1765,26 @@ async fn sessions_are_kept_by_their_tokens_hash_against_postgres() {
     .await;
 }
 
+/// Postgres twin of `uploads_hold_room_until_they_are_deleted` (migration
+/// 045), and two reservations at once never both take the last of the room.
+#[tokio::test]
+async fn uploads_hold_room_until_they_are_deleted_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping uploads_hold_room_until_they_are_deleted_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
+    let tag = Uuid::new_v4().simple().to_string();
+    crate::db::conformance::uploads_hold_room_until_they_are_deleted(&db, &tag).await;
+
+    let owner = format!("app-race-{tag}");
+    let reserve = async |n: usize| db.reserve_upload("app", &owner, &format!("r{n}"), "http://h/r", 60, chrono::Duration::hours(24), 100).await.unwrap();
+    let answers = futures::future::join_all((0..8).map(reserve)).await;
+    let taken: Vec<i64> = answers.iter().filter_map(|a| if let crate::db::UploadReservation::Reserved(id) = a { Some(*id) } else { None }).collect();
+    assert_eq!(taken.len(), 1, "60 of 100 fit once: {answers:?}");
+    db.finish_tenant_file_deletion(taken[0]).await.unwrap();
+}
+
 /// SEC-INMEM (review 2026-11-11): deleting an org or an app first lists the
 /// jobs it leaves running, to stop them at their vendors: the org's (or one
 /// app's) generations still `pending` or `processing`, and no other org's.

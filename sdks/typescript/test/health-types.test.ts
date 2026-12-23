@@ -38,7 +38,7 @@ describe("health.check on a provider that is down", () => {
   const degraded: HealthResponse = {
     status: "degraded",
     providers: [
-      { provider: "openai", modality: "image", healthy: false, latency_ms: 1, last_checked: "2026-11-15T00:00:00Z", message: "connection refused" },
+      { provider: "openai", modality: "image", healthy: false, key: "unknown", latency_ms: 1, last_checked: "2026-11-15T00:00:00Z", message: "connection refused" },
     ],
     cache: { enabled: false, entries: 0 },
   };

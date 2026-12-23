@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::types::*;
 
-use super::traits::{AccountStore, ApiKeyStore, AuditStore, DatabaseStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore};
+use super::traits::{AccountStore, ApiKeyStore, AuditStore, DatabaseStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore, UploadReservation};
 use super::rows::*;
 
 /// Full column list for generations selects.
@@ -3393,6 +3393,57 @@ impl FileStore for SqliteDatabase {
         insert_tenant_files(&mut conn, scope, tenant_id, &files).await
     }
 
+    async fn reserve_upload(
+        &self,
+        scope: &str,
+        tenant_id: &str,
+        upload_id: &str,
+        url: &str,
+        size: i64,
+        keep: chrono::Duration,
+        cap: i64,
+    ) -> Result<UploadReservation, sqlx::Error> {
+        // One statement, so SQLite's single writer checks and takes the room at once.
+        let reserved: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO tenant_file_deletions (scope, tenant_id, generation_id, url, size_bytes, attempts, next_attempt_at, created_at) \
+             SELECT ?1, ?2, ?3, ?4, ?5, 0, strftime('%Y-%m-%d %H:%M:%f', 'now', ?6), strftime('%Y-%m-%d %H:%M:%f', 'now') \
+             WHERE NOT EXISTS (SELECT 1 FROM tenant_file_deletions WHERE scope = ?1 AND tenant_id = ?2 AND generation_id = ?3) \
+               AND (SELECT COALESCE(SUM(size_bytes), 0) FROM tenant_file_deletions WHERE scope = ?1 AND tenant_id = ?2) + ?5 <= ?7 \
+             RETURNING id",
+        )
+        .bind(scope)
+        .bind(tenant_id)
+        .bind(upload_id)
+        .bind(url)
+        .bind(size)
+        .bind(sqlite_seconds(keep))
+        .bind(cap)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(id) = reserved {
+            return Ok(UploadReservation::Reserved(id));
+        }
+        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tenant_file_deletions WHERE scope = ? AND tenant_id = ? AND generation_id = ?)")
+            .bind(scope)
+            .bind(tenant_id)
+            .bind(upload_id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(if used { UploadReservation::Used } else { UploadReservation::Full })
+    }
+
+    async fn settle_upload(&self, id: i64, size: i64) -> Result<bool, sqlx::Error> {
+        let done = sqlx::query(
+            "UPDATE tenant_file_deletions SET size_bytes = ?2 \
+             WHERE id = ?1 AND attempts = 0 AND next_attempt_at > strftime('%Y-%m-%d %H:%M:%f', 'now')",
+        )
+        .bind(id)
+        .bind(size)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
     async fn forget_request_rows(&self, generation_id: Option<&str>, request_id: &str) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         for stmt in [
@@ -3735,7 +3786,19 @@ async fn record_tenant_files(tx: &mut sqlx::SqliteConnection, scope: &str, id: &
             }
         }
     }
-    insert_tenant_files(tx, scope, id, &files).await
+    insert_tenant_files(tx, scope, id, &files).await?;
+    // Its uploads (migration 045), an org's apps' too, are its files to delete
+    // now, whatever was left of their day.
+    let apps = if scope == "org" { "tenant_id IN (SELECT id FROM applications WHERE org_id = ?2)" } else { "tenant_id = ?2" };
+    sqlx::query(&format!(
+        "UPDATE tenant_file_deletions SET scope = ?1, tenant_id = ?2, next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', 'now') \
+         WHERE size_bytes IS NOT NULL AND ((scope = 'app' AND {apps}) OR (scope = ?1 AND tenant_id = ?2))"
+    ))
+    .bind(scope)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
 }
 
 /// Insert `files` (generation, URL) as file deletions of `scope` `tenant`,

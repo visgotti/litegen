@@ -45,7 +45,7 @@ mod tests {
         cb.record_failure("openai").await;
         cb.record_failure("openai").await;
         assert!(cb.is_open("openai").await, "openai should be open");
-        assert!(!cb.is_open("stability").await, "stability should be unaffected");
+        assert!(!cb.is_open("recraft").await, "recraft should be unaffected");
     }
 
     #[tokio::test]

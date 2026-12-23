@@ -4,9 +4,16 @@
 // Hunyuan3D, Meshy and Tripo, plus AuraFlow (carried until fal removed
 // fal-ai/aura-flow, 2026-11-16, so a new AuraFlow endpoint still shows), matched on
 // the endpoint id, minus training endpoints (LoRA trainers are not generation
-// models). Sources are fal's public Platform API (api.fal.ai/v1/models — no
-// key needed, but unauthenticated calls are rate-limited, so this stays at five
-// fetches):
+// models). Since 2026-12-23 also the video endpoints of the makers whose models
+// fal resells and litegen carries (`VIDEO_FAMILIES`: Seedance, Kling, Veo, Omni
+// Flash, Wan, MiniMax, PixVerse, Vidu, Grok Imagine, Muse, Luma, Magi,
+// Kandinsky, HeyGen, Mischief), and the image endpoints of the families it
+// resells (`IMAGE_FAMILIES`: Nano Banana, GPT Image, Seedream, Ideogram, Muse,
+// Grok Imagine, Qwen, Wan, Kling, MAI, H3, Krea, Uni-1, Hunyuan, Vidu, Z-Image,
+// HiDream, ERNIE, Topaz, Pixelcut). Sources are fal's public Platform API
+// (api.fal.ai/v1/models — no key needed, but unauthenticated calls are
+// rate-limited to about ten a minute, so each asks for up to eight endpoints
+// and a full run takes over ten minutes):
 //  - catalog-1/-2: list mode, which returns every *active* endpoint (deprecated
 //    ones drop out) at most 1,000 per page. Two pages cover the catalog today;
 //    catalog-2 fails loudly once a third page exists. List order follows
@@ -27,10 +34,10 @@
 //    fetches of it would add calls without adding typings.
 // Vendor id = the endpoint id in the URL path. Mapping mirrors
 // litegen-core/src/providers/image/fal.rs `resolve_endpoint` and
-// `SEGMENT_MODELS`, video/fal.rs
-// `resolve_spec` (fal/video is its LTX Video default arm; fal/ltx-2.3 has its
-// own arm) and model3d/fal.rs `resolve_spec` (text_to_3d, image_to_3d and
-// multiview_to_3d).
+// `SEGMENT_MODELS`, image/fal/resold.rs `MODELS` (its text, edit and mask
+// endpoints), video/fal/models.rs `MODELS` (one entry a row: its text,
+// first-frame, two-frame and reference endpoints, or an operation's one) and
+// model3d/fal.rs `resolve_spec` (text_to_3d, image_to_3d and multiview_to_3d).
 import { openapiExcerpt } from '../extract.mjs';
 
 // Grouped by the adapter that calls them; each group is its own typings
@@ -120,6 +127,71 @@ const IMAGE = {
   'fal/bria-virtual-try-on': 'bria/fibo-edit-1.5/virtual-try-on',
   'fal/bria-product-holding': 'bria/fibo-edit-1.5/product-holding',
   'fal/flux-pro-vto': 'fal-ai/flux-pro/v1/vto',
+  // The image models other vendors make and fal resells (2026-12-23): each a text-to-image
+  // endpoint and the edit endpoint the adapter calls with images (image/fal/resold.rs `MODELS`).
+  'fal/nano-banana-3': ['google/nano-banana-3', 'google/nano-banana-3/edit'],
+  'fal/nano-banana-2.1': ['google/nano-banana-2.1', 'google/nano-banana-2.1/edit'],
+  'fal/nano-banana-lite': ['google/nano-banana-lite', 'google/nano-banana-lite/edit'],
+  'fal/nano-banana-2': ['fal-ai/nano-banana-2', 'fal-ai/nano-banana-2/edit'],
+  'fal/nano-banana-pro': ['fal-ai/nano-banana-pro', 'fal-ai/nano-banana-pro/edit'],
+  'fal/gpt-image-2.6-sunburst': ['openai/gpt-image-2.6/sunburst/text-to-image', 'openai/gpt-image-2.6/sunburst/edit'],
+  'fal/gpt-image-2.6-flare': ['openai/gpt-image-2.6/flare/text-to-image', 'openai/gpt-image-2.6/flare/edit'],
+  'fal/gpt-image-2.5-sunburst': ['openai/gpt-image-2.5/sunburst/text-to-image', 'openai/gpt-image-2.5/sunburst/edit'],
+  'fal/gpt-image-2.5-flare': ['openai/gpt-image-2.5/flare/text-to-image', 'openai/gpt-image-2.5/flare/edit'],
+  'fal/gpt-image-2': ['openai/gpt-image-2', 'openai/gpt-image-2/edit'],
+  'fal/seedream-5.5': ['bytedance/seedream/v5.5/text-to-image', 'bytedance/seedream/v5.5/edit'],
+  'fal/seedream-5-pro': ['bytedance/seedream/v5/pro/text-to-image', 'bytedance/seedream/v5/pro/edit'],
+  'fal/seedream-5-flash': ['bytedance/seedream/v5/flash/text-to-image', 'bytedance/seedream/v5/flash/edit'],
+  'fal/seedream-5-lite': ['bytedance/seedream/v5/lite/text-to-image', 'bytedance/seedream/v5/lite/edit'],
+  'fal/seedream-4.5': ['fal-ai/bytedance/seedream/v4.5/text-to-image', 'fal-ai/bytedance/seedream/v4.5/edit'],
+  'fal/ideogram-4.6': ['ideogram/v4.6', 'ideogram/v4.6/edit'],
+  'fal/ideogram-4.5': ['ideogram/v4.5', 'ideogram/v4.5/edit'],
+  'fal/muse-image-2': ['meta/muse-image-2', 'meta/muse-image-2/edit'],
+  'fal/grok-imagine-image-2.0': ['xai/grok-imagine-image/v2.0/text-to-image', 'xai/grok-imagine-image/v2.0/edit'],
+  'fal/grok-imagine-image-quality': ['xai/grok-imagine-image/quality/text-to-image', 'xai/grok-imagine-image/quality/edit'],
+  'fal/qwen-image-3': ['alibaba/qwen-image-3/text-to-image', 'alibaba/qwen-image-3/edit'],
+  'fal/wan-2.7-image': ['fal-ai/wan/v2.7/text-to-image', 'fal-ai/wan/v2.7/edit'],
+  'fal/wan-2.7-image-pro': ['fal-ai/wan/v2.7/pro/text-to-image', 'fal-ai/wan/v2.7/pro/edit'],
+  'fal/kling-image-v4': ['kling/v4/text-to-image', 'kling/v4/image-to-image'],
+  'fal/kling-image-v3': ['fal-ai/kling-image/v3/text-to-image', 'fal-ai/kling-image/v3/image-to-image'],
+  'fal/kling-image-o3': ['fal-ai/kling-image/o3/text-to-image', 'fal-ai/kling-image/o3/image-to-image'],
+  'fal/mai-image-2.7': ['microsoft/mai-image-2.7/text-to-image', 'microsoft/mai-image-2.7/edit'],
+  'fal/mai-image-2.7-flash': ['microsoft/mai-image-2.7/flash/text-to-image', 'microsoft/mai-image-2.7/flash/edit'],
+  'fal/minimax-h3-image': ['minimax/h3-image/text-to-image', 'minimax/h3-image/edit'],
+  'fal/minimax-h3-image-highspeed': ['minimax/h3-image/highspeed/text-to-image', 'minimax/h3-image/highspeed/edit'],
+  'fal/krea-3': ['krea/v3/text-to-image', 'krea/v3/edit'],
+  'fal/krea-2-large': 'krea/v2/large/text-to-image',
+  'fal/krea-2-medium': 'krea/v2/medium/text-to-image',
+  'fal/krea-2-medium-turbo': 'krea/v2/medium/turbo/text-to-image',
+  'fal/luma-uni-1': ['luma/agent/uni-1/v1/text-to-image', 'luma/agent/uni-1/v1/edit'],
+  'fal/luma-uni-1-max': ['luma/agent/uni-1/v1/max', 'luma/agent/uni-1/v1/max/edit'],
+  'fal/hunyuan-image-3': ['fal-ai/hunyuan-image/v3/instruct/text-to-image', 'fal-ai/hunyuan-image/v3/instruct/edit'],
+  'fal/vidu-q2-image': ['fal-ai/vidu/q2/text-to-image', 'fal-ai/vidu/q2/reference-to-image'],
+  'fal/qwen-image-2512': 'fal-ai/qwen-image-2512',
+  'fal/qwen-image-edit-2511': 'fal-ai/qwen-image-edit-2511',
+  'fal/z-image-turbo': ['fal-ai/z-image/turbo', 'fal-ai/z-image/turbo/image-to-image', 'fal-ai/z-image/turbo/inpaint'],
+  'fal/hidream-o1-image': ['fal-ai/hidream-o1-image', 'fal-ai/hidream-o1-image/edit'],
+  'fal/hidream-o1-image-dev': ['fal-ai/hidream-o1-image/dev', 'fal-ai/hidream-o1-image/dev/edit'],
+  'fal/ernie-image': 'fal-ai/ernie-image',
+  'fal/ernie-image-turbo': 'fal-ai/ernie-image/turbo',
+  'fal/kling-image-v4-long': 'kling/v4/long-image',
+  'fal/ideogram-vector': 'ideogram/vector/text-to-vector',
+  'fal/ideogram-vectorize': 'ideogram/vector/image-to-vector',
+  'fal/krea-2-turbo': ['fal-ai/krea-2/turbo', 'fal-ai/krea-2/turbo/style'],
+  'fal/z-image-base': 'fal-ai/z-image/base',
+  // Operations on one image, and the two cutouts and the segmenter image/fal.rs names itself.
+  'fal/nano-banana-3-upscale': 'google/nano-banana-3/upsample',
+  'fal/nano-banana-3-segment': 'google/nano-banana-3/segment',
+  'fal/topaz-upscale-precision': 'topaz/upscale/image/precision',
+  'fal/topaz-upscale-generative': 'topaz/upscale/image/generative',
+  'fal/topaz-upscale-creative': 'topaz/upscale/image/creative',
+  'fal/topaz-upscale-transparent': 'topaz/upscale/image/transparent',
+  'fal/ideogram-object-removal': 'fal-ai/ideogram/object-removal',
+  'fal/ideogram-remove-background': 'fal-ai/ideogram/remove-background',
+  'fal/ideogram-replace-background': 'fal-ai/ideogram/v3/replace-background',
+  'fal/pixelcut-remove-background': 'pixelcut/background-removal',
+  'fal/pixelcut-expand': 'pixelcut/expand',
+  'fal/google-virtual-try-on': 'google/virtual-try-on',
 };
 const VIDEO = {
   'fal/video': ['fal-ai/ltx-video', 'fal-ai/ltx-video/image-to-video'],
@@ -138,6 +210,71 @@ const VIDEO = {
   // LTX-2.5, the generation after fal/ltx-2.3.
   'fal/ltx-2.5-pro': ['lightricks/ltx-2.5/text-to-video/pro', 'lightricks/ltx-2.5/image-to-video/pro'],
   'fal/ltx-2.5-fast': ['lightricks/ltx-2.5/text-to-video/fast', 'lightricks/ltx-2.5/image-to-video/fast'],
+  // The video models other vendors make and fal resells (2026-12-23): each row's text, first-frame, two-frame and
+  // reference endpoints, in the order its images choose them (video/fal/models.rs `MODELS`), appended so the chunks
+  // above keep their ids.
+  'fal/ltx-2.3-quality': ['fal-ai/ltx-2.3-quality/text-to-video', 'fal-ai/ltx-2.3-quality/image-to-video'],
+  'fal/seedance-2.6': ['bytedance/seedance-2.6/text-to-video', 'bytedance/seedance-2.6/image-to-video', 'bytedance/seedance-2.6/reference-to-video'],
+  'fal/seedance-2.6-flash': ['bytedance/seedance-2.6/flash/text-to-video', 'bytedance/seedance-2.6/flash/image-to-video', 'bytedance/seedance-2.6/flash/reference-to-video'],
+  'fal/seedance-2.5': ['bytedance/seedance-2.5/text-to-video', 'bytedance/seedance-2.5/image-to-video', 'bytedance/seedance-2.5/reference-to-video'],
+  'fal/seedance-2.5-flash': ['bytedance/seedance-2.5/flash/text-to-video', 'bytedance/seedance-2.5/flash/image-to-video', 'bytedance/seedance-2.5/flash/reference-to-video'],
+  'fal/seedance-2.0': ['bytedance/seedance-2.0/text-to-video', 'bytedance/seedance-2.0/image-to-video', 'bytedance/seedance-2.0/reference-to-video'],
+  'fal/seedance-2.0-fast': ['bytedance/seedance-2.0/fast/text-to-video', 'bytedance/seedance-2.0/fast/image-to-video', 'bytedance/seedance-2.0/fast/reference-to-video'],
+  'fal/seedance-2.0-mini': ['bytedance/seedance-2.0/mini/text-to-video', 'bytedance/seedance-2.0/mini/image-to-video', 'bytedance/seedance-2.0/mini/reference-to-video'],
+  'fal/kling-video-v4.5-preview': ['kling/v4.5-preview/text-to-video', 'kling/v4.5-preview/image-to-video'],
+  'fal/kling-video-v4': ['kling/v4/text-to-video', 'kling/v4/image-to-video', 'kling/v4/reference-to-video'],
+  'fal/kling-video-v4-flash': ['kling/v4/flash/text-to-video', 'kling/v4/flash/image-to-video', 'kling/v4/flash/reference-to-video'],
+  'fal/kling-video-v3-standard': ['fal-ai/kling-video/v3/standard/text-to-video', 'fal-ai/kling-video/v3/standard/image-to-video'],
+  'fal/kling-video-v3-pro': ['fal-ai/kling-video/v3/pro/text-to-video', 'fal-ai/kling-video/v3/pro/image-to-video'],
+  'fal/kling-video-v3-4k': ['fal-ai/kling-video/v3/4k/text-to-video', 'fal-ai/kling-video/v3/4k/image-to-video'],
+  'fal/kling-video-v3-turbo-standard': ['fal-ai/kling-video/v3/turbo/standard/text-to-video', 'fal-ai/kling-video/v3/turbo/standard/image-to-video'],
+  'fal/kling-video-v3-turbo-pro': ['fal-ai/kling-video/v3/turbo/pro/text-to-video', 'fal-ai/kling-video/v3/turbo/pro/image-to-video'],
+  'fal/kling-video-o3-standard': ['fal-ai/kling-video/o3/standard/text-to-video', 'fal-ai/kling-video/o3/standard/image-to-video', 'fal-ai/kling-video/o3/standard/reference-to-video'],
+  'fal/kling-video-o3-pro': ['fal-ai/kling-video/o3/pro/text-to-video', 'fal-ai/kling-video/o3/pro/image-to-video', 'fal-ai/kling-video/o3/pro/reference-to-video'],
+  'fal/kling-video-o3-4k': ['fal-ai/kling-video/o3/4k/text-to-video', 'fal-ai/kling-video/o3/4k/image-to-video', 'fal-ai/kling-video/o3/4k/reference-to-video'],
+  'fal/veo-3.1': ['fal-ai/veo3.1', 'fal-ai/veo3.1/image-to-video', 'fal-ai/veo3.1/first-last-frame-to-video', 'fal-ai/veo3.1/reference-to-video'],
+  'fal/veo-3.1-fast': ['fal-ai/veo3.1/fast', 'fal-ai/veo3.1/fast/image-to-video', 'fal-ai/veo3.1/fast/first-last-frame-to-video', 'fal-ai/veo3.1/fast/reference-to-video'],
+  'fal/veo-3.1-lite': ['fal-ai/veo3.1/lite', 'fal-ai/veo3.1/lite/image-to-video', 'fal-ai/veo3.1/lite/first-last-frame-to-video'],
+  'fal/veo-3.1-extend-video': 'fal-ai/veo3.1/extend-video',
+  'fal/veo-3.1-fast-extend-video': 'fal-ai/veo3.1/fast/extend-video',
+  'fal/gemini-omni-flash-1.2': ['google/gemini-omni-flash/v1.2/text-to-video', 'google/gemini-omni-flash/v1.2/image-to-video'],
+  'fal/gemini-omni-flash-1.2-extend-video': 'google/gemini-omni-flash/v1.2/extend',
+  'fal/gemini-omni-flash-1.1': ['google/gemini-omni-flash/v1.1/text-to-video', 'google/gemini-omni-flash/v1.1/image-to-video', 'google/gemini-omni-flash/v1.1/reference-to-video'],
+  'fal/happy-wan': ['alibaba/happy-wan/text-to-video', 'alibaba/happy-wan/image-to-video', 'alibaba/happy-wan/reference-to-video'],
+  'fal/happy-wan-prime': ['alibaba/happy-wan/prime/text-to-video', 'alibaba/happy-wan/prime/image-to-video', 'alibaba/happy-wan/prime/reference-to-video'],
+  'fal/wan-3.0': ['alibaba/wan-3.0/text-to-video', 'alibaba/wan-3.0/image-to-video', 'alibaba/wan-3.0/reference-to-video'],
+  'fal/wan-3.0-prime': ['alibaba/wan-3.0-prime/text-to-video', 'alibaba/wan-3.0-prime/image-to-video', 'alibaba/wan-3.0-prime/reference-to-video'],
+  'fal/happy-horse-1.1': ['alibaba/happy-horse/v1.1/text-to-video', 'alibaba/happy-horse/v1.1/image-to-video', 'alibaba/happy-horse/v1.1/reference-to-video'],
+  'fal/wan-2.7-video': ['fal-ai/wan/v2.7/text-to-video', 'fal-ai/wan/v2.7/image-to-video', 'fal-ai/wan/v2.7/reference-to-video'],
+  'fal/minimax-h3': ['minimax/h3/text-to-video', 'minimax/h3/image-to-video', 'minimax/h3/reference-to-video'],
+  'fal/minimax-h3-max': ['minimax/h3-max/text-to-video', 'minimax/h3-max/image-to-video', 'minimax/h3-max/reference-to-video'],
+  'fal/minimax-h3-max-turbo': ['minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video', 'minimax/h3-max-turbo/reference-to-video'],
+  'fal/minimax-h3-max-turbo-extend-video': 'minimax/h3-max-turbo/extend-video',
+  'fal/hailuo-2.3-standard': ['fal-ai/minimax/hailuo-2.3/standard/text-to-video', 'fal-ai/minimax/hailuo-2.3/standard/image-to-video'],
+  'fal/hailuo-2.3-pro': ['fal-ai/minimax/hailuo-2.3/pro/text-to-video', 'fal-ai/minimax/hailuo-2.3/pro/image-to-video'],
+  'fal/hailuo-2.3-fast-standard': 'fal-ai/minimax/hailuo-2.3-fast/standard/image-to-video',
+  'fal/hailuo-2.3-fast-pro': 'fal-ai/minimax/hailuo-2.3-fast/pro/image-to-video',
+  'fal/pixverse-v7': ['pixverse/v7/text-to-video', 'pixverse/v7/image-to-video', 'pixverse/v7/reference-to-video'],
+  'fal/pixverse-v6': ['fal-ai/pixverse/v6/text-to-video', 'fal-ai/pixverse/v6/image-to-video', 'fal-ai/pixverse/v6/transition'],
+  'fal/pixverse-v6-extend-video': 'fal-ai/pixverse/v6/extend',
+  'fal/pixverse-v6-max': ['pixverse/v6/max/text-to-video', 'pixverse/v6/max/image-to-video'],
+  'fal/pixverse-c1': ['fal-ai/pixverse/c1/text-to-video', 'fal-ai/pixverse/c1/image-to-video', 'fal-ai/pixverse/c1/transition', 'fal-ai/pixverse/c1/reference-to-video'],
+  'fal/vidu-q4': ['fal-ai/vidu/q4/image-to-video', 'fal-ai/vidu/q4/reference-to-video'],
+  'fal/vidu-q3': ['fal-ai/vidu/q3/text-to-video', 'fal-ai/vidu/q3/image-to-video'],
+  'fal/vidu-q3-turbo': ['fal-ai/vidu/q3/text-to-video/turbo', 'fal-ai/vidu/q3/image-to-video/turbo'],
+  'fal/vidu-q3-mix': 'fal-ai/vidu/q3/reference-to-video/mix',
+  'fal/vidu-q2-extend-video': 'fal-ai/vidu/q2/video-extension/pro',
+  'fal/grok-imagine-video-1.5': ['xai/grok-imagine-video/v1.5/text-to-video', 'xai/grok-imagine-video/v1.5/image-to-video', 'xai/grok-imagine-video/v1.5/reference-to-video'],
+  'fal/grok-imagine-video-1.5-lite': ['xai/grok-imagine-video/v1.5/lite/text-to-video', 'xai/grok-imagine-video/v1.5/lite/image-to-video'],
+  'fal/grok-imagine-video': ['xai/grok-imagine-video/text-to-video', 'xai/grok-imagine-video/image-to-video', 'xai/grok-imagine-video/reference-to-video'],
+  'fal/muse-video-2': ['meta/muse-video-2/text-to-video', 'meta/muse-video-2/image-to-video', 'meta/muse-video-2/reference-to-video'],
+  'fal/luma-ray-3.2': ['luma/agent/ray/v3.2/text-to-video', 'luma/agent/ray/v3.2/image-to-video'],
+  'fal/luma-ray-3.2-edit-video': 'luma/agent/ray/v3.2/video-to-video',
+  'fal/magi-2': ['sand-ai/magi-2/text-to-video', 'sand-ai/magi-2/image-to-video', 'sand-ai/magi-2/reference-to-video'],
+  'fal/kandinsky-6-pro': ['fal-ai/kandinsky6-pro/text-to-video', 'fal-ai/kandinsky6-pro/image-to-video'],
+  'fal/heygen-video': ['heygen/heygen-video/text-to-video', 'heygen/heygen-video/image-to-video', 'heygen/heygen-video/reference-to-video'],
+  'fal/mischief-2': 'tbc/mischief/mischief-2/image-to-video',
+  'fal/wan-2.7-edit-video': 'fal-ai/wan/v2.7/edit-video',
 };
 const MODEL3D = {
   // One endpoint for both modes: text_to_3d and image_to_3d are both fal-ai/hyper3d/rodin.
@@ -190,7 +327,20 @@ const isTraining = (m) => m.metadata?.category === 'training' || m.metadata?.kin
 // Every 3D endpoint is in scope whatever its family is called: fal adds 3D
 // vendors faster than a name list can follow (fal audit F31, 2026-10-30).
 const THREE_D_CATEGORIES = new Set(['image-to-3d', 'text-to-3d', '3d-to-3d']);
-const inScope = (m) => FAMILIES.test(m.endpoint_id) || THREE_D_CATEGORIES.has(m.metadata?.category);
+// The makers whose video models fal resells and litegen carries (2026-12-23): any new video endpoint of theirs shows,
+// so a new version does too. Their image, audio and other endpoints are other scopes.
+const VIDEO_CATEGORIES = new Set(['text-to-video', 'image-to-video', 'video-to-video']);
+const VIDEO_FAMILIES =
+  /(?:^|[/-])(?:seedance|kling|veo-?\d|gemini-omni|happy-wan|happy-horse|wan(?=[-/])|minimax|pixverse|vidu|grok-imagine-video|muse-video|luma|magi|kandinsky|heygen-video|mischief)/;
+const isResoldVideo = (m) => VIDEO_CATEGORIES.has(m.metadata?.category) && VIDEO_FAMILIES.test(m.endpoint_id);
+// The makers whose image models fal resells and litegen carries (2026-12-23), by the name they publish under and by the
+// families fal keeps under fal-ai/, among fal's image endpoints alone: the same names serve video too. Any new image
+// endpoint of theirs shows, whatever the next version is called.
+const IMAGE_CATEGORIES = new Set(['text-to-image', 'image-to-image']);
+const IMAGE_FAMILIES =
+  /^(?:google|openai|bytedance|ideogram|meta|xai|alibaba|kling|microsoft|minimax|krea|luma|topaz|pixelcut|baidu)\/|(?:^|[/-])(?:nano-banana|gemini-\d|gpt-image|seedream|ideogram|muse-image|grok-imagine-image|qwen-image|wan(?=[-/])|kling|mai-image|minimax|krea|uni-\d|hunyuan-image|vidu|z-image|hidream|ernie-image|topaz|pixelcut)/;
+const isResoldImage = (m) => IMAGE_CATEGORIES.has(m.metadata?.category) && IMAGE_FAMILIES.test(m.endpoint_id);
+const inScope = (m) => FAMILIES.test(m.endpoint_id) || THREE_D_CATEGORIES.has(m.metadata?.category) || isResoldVideo(m) || isResoldImage(m);
 
 function catalogIds(page, { last }) {
   if (!Array.isArray(page.models)) throw new Error('response has no `models` array');
@@ -220,7 +370,89 @@ const carriedChunks = Object.entries(GROUPS).flatMap(([group, models]) => {
 // /fal-ai/flux-2), but the expand=openapi-3.0 spec it returns is titled for
 // fal-ai/flux-2-dev, with paths under /fal-ai/flux-2-dev (seen 2026-09-11). The
 // alias is listed explicitly so any other spec/path mismatch still fails.
+// The resold video models' specs are written for another path, the same one for each of a model's endpoints but
+// Omni's text-to-video and Wan 2.7's. Input schemas identical to the queue specs the adapter cites (all 148 endpoints
+// compared, 2026-12-23). The first prefix that fits an id is its own.
+const VIDEO_SPECS = [
+  ['google/gemini-omni-flash/v1.2/text-to-video', 'fal-ai/gemini-omni-1.2-flash'],
+  ['google/gemini-omni-flash/v1.1/text-to-video', 'fal-ai/gemini-omni-1.1-flash'],
+  ['google/gemini-omni-flash/v1.2/', 'fal-ai/gemini-omni-1.2-flash/'],
+  ['google/gemini-omni-flash/v1.1/', 'fal-ai/gemini-omni-1.1-flash/'],
+  ['fal-ai/wan/v2.7/text-to-video', 'fal-ai/wan-27-t2v/text-to-video'],
+  ['fal-ai/wan/v2.7/image-to-video', 'fal-ai/wan-27-i2v'],
+  ['fal-ai/wan/v2.7/reference-to-video', 'fal-ai/wan-27-r2v'],
+  ['fal-ai/wan/v2.7/edit-video', 'fal-ai/wan-27-video-edit'],
+  ['bytedance/seedance-2.0/', 'fal-ai/seedance-2/'],
+  ['bytedance/seedance-', 'fal-ai/seedance-'],
+  ['kling/', 'fal-ai/kling-video/'],
+  ['alibaba/happy-wan/', 'fal-ai/happy-wan/'],
+  ['alibaba/wan-3.0-prime/', 'fal-ai/wan-3-prime/'],
+  ['alibaba/wan-3.0/', 'fal-ai/wan-3/'],
+  ['alibaba/happy-horse/v1.1/', 'fal-ai/happy-horse-1.5/'],
+  ['minimax/h3-max-turbo/', 'fal-ai/minimax-h3-turbo/max-turbo/'],
+  ['minimax/h3-max/', 'fal-ai/minimax-h3-turbo/'],
+  ['minimax/h3/', 'fal-ai/minimax_h3/'],
+  ['pixverse/v6/max/', 'fal-ai/pixverse/v6-max/'],
+  ['pixverse/', 'fal-ai/pixverse/'],
+  ['xai/grok-imagine-video/', 'fal-ai/xai/'],
+  ['meta/muse-video-2/', 'fal-ai/marble-dune/'],
+  ['luma/agent/', 'fal-ai/luma-agent/'],
+  ['sand-ai/', 'fal-ai/'],
+  ['heygen/', 'fal-ai/'],
+  ['tbc/', 'TBC/'],
+];
+const videoSpec = (id) => {
+  const [from, to] = VIDEO_SPECS.find(([prefix]) => id.startsWith(prefix)) ?? ['', ''];
+  return to + id.slice(from.length);
+};
+// The resold image models' specs are written for other paths too, most of them the same one under fal-ai/. Input schemas
+// identical to the queue specs the adapter cites (all 102 endpoints compared, 2026-12-23). The first prefix that fits an id
+// is its own.
+const IMAGE_SPECS = [
+  ['google/nano-banana-', 'fal-ai/nano-banana-'],
+  ['google/virtual-try-on', 'fal-ai/google-virtual-try-on'],
+  ['openai/gpt-image-2.6/sunburst/text-to-image', 'fal-ai/gpt-image-2.6-sunburst'],
+  ['openai/gpt-image-2.6/flare/text-to-image', 'fal-ai/gpt-image-2.6-flare'],
+  ['openai/gpt-image-2.5/sunburst/text-to-image', 'fal-ai/gpt-image-2.5-sunburst'],
+  ['openai/gpt-image-2.5/flare/text-to-image', 'fal-ai/gpt-image-2.5-flare'],
+  ['openai/gpt-image-2.6/', 'fal-ai/gpt-image-2.6-'],
+  ['openai/gpt-image-2.5/', 'fal-ai/gpt-image-2.5-'],
+  ['openai/', 'fal-ai/'],
+  ['bytedance/seedream/v5.5/', 'fal-ai/seedream-5-pro/v5.5/'],
+  ['bytedance/seedream/v5/pro/', 'fal-ai/seedream-5-pro/'],
+  ['bytedance/seedream/v5/flash/', 'fal-ai/seedream-5-pro/flash/'],
+  ['meta/muse-image-2', 'fal-ai/linen-orchard'],
+  ['xai/grok-imagine-image/v2.0/', 'fal-ai/xai/v2/'],
+  ['xai/grok-imagine-image/', 'fal-ai/xai/'],
+  ['alibaba/', 'fal-ai/'],
+  ['fal-ai/wan/v2.7/', 'fal-ai/wan-27-image/'],
+  ['kling/v4/', 'fal-ai/kling-image/v4/'],
+  ['microsoft/mai-image-2.7/flash/text-to-image', 'fal-ai/mai-image-2.7/flash'],
+  ['microsoft/mai-image-2.7/text-to-image', 'fal-ai/mai-image-2.7'],
+  ['microsoft/', 'fal-ai/'],
+  ['minimax/h3-image/highspeed/text-to-image', 'fal-ai/minimax-h3-image-cpu/highspeed'],
+  ['minimax/h3-image/text-to-image', 'fal-ai/minimax-h3-image-cpu'],
+  ['minimax/h3-image/', 'fal-ai/minimax-h3-image-cpu/'],
+  ['krea/v3/edit', 'fal-ai/krea-3-cpu'],
+  ['krea/v3/', 'fal-ai/krea-3-cpu/'],
+  ['krea/v2/medium/turbo/', 'fal-ai/krea/v2/medium-turbo/'],
+  ['luma/agent/', 'fal-ai/luma-agent/'],
+  ['fal-ai/hunyuan-image/v3/instruct/text-to-image', 'fal-ai/hunyuan-image-3-instruct-gpu'],
+  ['fal-ai/hunyuan-image/v3/instruct/', 'fal-ai/hunyuan-image-3-instruct-gpu/'],
+  ['fal-ai/hidream-o1-image/dev', 'fal-ai/hidream-o1-image-dev'],
+  ['ideogram/vector/', 'fal-ai/ideogram-vector/'],
+  ['fal-ai/z-image/base', 'fal-ai/z-image-base/base'],
+  ['pixelcut/', 'Pixelcut/'],
+  ...['bytedance/', 'ideogram/', 'krea/', 'topaz/'].map((maker) => [maker, `fal-ai/${maker}`]),
+];
+const imageSpec = (id) => {
+  const [from, to] = IMAGE_SPECS.find(([prefix]) => id.startsWith(prefix)) ?? ['', ''];
+  return to + id.slice(from.length);
+};
 const SPEC_ALIAS = {
+  // First, so an id spelled out below keeps its own.
+  ...Object.fromEntries(Object.values(IMAGE).flat().map((id) => [id, imageSpec(id)])),
+  ...Object.fromEntries(Object.values(VIDEO).flat().map((id) => [id, videoSpec(id)])),
   'fal-ai/flux-2': 'fal-ai/flux-2-dev',
   // Seen 2026-11-04: the rest of FLUX.2 on fal; input schemas identical to the
   // queue specs the adapter cites.
@@ -478,9 +710,109 @@ export default {
     },
     {
       pattern:
-        /^fal-ai\/ltx-2-19b\/|^fal-ai\/ltx-2\.3-(?:22b|quality)\/|^fal-ai\/ltx-2\.3\/(?:audio-to-video|extend-video|reframe|retake-video|(?:text|image)-to-video\/fast)$|^fal-ai\/ltx-video-13b-distilled\/(?:extend|multiconditioning)$|^fal-ai\/ltx-video-v095(?:\/|$)|^fal-ai\/ltxv-13b-098-distilled(?:\/|$)|^lightricks\/ltx-2\.5\/(?!(?:text|image)-to-video\/(?:pro|fast)$)/,
-      reason: 'skipped 2026-09-11: the other LTX endpoints (fal/ltx-2.3 carries the LTX-2.3 Pro text/image-to-video pair; LTX-2.5 Pro and Fast text/image-to-video are carried since 2026-12-23)',
+        /^fal-ai\/ltx-2-19b\/|^fal-ai\/ltx-2\.3-22b\/|^fal-ai\/ltx-2\.3-quality\/(?!(?:text|image)-to-video$)|^fal-ai\/ltx-2\.3\/(?:audio-to-video|extend-video|reframe|retake-video|(?:text|image)-to-video\/fast)$|^fal-ai\/ltx-video-13b-distilled\/(?:extend|multiconditioning)$|^fal-ai\/ltx-video-v095(?:\/|$)|^fal-ai\/ltxv-13b-098-distilled(?:\/|$)|^lightricks\/ltx-2\.5\/(?!(?:text|image)-to-video\/(?:pro|fast)$)/,
+      reason: 'skipped 2026-09-11: the other LTX endpoints (fal/ltx-2.3 carries the LTX-2.3 Pro text/image-to-video pair; LTX-2.5 Pro and Fast and LTX-2.3 Quality text/image-to-video are carried since 2026-12-23)',
     },
+    // ─── The resold image models' other endpoints, read 2026-12-23 ──────────────────────────────
+    {
+      pattern: /^(?:krea\/v3|ideogram\/v4|fal-ai\/(?:krea-2|ernie-image|z-image|qwen-image))[-/](?:.*[/-])?lora(?:-gallery)?(?:\/|$)|^fal-ai\/qwen-image-edit-2511-multiple-angles$/,
+      reason: 'custom LoRA weights and the LoRA galleries of carried or replaced models: litegen takes no LoRA input anywhere (2026-12-23)',
+    },
+    {
+      pattern: /\/(?:layerize(?:-text)?|layer-decomposition|svg-layering)$|^fal-ai\/qwen-image-layered$/,
+      reason: 'layer decomposition: one image in, a set of layers out, and litegen returns one image a request (2026-12-23)',
+    },
+    {
+      pattern: /^bytedance\/seedream\/v5\/pro\/us\/(?:text-to-image|edit)$/,
+      reason: "fal/seedream-5-pro run in the US, at the same price ($0.0675 up to 1536 × 1536 pixels, $0.135 above, $0.0045 for each input image after the first; 2026-12-23)",
+    },
+    {
+      pattern: /^fal-ai\/gemini-(?:3-pro|3\.1-flash)-image-preview(?:\/edit)?$/,
+      reason: 'aliases of fal-ai/nano-banana-pro and fal-ai/nano-banana-2, at the same prices, which the rows of those names call (2026-12-23)',
+    },
+    {
+      id: 'google/nano-banana-3/dense-perception',
+      reason: 'answers a depth map, surface normals or a flat-color map of every instance, none of which litegen has a task for (2026-12-23)',
+    },
+    {
+      pattern: /^topaz\/(?:sharpen|denoise|restore|adjust)\/image$/,
+      reason: "Topaz's filters keep the image's size: litegen has no such task, and they are billed by it (2026-12-23)",
+    },
+    { id: 'pixelcut/product-photo', reason: 'places a cutout on a plain or given canvas with margins, a shadow and a watermark: compositing, not a task litegen has (2026-12-23)' },
+    {
+      pattern: /^fal-ai\/z-image\/turbo\/(?:controlnet|tiling)$/,
+      reason: 'a control image (canny, depth, pose) and seamless tiling: litegen has no input for either (2026-12-23)',
+    },
+    {
+      pattern:
+        /^meta\/muse-image\/|^xai\/grok-imagine-image(?:\/edit)?$|^fal-ai\/(?:nano-banana|gemini-25-flash-image)(?:\/edit)?$|^fal-ai\/bytedance\/seedream\/v4\/|^ideogram\/v4(?:\/(?:fast|instant|image-to-image|tiling))?$|^fal-ai\/ideogram\/(?:v2a?|v3|character)(?:\/|$)(?!replace-background$)|^fal-ai\/ideogram\/upscale$|^fal-ai\/kling-image\/o1$|^fal-ai\/hunyuan-image\/v(?:2\.1|3)\/text-to-image$|^fal-ai\/vidu\/reference-to-image$|^fal-ai\/qwen-image(?:-edit(?:-plus|-2509)?)?(?:\/(?:image-to-image|inpaint))?$|^fal-ai\/hidream-i1-(?:full|fast)(?:\/image-to-image)?$|^fal-ai\/minimax\/image-01(?:\/subject-reference)?$/,
+      reason:
+        'generations their makers have replaced (2026-12-23): Muse Image 1, Grok Imagine Image 1, Nano Banana 1, Seedream 4.0, Ideogram 2.0 to 4.0 and its first upscaler, Kling Image O1, HunyuanImage 2.1 and the base model of 3.0, Vidu Q1, Qwen-Image and Edit up to 2509, HiDream-I1, MiniMax image-01',
+    },
+    { id: 'baidu/unlimited-svg', reason: 'traces an image into SVG at $0.10 per 1,000 tokens written, so the price is known only afterwards ($3.07 at its 30,720 most; 2026-12-23)' },
+    // ─── The resold video models' other endpoints, read 2026-12-23 ──────────────────────────────
+    {
+      pattern: /^bytedance\/seedance-2\.[05]\/us\/(?:text|image|reference)-to-video$|^alibaba\/happy-wan\/us\//,
+      reason: "the same models run in the US (2026-12-23): Seedance 2.5 at the carried rows' price, Seedance 2.0 at it but $0.7484/s at 1080p (10% more), HappyWan Prime at it but without 4K",
+    },
+    {
+      pattern: /^bytedance\/seedance-2\.5\/us\/draft\/complete$|^kling\/v4\.5-preview\/draft-to-video$/,
+      reason: "renders a draft again from the draft_id its own first run answered, which litegen doesn't keep (2026-12-23)",
+    },
+    {
+      pattern:
+        /^kling\/v4\/(?:video-to-video\/edit|flash\/video-to-video)$|^fal-ai\/kling-video\/o3\/(?:standard|pro|4k)\/video-to-video\/edit$|^google\/gemini-omni-flash\/v1\.[12]\/(?:edit|upscale)$|^alibaba\/happy-wan\/(?:prime\/)?(?:edit|extend)-video$|^alibaba\/happy-horse\/video-edit$|^xai\/grok-imagine-video\/(?:edit|extend)-video$|^meta\/muse-video-2\/(?:continue-video|video-to-video)$|^luma\/agent\/ray\/v3\.2\/reframe$|^minimax\/h3-max\/(?:3d-to-video|recast|reframe-video|relight)$/,
+      reason: "priced by the source clip's length (directly, or because the output keeps it), which litegen's price rules can't read (2026-12-23; the user's call, as blackforestlabs/flux-3/edit-video)",
+    },
+    {
+      pattern: /^fal-ai\/kling-video\/o3\/(?:standard|pro|4k)\/video-to-video\/reference$|^fal-ai\/kling-video\/v(?:2\.6|3)\/(?:standard|pro)\/motion-control$/,
+      reason: 'a new shot guided by a reference video: litegen has no input for one, and no task it fits (2026-12-23)',
+    },
+    {
+      id: 'google/gemini-omni-flash/v1.2/reference-to-video',
+      reason: 'bills "text and thought output tokens" at no published rate, so it can\'t be quoted; fal/gemini-omni-flash-1.1 carries references (2026-12-23)',
+    },
+    {
+      id: 'minimax/h3-max/extend-video',
+      reason: "adds reference tokens over 4,096 to the seconds it makes, and fal doesn't say how many the source's ending counts as; fal/minimax-h3-max-turbo-extend-video bills none (2026-12-23)",
+    },
+    {
+      pattern: /^minimax\/h3-max\/(?:camera-controls|insert-video|lip-sync\/image-to-video)$|^minimax\/h3\/(?:text|image|reference)-to-video\/lora$/,
+      reason: 'a camera path, a scene spliced into a clip, a driving audio track and custom LoRA weights: litegen has no input for any of them (2026-12-23)',
+    },
+    {
+      pattern: /^fal-ai\/kling-video\/(?:ai-avatar\/|lipsync\/|v1\/(?:standard|pro)\/ai-avatar$|v1(?:\.\d)?\/(?:standard|pro)\/effects$)/,
+      reason: 'talking avatars and lip-sync, which need an audio track, and the effect templates of Kling 1.x (2026-12-23)',
+    },
+    {
+      pattern: /^fal-ai\/kling-video\/(?:o1|v2\.5-turbo|v2\.6)\/(?!.*\/motion-control$)/,
+      reason: 'older Kling generations: Kling 3.0, O3, 4.0 and 4.5 are carried (2026-12-23)',
+    },
+    { pattern: /^fal-ai\/veo3(?:\/|$)/, reason: 'Veo 3, the generation before the carried Veo 3.1 (2026-12-23)' },
+    {
+      pattern: /^google\/gemini-omni-flash(?:\/(?:edit|image-to-video|reference-to-video))?$/,
+      reason: 'the first Gemini Omni Flash, billed by "total token consumption"; 1.1 and 1.2 are carried (2026-12-23)',
+    },
+    { pattern: /^alibaba\/happy-horse\/(?:text|image|reference)-to-video$/, reason: 'Happy Horse 1.0: the carried 1.1 costs the same at 720p and less at 1080p (2026-12-23)' },
+    {
+      pattern: /^wan\/v2\.6\/|^fal-ai\/wan-25-preview\//,
+      reason: 'Wan 2.6 and 2.5: Wan 2.7, 3.0 and HappyWan are carried (2026-12-23)',
+    },
+    {
+      pattern: /^fal-ai\/(?:krea-wan-14b|wan-22-vace-fun-a14b|wan-i2v|wan-i2v-lora|wan-pro|wan-t2v-lora|wan-vace-14b|wan-vace-apps)(?:\/|$)|^fal-ai\/wan\/v2\.2-/,
+      reason: "Wan 2.1 and 2.2, which fal retires on 2027-01-04 in favour of MiniMax H3 Max and Max Turbo (the registry's retires_at and replacement, 2026-12-23), both carried",
+    },
+    { pattern: /^fal-ai\/minimax\/(?:hailuo-02(?:-fast)?|video-01(?:-[a-z-]+)?)(?:\/|$)/, reason: 'Hailuo 02 and the 01 series: Hailuo 2.3 and H3 are carried (2026-12-23)' },
+    {
+      pattern: /^fal-ai\/pixverse\/(?:v3\.5|v4|v4\.5|v5|v5\.5|v5\.6)\/|^fal-ai\/pixverse\/(?:extend(?:\/fast)?|lipsync|sound-effects|swap)$/,
+      reason: 'PixVerse 3.5 to 5.6 and the tools of those versions: V6, V6 Max, C1 and V7 are carried (2026-12-23)',
+    },
+    {
+      pattern: /^fal-ai\/vidu\/(?:q1|q2)\/(?:text|image|reference|start-end)-to-video(?:\/(?:pro|turbo))?$|^fal-ai\/vidu\/(?:image|reference|start-end|template)-to-video$/,
+      reason: 'Vidu 1.5, 2.0, Q1 and Q2: Q3 and Q4 are carried, and Q2\'s extension, the one Vidu has here (2026-12-23)',
+    },
+    { pattern: /^tbc\/(?:mischief\/)?mischief-1\/image-to-video$/, reason: "TBC's first Mischief, listed at two paths: Mischief 2 is carried (2026-12-23)" },
+    { id: 'kandinsky/video-sr/v2', reason: 'upscales a clip: litegen has no video upscaling task, and the price follows the source (2026-12-23)' },
     // Structural noise in the SAM and Bria families, acknowledged 2026-12-23.
     {
       pattern: /^fal-ai\/sam-3(?:-1)?\/(?:image|video)-rle$/,

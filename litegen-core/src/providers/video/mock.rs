@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::{
-    BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig, VideoExtras,
+    BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
     VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
 };
 use crate::types::*;
@@ -310,12 +310,8 @@ impl VideoProvider for MockVideoProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        HealthCheckResult {
-            healthy: true,
-            message: "Mock video provider always healthy".into(),
-            latency_ms: None,
-        }
+    async fn check_key(&self) -> KeyCheck {
+        KeyCheck::accepted("Mock video provider always healthy")
     }
 
     /// A mock job is still running until a poll collects it, and nothing polls

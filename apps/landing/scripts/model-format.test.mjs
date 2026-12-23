@@ -94,7 +94,7 @@ test("a param's limits read as the validator enforces them", () => {
   assert.deepEqual(fmt.paramLimitsText({ name: 'palette', kind: 'palette', maxColors: 10, forced: true }, en, 'en'), ['up to 10 colors', 'every pixel is one of them']);
   assert.deepEqual(fmt.paramLimitsText({ name: 'prompts', kind: 'segmentation_prompts', maxItems: 64, maxMasks: 32 }, en, 'en'), ['up to 64', 'up to 32 masks per answer']);
   assert.deepEqual(fmt.paramLimitsText({ name: 'expand', kind: 'expand', maxPx: 2048 }, en, 'en'), ['up to 2,048 px per side']);
-  // stability/outpaint: it grows a canvas and nothing else (validator.rs check_expand: 400 param_required).
+  // recraft/outpaint: it grows a canvas and nothing else (validator.rs check_expand: 400 param_required).
   assert.deepEqual(fmt.paramLimitsText({ name: 'expand', kind: 'expand', maxPx: 2000, required: true }, en, 'en'), [
     'up to 2,000 px per side',
     'required: a request without it is refused before it is quoted',

@@ -138,7 +138,7 @@ fn state_of(reply: &HttpReply) -> (String, f64) {
 fn still_running(spec: &ToolSpec, reply: &HttpReply) -> CallToolResult {
     let (status, percent) = state_of(reply);
     let mut result = shaped(spec, reply);
-    result.content.push(ContentBlock::text(format!("Still {status} ({percent}%). Call wait_for_generation again with the same id.")));
+    content::note(&mut result, format!("Still {status} ({percent}%). Call wait_for_generation again with the same id."));
     result
 }
 

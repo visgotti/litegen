@@ -35,7 +35,7 @@ use crate::capabilities::{ModelSchema, ParamSpec};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::image::tokenhub::{vendor_reason, TOKENHUB_API_BASE};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, HealthCheckResult, Model3dExtras, Model3dFile, Model3dGenerationHandle,
+    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, Model3dExtras, Model3dFile, Model3dGenerationHandle,
     Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig,
 };
 use crate::proxy::materializer::{strip_data_prefix, MaterializedRefForm, MaterializedRequest};
@@ -215,6 +215,10 @@ impl TokenHubModel3dProvider {
         }
     }
 
+    fn api_base(&self) -> &str {
+        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or(TOKENHUB_API_BASE).trim_end_matches('/')
+    }
+
     fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
         let base = self
             .config
@@ -231,8 +235,7 @@ impl TokenHubModel3dProvider {
     /// opened is safe to send a submit again after (`resend` says a query is
     /// always safe).
     async fn call(&self, call: &str, body: &Value, resend: bool) -> Result<reqwest::Response, ProviderError> {
-        let base = self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or(TOKENHUB_API_BASE).trim_end_matches('/');
-        let builder = self.client.post(format!("{base}/api/3d/{call}")).header("Content-Type", "application/json").json(body);
+        let builder = self.client.post(format!("{}/api/3d/{call}", self.api_base())).header("Content-Type", "application/json").json(body);
         let builder = crate::providers::auth::apply(&self.auth, &self.creds()?, builder)?;
         crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
             message: format!("TokenHub 3D {call} failed: {e}"),
@@ -543,12 +546,8 @@ impl Model3dProvider for TokenHubModel3dProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
     }
 
-    /// TokenHub documents no free, read-only call to probe a key with, so this
-    /// reports configuration only.
-    async fn health_check(&self) -> HealthCheckResult {
-        let healthy = self.is_configured();
-        let message = if healthy { "TokenHub key configured (not probed: TokenHub has no free status call)" } else { "TokenHub not configured" };
-        HealthCheckResult { healthy, message: message.into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::tokenhub::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 

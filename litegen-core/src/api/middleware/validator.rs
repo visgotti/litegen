@@ -918,10 +918,10 @@ pub fn validate_model3d(
     match (req.source_model.as_ref(), schema.params.get("source_model")) {
         (Some(src), Some(ParamSpec::SourceModel(_))) => {
             match (src.kind, src.format.as_deref()) {
-                (SourceKind::Url | SourceKind::Base64, None) => {
+                (SourceKind::Upload | SourceKind::Url | SourceKind::Base64, None) => {
                     return Err(ValidationError::new(
                         "source_format_required",
-                        "a url or base64 source_model must name its format",
+                        "an upload, url or base64 source_model must name its format",
                         Some("source_model"),
                     ));
                 }
@@ -1114,7 +1114,8 @@ fn is_init(schema: &ModelSchema, r: &ReferenceImage) -> bool {
 
 /// The size of the init image when the request carries it (base64, as a
 /// `data:` URI or not), from its header; `None` for one only the generation
-/// reads (a URL, a stored generation, a multipart blob), or can't read.
+/// reads (a URL, a stored generation, an upload, a multipart blob), or can't
+/// read.
 fn inline_init_size(schema: &ModelSchema, refs: &[ReferenceImage]) -> Option<(u32, u32)> {
     use base64::Engine;
     let init = refs.iter().find(|r| is_init(schema, r))?;
@@ -1446,7 +1447,7 @@ fn check_views(
 /// no range of its own.
 pub const MAX_PLACEMENT_HEIGHT_M: f64 = 10_000.0;
 
-/// The most a mask may grow: Stability's own `grow_mask` ceiling.
+/// The most a mask may grow, which is also FLUX erase's `dilate_pixels` ceiling.
 pub const MAX_MASK_GROW_PX: u32 = 100;
 
 /// The request fields litegen applies to `schema`'s model itself (E11a), with

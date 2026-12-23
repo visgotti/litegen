@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn deliverable_is_native_plus_what_we_can_derive() {
-        // The GLB-only vendor — fal, Replicate, Stability. Four deliverables
+        // The GLB-only vendor — fal, Replicate. Four deliverables
         // from a catalogue entry that declares one.
         let d = deliverable_formats(&["glb".to_string()]);
         for f in ["glb", "gltf", "obj", "stl", "ply", "3mf", "dae", "fbx", "usdz", "usda", "usdc"] {

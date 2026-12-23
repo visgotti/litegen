@@ -27,8 +27,8 @@ use crate::capabilities::ModelSchema;
 use crate::providers::model3d::download::AssetError;
 use crate::providers::model3d::tripo::TripoModel3dProvider;
 use crate::providers::{
-    build_cost_estimate, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras, ImageProvider,
-    ProviderError, ProviderInstanceConfig,
+    build_cost_estimate, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider,
+    KeyCheck, ProviderError, ProviderInstanceConfig,
 };
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::types::*;
@@ -215,8 +215,8 @@ impl ImageProvider for TripoImageProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        crate::providers::Model3dProvider::health_check(&self.inner).await
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::Model3dProvider::check_key(&self.inner).await
     }
 }
 

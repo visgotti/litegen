@@ -35,6 +35,11 @@ HTTP route. Keep that true when the API changes:
 - **MCP results drop response headers.** If a caller needs a header, turn it
   into a note in `notes()` (`src/mcp/content.rs`), as `X-Litegen-Cache: hit`
   already is.
+- **Say things in the data.** Claude Code shows the model a result's
+  `structuredContent`, links and images, and leaves its text blocks out. So
+  what a successful result has to say goes through `content::note`, which puts
+  it into the data as `_notes`, never into a text block of its own. An error's
+  text is shown.
 
 ## Deployment
 

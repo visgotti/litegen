@@ -1092,6 +1092,57 @@ async fn provider_configs_store_encrypted_secrets_and_never_return_them() {
     assert_eq!(send(&fx.app, "DELETE", "/v1/admin/providers/openai", Auth::Bearer(MASTER), None, &[]).await.0, StatusCode::NOT_FOUND);
 }
 
+/// A provider litegen has dropped (Stability AI, 2026-12-23) may have left its
+/// key in an older deployment's database. The next start passes over it, and
+/// the admin still sees that it is there and can delete it, instead of a
+/// secret nobody can remove. Nothing can be configured for it again.
+#[tokio::test]
+async fn a_key_left_by_a_provider_litegen_dropped_is_listed_and_can_be_deleted() {
+    let fx = fixture_with(Mode::Hosted, true).await;
+    let store = fx.db.management().unwrap();
+    let (ciphertext, nonce) = crate::auth::secrets::encrypt(&[7u8; 32], br#"{"api_key":"sk-left-behind-4242"}"#).unwrap();
+    let at = chrono::Utc::now() - chrono::Duration::days(90);
+    let row = StoredProviderConfig {
+        provider: "stability".into(),
+        ciphertext: Some(ciphertext),
+        nonce: Some(nonce),
+        display_hint: Some("…4242".into()),
+        settings_json: "{}".into(),
+        created_at: at,
+        updated_at: at,
+    };
+    store.upsert_provider_config(&row).await.unwrap();
+    let app = create_router({
+        let booted = build_state(fx.db.clone(), Mode::Hosted, Some([7u8; 32])).await;
+        crate::management::runtime::apply_at_boot(&booted).await.expect("a start passes over it");
+        booted
+    });
+    let uri = "/v1/admin/providers/stability";
+    let listed = || async {
+        let (s, list) = send(&app, "GET", "/v1/admin/providers", Auth::Bearer(MASTER), None, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{list}");
+        list["data"].as_array().unwrap().iter().find(|p| p["name"] == "stability").cloned()
+    };
+
+    let left = listed().await.expect("the leftover key is listed");
+    assert_eq!((&left["active"], &left["modalities"], &left["source"], &left["key_hint"]), (&json!(false), &json!([]), &json!("runtime"), &json!("…4242")), "{left}");
+    let (s, one) = send(&app, "GET", uri, Auth::Bearer(MASTER), None, &[]).await;
+    assert_eq!((s, &one), (StatusCode::OK, &left));
+    for method in ["PUT", "PATCH"] {
+        let (s, v) = send(&app, method, uri, Auth::Bearer(MASTER), Some(json!({ "api_key": "sk-another" })), &[]).await;
+        assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("provider_not_found")), "{method}: {v}");
+    }
+
+    let (s, gone) = send(&app, "DELETE", uri, Auth::Bearer(MASTER), None, &[]).await;
+    assert_eq!((s, gone["source"].as_str(), gone["has_secret"].as_bool()), (StatusCode::OK, Some("none"), Some(false)), "{gone}");
+    assert!(store.get_provider_config("stability").await.unwrap().is_none(), "the row is gone");
+    assert!(listed().await.is_none());
+    for method in ["GET", "DELETE"] {
+        let (s, v) = send(&app, method, uri, Auth::Bearer(MASTER), None, &[]).await;
+        assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("provider_not_found")), "{method}: {v}");
+    }
+}
+
 /// N1 (leftovers 2026-11-14): a provider's extra headers carry a gateway's
 /// own auth (`cf-aig-authorization`), and the provider view shows only their
 /// names. The `provider.configure` audit entry kept their values, and the

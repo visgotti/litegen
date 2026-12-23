@@ -97,6 +97,7 @@ from .invitation_view import InvitationView
 from .invite_request import InviteRequest
 from .invite_response import InviteResponse
 from .key_active_response import KeyActiveResponse
+from .key_verdict import KeyVerdict
 from .keyframe_timing import KeyframeTiming
 from .latency_percentiles import LatencyPercentiles
 from .layout_box import LayoutBox
@@ -202,6 +203,9 @@ from .password_reset_request_body import PasswordResetRequestBody
 from .patch_account_request import PatchAccountRequest
 from .patch_model_state_request import PatchModelStateRequest
 from .patch_provider_config_request import PatchProviderConfigRequest
+from .patch_provider_config_request_credentials_extra_type_0 import (
+    PatchProviderConfigRequestCredentialsExtraType0,
+)
 from .patch_provider_config_request_extra_headers_type_0 import (
     PatchProviderConfigRequestExtraHeadersType0,
 )
@@ -221,11 +225,15 @@ from .provider_config_extra_headers import ProviderConfigExtraHeaders
 from .provider_config_list_response import ProviderConfigListResponse
 from .provider_config_model_mapping import ProviderConfigModelMapping
 from .provider_config_view import ProviderConfigView
+from .provider_config_view_credentials_extra import ProviderConfigViewCredentialsExtra
 from .provider_config_view_model_mapping import ProviderConfigViewModelMapping
 from .provider_credential_info import ProviderCredentialInfo
 from .provider_health import ProviderHealth
 from .provider_key_import_status import ProviderKeyImportStatus
 from .provider_settings import ProviderSettings
+from .provider_settings_credentials_extra_type_0 import (
+    ProviderSettingsCredentialsExtraType0,
+)
 from .provider_settings_extra_headers_type_0 import ProviderSettingsExtraHeadersType0
 from .provider_settings_model_mapping_type_0 import ProviderSettingsModelMappingType0
 from .provider_usage_stat import ProviderUsageStat
@@ -280,6 +288,7 @@ from .signed_links import SignedLinks
 from .signup_request import SignupRequest
 from .size_spec_enum import SizeSpecEnum
 from .size_spec_freeform import SizeSpecFreeform
+from .source_format import SourceFormat
 from .source_kind import SourceKind
 from .source_ref import SourceRef
 from .spend_group_by import SpendGroupBy
@@ -295,9 +304,14 @@ from .update_app_request import UpdateAppRequest
 from .update_end_user_request import UpdateEndUserRequest
 from .update_member_request import UpdateMemberRequest
 from .update_org_request import UpdateOrgRequest
+from .upload import Upload
+from .upload_kind import UploadKind
+from .upload_link import UploadLink
+from .upload_reference import UploadReference
 from .usage_info import UsageInfo
 from .user import User
 from .vendor_error import VendorError
+from .vendor_key_check import VendorKeyCheck
 from .video_camera import VideoCamera
 from .video_generation_request import VideoGenerationRequest
 from .video_generation_response import VideoGenerationResponse
@@ -404,6 +418,7 @@ __all__ = (
     "InviteResponse",
     "KeyActiveResponse",
     "KeyframeTiming",
+    "KeyVerdict",
     "LatencyPercentiles",
     "LayoutBox",
     "LayoutItem",
@@ -498,6 +513,7 @@ __all__ = (
     "PatchAccountRequest",
     "PatchModelStateRequest",
     "PatchProviderConfigRequest",
+    "PatchProviderConfigRequestCredentialsExtraType0",
     "PatchProviderConfigRequestExtraHeadersType0",
     "PatchProviderConfigRequestModelMappingType0",
     "PatchUserRequest",
@@ -513,11 +529,13 @@ __all__ = (
     "ProviderConfigListResponse",
     "ProviderConfigModelMapping",
     "ProviderConfigView",
+    "ProviderConfigViewCredentialsExtra",
     "ProviderConfigViewModelMapping",
     "ProviderCredentialInfo",
     "ProviderHealth",
     "ProviderKeyImportStatus",
     "ProviderSettings",
+    "ProviderSettingsCredentialsExtraType0",
     "ProviderSettingsExtraHeadersType0",
     "ProviderSettingsModelMappingType0",
     "ProviderUsageStat",
@@ -572,6 +590,7 @@ __all__ = (
     "SignupRequest",
     "SizeSpecEnum",
     "SizeSpecFreeform",
+    "SourceFormat",
     "SourceKind",
     "SourceRef",
     "SpendGroupBy",
@@ -587,9 +606,14 @@ __all__ = (
     "UpdateEndUserRequest",
     "UpdateMemberRequest",
     "UpdateOrgRequest",
+    "Upload",
+    "UploadKind",
+    "UploadLink",
+    "UploadReference",
     "UsageInfo",
     "User",
     "VendorError",
+    "VendorKeyCheck",
     "VideoCamera",
     "VideoGenerationRequest",
     "VideoGenerationResponse",

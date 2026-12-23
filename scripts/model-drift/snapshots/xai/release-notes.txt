@@ -1,0 +1,31 @@
+November: grok-imagine-image-quality retired
+Requests to `grok-imagine-image-quality` and `grok-imagine-image-pro` are now served by `grok-imagine-image-2.0-low`: `grok-imagine-image-2.0` with `quality` set to `low`, at a lower per-image price. No request changes are needed. `usage.cost_in_usd_ticks` on each response reflects the lower price, and gRPC responses (xAI SDK) report `grok-imagine-image-2.0-low` as the `model`. See the migration guide.
+
+September: grok-imagine-image-quality retirement on November 2
+On November 2, 2026, `grok-imagine-image-quality` is retired. Requests to the slug will be served by `grok-imagine-image-2.0` with `quality` set to `low`, with no change to the request or response shape and at a lower per-image price. `grok-imagine-image` (1.0) is not affected. See the migration guide.
+
+August: Image API updates
+* **Auto quality.** The `quality` parameter on `grok-imagine-image-2.0` now accepts `auto`, and the default when `quality` is omitted has moved from `medium` to `auto`. Auto currently uses `low` for image generation and `medium` for image editing. Images are billed at the quality they are served at. Pass `low` or `medium` explicitly to pin a specific quality. See Image Generation.
+* **Five reference images.** Image editing now accepts up to 5 source images per request (was 3). See Multi-Image Editing.
+* **New aspect ratios.** Image generation and editing accept `21:9` (cinematic widescreen) and `5:2` (wide banners). See Image Generation.
+
+July: grok-imagine-video-1.5 modalities
+`grok-imagine-video-1.5` now supports text-to-video, image-to-video, and reference-to-video (including optional preset voices), with native 1080p for T2V and I2V. Text-to-video on this model runs as text-to-image then image-to-video under the hood. See Video Generation, Image-to-Video, and Reference-to-Video.
+
+June: Public URLs and Files API ↔ image & video integration
+* **Public URLs for Files** — turn any file in your Files API storage into a permanent, unauthenticated URL that anyone can open, embed, or share. Revocable at any time, or set an auto-expiry between 1 hour and 30 days. See the Public URLs docs.
+* **Reference stored files as image & video inputs** — substitute `image_file_id`, `video_file_id`, or `reference_image_file_ids` for URL inputs across every image & video endpoint, with no need to re-upload bytes or make the file public. See Files API integration for image & video requests.
+* **Persist image & video outputs to Files** — set `storage_options` on any image or video request to save the generated asset to your Files storage; pair with `storage_options.public_url` to publish a shareable link in one round trip. See Files API integration for image & video requests.
+
+April: Cost tracking
+Every API response now includes the exact cost of the request via a `cost_in_usd_ticks` field in the `usage` object. Works across chat completions, Responses API, image generation, video generation, and streaming. For more details, see the Cost Tracking docs.
+
+March: Batch API supports image and video generation
+The Batch API now supports image generation, image editing, and video generation in addition to chat completions. Both server-side tools and client-side function tools are also now supported in batch requests. Image and video URLs in batch results expire after 1 hour.
+
+January: Video generation & next-gen image generation
+Video Generation and a revamped Image Generation are now available.
+
+March 2025: Image generation model available on API
+The image generation model is available on API. Visit
+Image Generations for more details on using the model.

@@ -1,0 +1,544 @@
+## fal-ai/vidu/q2/video-extension/pro — active video-to-video
+{
+  "POST /fal-ai/vidu/q2/video-extension/pro (application/json)": {
+    "properties": {
+      "duration": {
+        "default": 4,
+        "enum": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": true,
+        "hidden": true
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "maxLength": 3000,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/vidu/q3/image-to-video — active image-to-video
+{
+  "POST /fal-ai/vidu/q3/image-to-video (application/json)": {
+    "properties": {
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 16,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": true,
+        "hidden": true
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "prompt": {
+        "default": "",
+        "maxLength": 2000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/vidu/q3/image-to-video/turbo — active image-to-video
+{
+  "POST /fal-ai/vidu/q3/image-to-video/turbo (application/json)": {
+    "properties": {
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 16,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": true,
+        "hidden": true
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "prompt": {
+        "default": "",
+        "maxLength": 2000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/vidu/q3/reference-to-video/mix — active image-to-video
+{
+  "POST /fal-ai/vidu/q3/reference-to-video/mix (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "1:1"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 16,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": true,
+        "hidden": true
+      },
+      "prompt": {
+        "maxLength": 2000,
+        "type": "string"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "reference_image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/vidu/q3/text-to-video — active text-to-video
+{
+  "POST /fal-ai/vidu/q3/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "1:1"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 16,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 2000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/vidu/q3/text-to-video/turbo — active text-to-video
+{
+  "POST /fal-ai/vidu/q3/text-to-video/turbo (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "1:1"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 16,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 2000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/vidu/q4/reference-to-video — active image-to-video
+{
+  "POST /fal-ai/vidu/q4/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "1:1"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 16,
+        "minimum": 3,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 5000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_audio_urls": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "540p",
+          "720p",
+          "1080p",
+          "2K",
+          "4K"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/v1.5/text-to-video — active text-to-video (spec written for fal-ai/xai/v1.5/text-to-video)
+{
+  "POST /fal-ai/xai/v1.5/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "4:3",
+          "3:2",
+          "1:1",
+          "2:3",
+          "3:4",
+          "9:16",
+          "21:9",
+          "5:2"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "default": 6,
+        "maximum": 15,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "generate_audio": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}

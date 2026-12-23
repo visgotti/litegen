@@ -6,12 +6,23 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{strip_data_prefix, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras, ImageProvider, ProviderError,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError,
     ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// PixelLab's free question about a key: the balance, in USD and in the
+/// subscription's generations, either of which pays.
+/// @see <https://api.pixellab.ai/v2/openapi.json> (2026-12-23) — `GET /balance`; "'401': Invalid API token", which a made-up
+///   token got (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("PixelLab", "/balance", |a| {
+    let usd = a.body["credits"]["usd"].as_f64()?;
+    let generations = a.body["subscription"]["generations"].as_f64().unwrap_or(0.0);
+    (usd <= 0.0 && generations <= 0.0).then(|| a.no_credit())
+});
 
 /// The PixelLab operation a catalog id runs: each is its own endpoint, and
 /// answers in the same call.
@@ -333,8 +344,8 @@ impl ImageProvider for PixelLabProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        HealthCheckResult { healthy: self.is_configured(), message: "PixelLab provider".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -563,5 +574,28 @@ mod tests {
         let mut ids: Vec<&str> = catalog.for_provider("pixellab").map(|m| m.id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, ["pixellab/bitforge", "pixellab/image-to-pixelart", "pixellab/inpaint", "pixellab/pixen", "pixellab/pixflux", "pixellab/remove-background"]);
+    }
+
+    /// A key is checked by asking for the balance: "both USD credits and
+    /// remaining subscription generations", either of which pays.
+    /// @see <https://api.pixellab.ai/v2/openapi.json> (2026-12-23) — `GET /balance`
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_for_the_balance() {
+        use crate::providers::key_check::testing::{answer, image, reads};
+        use crate::providers::KeyVerdict::*;
+        let balance = |usd: f64, left: i64| json!({ "credits": { "type": "usd", "usd": usd }, "subscription": { "type": "generations", "status": "active", "plan": "Tier 2: Pixel Artisan", "generations": left, "total": 2000 } });
+        reads(
+            &[image::<PixelLabProvider>()],
+            "GET /balance",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, balance(10.5, 450)), Accepted, ""),
+                (answer(200, balance(0.0, 450)), Accepted, ""),
+                (answer(200, balance(0.0, 0)), Accepted, "no credit"),
+                // What a made-up token got on 2026-12-23.
+                (answer(401, json!({ "detail": "Invalid API token" })), Refused, "Invalid API token"),
+            ],
+        )
+        .await;
     }
 }

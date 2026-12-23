@@ -293,7 +293,7 @@ mod model3d_completion_contract_tests {
     use crate::proxy::router::ProxyRouter;
     use crate::proxy::storage::LocalStore;
     use crate::providers::{
-        HealthCheckResult, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult,
+        KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult,
         Model3dProvider, ProviderError, ProviderInstanceConfig,
     };
 
@@ -357,8 +357,8 @@ mod model3d_completion_contract_tests {
             ))
         }
 
-        async fn health_check(&self) -> HealthCheckResult {
-            HealthCheckResult { healthy: true, message: "ok".into(), latency_ms: Some(0) }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
         }
     }
 

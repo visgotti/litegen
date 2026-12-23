@@ -7,24 +7,32 @@
 //   node smoke.mjs                     connect, list tools, call list_models
 //                                      (get_my_limits on /admin/mcp)
 //   node smoke.mjs --generate <model>  also call generate_image with <model>
+//   node smoke.mjs --edit <model> <image file>
+//                                      also send the file with create_upload and
+//                                      call generate_image with it as the reference
 //
 // Exits 0 when every step succeeds, 1 on any failure.
 
+import { readFile } from "node:fs/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 const DEFAULT_URL = "http://127.0.0.1:4000/mcp";
 const PROMPT = "A red lighthouse on a cliff at dusk";
 const GENERATE_TIMEOUT_MS = 600_000;
-const USAGE = "usage: node smoke.mjs [--generate <image model id>]";
+const USAGE = "usage: node smoke.mjs [--generate <image model id>] [--edit <image model id> <image file>]";
 
 function parseArgs(argv) {
-  const args = { generate: null };
+  const args = { generate: null, edit: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--generate") {
       args.generate = argv[++i];
       if (!args.generate || args.generate.startsWith("--")) throw new Error(`--generate needs a model id\n${USAGE}`);
+    } else if (arg === "--edit") {
+      const [model, file] = [argv[++i], argv[++i]];
+      if (!model || !file || model.startsWith("--") || file.startsWith("--")) throw new Error(`--edit needs a model id and an image file\n${USAGE}`);
+      args.edit = { model, file };
     } else if (arg === "--help" || arg === "-h") {
       console.log(USAGE);
       process.exit(0);
@@ -46,6 +54,31 @@ async function call(client, name, args, options) {
   const result = await client.callTool({ name, arguments: args }, undefined, options);
   if (result.isError) throw new Error(`${name} returned a tool error: ${textOf(result)}`);
   return result;
+}
+
+// Calls generate_image and prints what it made.
+async function generate(client, input) {
+  // Some image models take minutes; the SDK's default request timeout is 60 s.
+  const generated = await call(client, "generate_image", input, { timeout: GENERATE_TIMEOUT_MS });
+  // Images come back as URLs, or inline as b64_json when the server stores them inline.
+  const images = generated.structuredContent?.data ?? [];
+  const previews = generated.content.filter((block) => block.type === "image").length;
+  if (images.length === 0) throw new Error(`generate_image returned no images: ${textOf(generated).slice(0, 300)}`);
+  console.log(`generated  ${images.length} image(s) with ${input.model}, ${previews} preview(s)`);
+  for (const { url: imageUrl } of images) {
+    if (imageUrl) console.log(`           ${imageUrl.length > 120 ? `${imageUrl.slice(0, 117)}...` : imageUrl}`);
+  }
+}
+
+// Sends a file from this machine through a one-use link, as an agent with a
+// shell does with curl, and answers with the reference to pass.
+async function upload(client, file) {
+  const link = (await call(client, "create_upload", {})).structuredContent;
+  const sent = await fetch(link.upload_url, { method: "PUT", body: await readFile(file) });
+  const answer = await sent.json().catch(() => ({}));
+  if (!sent.ok) throw new Error(`the upload was refused (${sent.status}): ${answer.error?.message ?? ""}`);
+  console.log(`uploaded   ${file}: ${answer.kind}, ${answer.width}x${answer.height}, kept until ${answer.expires_at}`);
+  return answer.reference;
 }
 
 async function main() {
@@ -80,18 +113,12 @@ async function main() {
       throw new Error("the endpoint lists neither list_models nor get_my_limits");
     }
 
-    if (args.generate) {
-      if (!names.has("generate_image")) throw new Error("--generate needs generate_image, which this endpoint does not list for this key");
-      // Some image models take minutes; the SDK's default request timeout is 60 s.
-      const generated = await call(client, "generate_image", { model: args.generate, prompt: PROMPT }, { timeout: GENERATE_TIMEOUT_MS });
-      // Images come back as URLs, or inline as b64_json when the server stores them inline.
-      const images = generated.structuredContent?.data ?? [];
-      const previews = generated.content.filter((block) => block.type === "image").length;
-      if (images.length === 0) throw new Error(`generate_image returned no images: ${textOf(generated).slice(0, 300)}`);
-      console.log(`generated  ${images.length} image(s) with ${args.generate}, ${previews} preview(s)`);
-      for (const { url: imageUrl } of images) {
-        if (imageUrl) console.log(`           ${imageUrl.length > 120 ? `${imageUrl.slice(0, 117)}...` : imageUrl}`);
-      }
+    if ((args.generate || args.edit) && !names.has("generate_image")) {
+      throw new Error("--generate and --edit need generate_image, which this endpoint does not list for this key");
+    }
+    if (args.generate) await generate(client, { model: args.generate, prompt: PROMPT });
+    if (args.edit) {
+      await generate(client, { model: args.edit.model, prompt: PROMPT, reference_images: [await upload(client, args.edit.file)] });
     }
   } finally {
     await client.close();

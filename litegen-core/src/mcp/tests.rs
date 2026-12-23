@@ -46,8 +46,8 @@ fn every_openapi_operation_is_a_tool_or_excluded() {
     let mut stale: Vec<_> = listed.difference(&ops).collect();
     stale.sort();
     assert!(stale.is_empty(), "catalog rows naming operations the API does not have: {stale:?}");
-    assert_eq!(TOOLS.len(), 124);
-    assert_eq!(EXCLUDED.len(), 26);
+    assert_eq!(TOOLS.len(), 125);
+    assert_eq!(EXCLUDED.len(), 27);
 }
 
 fn portable_tool_name(name: &str) -> bool {
@@ -216,7 +216,7 @@ async fn members_and_viewers_see_only_what_their_role_allows() {
     let viewer = ai(oauth(Role::Viewer, &[Scope::Generate, Scope::Read]));
     for tool in [
         "generate_image", "estimate_image_cost", "segment_image", "generate_video", "get_video_status",
-        "generate_3d_model", "get_3d_model_status", "convert_3d_model", "delete_generation", "revoke_generation_links",
+        "generate_3d_model", "get_3d_model_status", "convert_3d_model", "delete_generation", "revoke_generation_links", "create_upload",
     ] {
         assert!(!sees(&viewer, &hosted, tool), "a viewer sees {tool}");
     }
@@ -622,8 +622,9 @@ fn a_model_is_listed_by_what_an_agent_chooses_by() {
     let mut list = json!({ "object": "list", "data": vec![model; 100] });
     crate::mcp::content::summarize_models(&mut list);
     let first = &list["data"][0];
-    assert_eq!((first["id"].as_str(), first["task"].as_str(), first["base_cost_usd"].as_f64()), (Some("a/b"), Some("generate"), Some(0.04)), "{first}");
+    assert_eq!((first["id"].as_str(), first["base_cost_usd"].as_f64()), (Some("a/b"), Some(0.04)), "{first}");
     assert!(first.get("capabilities").is_none() && first.get("pricing").is_none(), "{first}");
+    assert!(first.get("task").is_none() && first.get("status").is_none() && first.get("is_available").is_none(), "what most say goes unsaid: {first}");
     assert!(list["_compact"].as_str().unwrap().contains("get_model"));
 
     // Too long still: the descriptions go before any model does, and in a
@@ -632,11 +633,18 @@ fn a_model_is_listed_by_what_an_agent_chooses_by() {
     assert_eq!(fitted["data"].as_array().unwrap().len(), 100);
     assert!(fitted["data"][0].get("description").is_none() && fitted["data"][0]["tags"].is_array() && fitted.get("_truncated").is_none());
     let long = json!({ "id": "a-long-provider/a-model-with-a-long-name-2.6", "name": "A Model With a Long Name 2.6", "provider": "a-long-provider", "media_type": "image",
-        "status": "active", "is_available": false, "tags": ["image", "text-to-image", "image-to-image"], "task": "generate", "base_cost_usd": 0.0435 });
-    let fitted = fit("list_models", json!({ "object": "list", "data": vec![long; 600] }), 100_000);
+        "status": "deprecated", "is_available": false, "tags": ["image", "text-to-image", "image-to-image"], "task": "extend", "base_cost_usd": 0.0435 });
+    let fitted = fit("list_models", json!({ "object": "list", "data": vec![long.clone(); 600] }), 100_000);
     assert_eq!(fitted["data"].as_array().unwrap().len(), 600, "every model is still listed");
     let first = &fitted["data"][0];
-    assert!(first["id"].is_string() && first["is_available"].is_boolean() && first["base_cost_usd"].is_number() && first["media_type"].is_string(), "{first}");
+    assert!(first["id"].is_string() && first["is_available"] == false && first["base_cost_usd"].is_number() && first["media_type"].is_string(), "{first}");
+    assert_eq!((first["status"].as_str(), first["task"].as_str()), (Some("deprecated"), Some("extend")), "what sets a model apart stays: {first}");
+
+    // An agent's client shows about 50,000 characters, so a list that can fit
+    // that does; one that can't keeps what 100,000 has room for.
+    let of = |n: usize| fit("list_models", json!({ "object": "list", "data": vec![long.clone(); n] }), 100_000);
+    assert!(of(150).to_string().len() <= 45_000 && of(150)["data"][0]["tags"].is_array(), "{}", of(150)["data"][0]);
+    assert!(of(400).to_string().len() > 45_000 && of(400)["data"][0]["name"].is_string(), "{}", of(400)["data"][0]);
 }
 
 /// `fetch_image` checks a preview URL with `validate_public_url` and then

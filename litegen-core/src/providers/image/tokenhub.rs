@@ -5,10 +5,11 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
 
@@ -19,6 +20,13 @@ use crate::types::*;
 /// @see <https://cloud.tencent.com/document/product/1823/135745>
 ///   Verbatim: "接口： POST https://tokenhub.tencentmaas.com/v1/wand/hunyuan-image/v35-generation"
 pub(crate) const TOKENHUB_API_BASE: &str = "https://tokenhub.tencentmaas.com/v1";
+
+/// TokenHub's free question about a key: the models it serves.
+/// @see <https://cloud.tencent.com/document/product/1823/130078> (2026-12-23) — `GET /v1/models`, Verbatim: "未携带认证信息或
+///   API KEY 无效时，接口将返回 HTTP 401 错误", which a made-up key got, code 401002 (2026-12-23)
+/// @see <https://cloud.tencent.com/document/product/1823/131595> (2026-12-23) — a 402 is an account that can't pay (403004
+///   "in arrears"), a 403 one that is blocked or an address off the key's allowlist
+pub(crate) const KEY_QUESTION: Question = Question::get("TokenHub", "/models", |_| None);
 
 /// The endpoint and wire `model` of a TokenHub image row; `None` for any id
 /// the catalog does not carry (never a default model: a typo would bill as
@@ -905,11 +913,8 @@ impl ImageProvider for TokenHubImageProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult { healthy: false, message: "TokenHub provider not configured".into(), latency_ms: None };
-        }
-        HealthCheckResult { healthy: true, message: "TokenHub provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -1699,5 +1704,37 @@ mod tests {
         assert!(body.get("size").is_none(), "{body}");
         assert_eq!(body["footnote"], "litegen");
         assert_eq!(body["use_search_tool"], json!({ "value": true }));
+    }
+
+    /// TokenHub's three adapters check a key by listing the models: "未携带认证信息或
+    /// API KEY 无效时，接口将返回 HTTP 401 错误".
+    /// @see <https://cloud.tencent.com/document/product/1823/130078> (2026-12-23) — `GET /v1/models`
+    /// @see <https://cloud.tencent.com/document/product/1823/131595> (2026-12-23) — the error codes
+    #[tokio::test]
+    async fn a_key_is_checked_by_listing_models() {
+        use crate::providers::key_check::testing::{answer, image, mesh, reads, video};
+        use crate::providers::KeyVerdict::*;
+        let error = |code: &str, message: &str| json!({ "error": { "type": "gateway_error", "code": code, "message": message, "request_id": "r" } });
+        reads(
+            &[
+                image::<TokenHubImageProvider>(),
+                video::<crate::providers::video::tokenhub::TokenHubVideoProvider>(),
+                mesh::<crate::providers::model3d::tokenhub::TokenHubModel3dProvider>(),
+            ],
+            "GET /models",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, json!({ "object": "list", "data": [{ "id": "hy4", "object": "model", "name": "hy4", "created": 1783267200, "status": "online" }] })), Accepted, ""),
+                // What a made-up key got on 2026-12-23.
+                (
+                    answer(401, json!({ "error": { "type": "authentication_error", "code": "401002", "message": "The API Key does not exist or signature verification failed. Please check whether the API Key is correct. See: https://console.cloud.tencent.com/tokenhub/apikey", "message_zh": "API Key 不存在或签名校验失败，请检查 API Key 是否正确，查看链接：https://console.cloud.tencent.com/tokenhub/apikey", "source": "gateway", "request_id": "r" } })),
+                    Refused,
+                    "The API Key does not exist",
+                ),
+                (answer(402, error("403004", "The account associated with the API Key is in arrears")), Accepted, "no credit"),
+                (answer(403, error("403005", "Source IP 203.0.113.9 is not in the API Key allowlist.")), Refused, "allowlist"),
+            ],
+        )
+        .await;
     }
 }

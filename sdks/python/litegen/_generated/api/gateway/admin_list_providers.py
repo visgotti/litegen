@@ -52,6 +52,8 @@ def sync_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, ProviderConfigListResponse]]:
     """GET /v1/admin/providers — Every provider adapter with its effective config. Secrets are masked.
+    A config stored for a provider this version no longer has is listed too, with no `modalities`,
+    so it can be deleted.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -75,6 +77,8 @@ def sync(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, ProviderConfigListResponse]]:
     """GET /v1/admin/providers — Every provider adapter with its effective config. Secrets are masked.
+    A config stored for a provider this version no longer has is listed too, with no `modalities`,
+    so it can be deleted.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -94,6 +98,8 @@ async def asyncio_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, ProviderConfigListResponse]]:
     """GET /v1/admin/providers — Every provider adapter with its effective config. Secrets are masked.
+    A config stored for a provider this version no longer has is listed too, with no `modalities`,
+    so it can be deleted.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -115,6 +121,8 @@ async def asyncio(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, ProviderConfigListResponse]]:
     """GET /v1/admin/providers — Every provider adapter with its effective config. Secrets are masked.
+    A config stored for a provider this version no longer has is listed too, with no `modalities`,
+    so it can be deleted.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

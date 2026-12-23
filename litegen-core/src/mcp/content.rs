@@ -52,15 +52,20 @@ pub async fn to_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, arg
     let mut parsed: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
     let sources = if wants_previews(spec, args) { image_sources(name, &parsed) } else { Vec::new() };
     let files = inline_files(shared, caller, name, &mut parsed).await;
-    if name == "list_models" {
-        summarize_models(&mut parsed);
+    match name {
+        "list_models" => summarize_models(&mut parsed),
+        "create_upload" => say_how_to_send(&mut parsed),
+        _ => {}
     }
     let nothing_usable = name == "list_models"
         && args.get("all").and_then(Value::as_bool) != Some(true)
         && parsed["data"].as_array().is_some_and(Vec::is_empty);
     let mut result = shaped_json(spec, reply, Some(parsed));
     if nothing_usable {
-        result.content.push(ContentBlock::text(NOTHING_USABLE));
+        note(&mut result, NOTHING_USABLE);
+    }
+    if name == "create_upload" {
+        note(&mut result, AFTER_AN_UPLOAD_LINK);
     }
     if let Some(value) = &result.structured_content {
         result.content.extend(links(name, value));
@@ -79,6 +84,36 @@ fn names_an_own_file(shared: &McpShared, args: &JsonObject) -> bool {
 }
 
 const OWN_FILE_BY_ID: &str = "A reference image is a file LiteGen made: give its generation id instead of its URL, as {\"type\": \"generation\", \"value\": \"litegen-img-…\"}.";
+
+/// Add to a new upload link the command that sends the file, whole but for
+/// its path, and the reference to pass after.
+fn say_how_to_send(link: &mut Value) {
+    let (Some(id), Some(url)) = (link["id"].as_str(), link["upload_url"].as_str()) else { return };
+    let (command, reference) = (format!("curl --fail-with-body -T 'FILE' '{url}'"), json!({ "type": "upload", "value": id }));
+    link["command"] = json!(command);
+    link["reference"] = reference;
+}
+
+const AFTER_AN_UPLOAD_LINK: &str = "Within 15 minutes, run command in a shell on the machine that has the file, with its path for FILE. Then pass reference in reference_images, with a role, or as source_video or source_model, with its format; segment_image takes the id as image_upload_id. If you have no shell, give the user the command, or ask for a public URL.";
+
+/// Say something beside a result's data. It goes into the data, as `_notes`,
+/// and so into both copies of the result. A text block of its own would be
+/// lost: Claude Code shows the model the structured copy and leaves out the
+/// text (2.1.357, 2026-12-23); others show the text alone.
+pub fn note(result: &mut CallToolResult, text: impl Into<String>) {
+    let text = text.into();
+    let Some(Value::Object(data)) = &mut result.structured_content else {
+        result.content.push(ContentBlock::text(text));
+        return;
+    };
+    if let Value::Array(notes) = data.entry("_notes").or_insert_with(|| json!([])) {
+        notes.push(json!(text));
+    }
+    // The first block is the data as text.
+    if let Some(copy) = result.content.first_mut() {
+        *copy = ContentBlock::text(Value::Object(data.clone()).to_string());
+    }
+}
 
 fn is_health_report(reply: &HttpReply) -> bool {
     serde_json::from_slice::<Value>(&reply.body).is_ok_and(|body| body["providers"].is_array())
@@ -103,10 +138,11 @@ fn shaped_json(spec: &ToolSpec, reply: &HttpReply, body: Option<Value>) -> CallT
     };
     redact_base64(&mut value);
     let value = fit(spec.def.name, value, MAX_TEXT_CHARS);
-    let mut content = vec![ContentBlock::text(value.to_string())];
-    content.extend(notes(reply).into_iter().map(ContentBlock::text));
-    let mut result = CallToolResult::success(content);
+    let mut result = CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
     result.structured_content = Some(value);
+    for said in notes(reply) {
+        note(&mut result, said);
+    }
     result
 }
 
@@ -167,21 +203,29 @@ fn content_type(reply: &HttpReply) -> Option<String> {
 // ─── Size ─────────────────────────────────────────────────────────────────────
 
 /// What `list_models` keeps of each model's own fields.
-const MODEL_SUMMARY_FIELDS: [&str; 9] = ["id", "name", "description", "provider", "media_type", "status", "replaced_by", "is_available", "tags"];
+const MODEL_SUMMARY_FIELDS: [&str; 10] = ["id", "name", "description", "provider", "media_type", "task", "status", "replaced_by", "is_available", "tags"];
 
 /// Cut each model of a `list_models` answer to what an agent chooses by, its
 /// task and price among it. A whole entry is about 2,000 characters, most of
-/// them capabilities `get_model` serves.
+/// them capabilities `get_model` serves. What nearly every model says is said
+/// once, in `_compact`.
 pub fn summarize_models(list: &mut Value) {
     let Some(models) = list.get_mut("data").and_then(Value::as_array_mut) else { return };
     for model in models.iter_mut() {
         let (task, price) = (model["capabilities"]["task"].take(), model["pricing"]["base_cost_usd"].take());
         let Value::Object(fields) = model else { continue };
-        fields.retain(|k, v| MODEL_SUMMARY_FIELDS.contains(&k.as_str()) && !v.is_null() && v != "");
         fields.insert("task".into(), task);
+        fields.retain(|k, v| {
+            let usual = matches!((k.as_str(), &*v), ("task", Value::String(t)) if t == "generate")
+                || matches!((k.as_str(), &*v), ("status", Value::String(s)) if s == "active")
+                || (k == "is_available" && *v == true);
+            MODEL_SUMMARY_FIELDS.contains(&k.as_str()) && !usual && !v.is_null() && v != ""
+        });
         fields.insert("base_cost_usd".into(), price);
     }
-    list["_compact"] = json!("Each model is a summary, with the price of its default request. get_model has a model's parameters, capabilities and price rules.");
+    list["_compact"] = json!(
+        "Each model is a summary, with the price in USD of its default request. It generates (task), is active (status) and its provider is set up (is_available) unless it says otherwise. get_model has a model's parameters, capabilities and price rules."
+    );
 }
 
 fn chars(value: &Value) -> usize {
@@ -192,25 +236,47 @@ fn chars(value: &Value) -> usize {
 /// a model that isn't listed is one the agent doesn't know exists.
 const MODEL_FIELDS_DROPPED: [&str; 4] = ["description", "tags", "name", "provider"];
 
-/// Keep a result under `max_chars` of JSON. `list_models` first gives up
-/// [`MODEL_FIELDS_DROPPED`]; then the result's main list is halved until it
-/// fits, and `_truncated` says how many entries are shown and how to ask for
-/// fewer.
-pub fn fit(tool: &str, mut value: Value, max_chars: usize) -> Value {
-    if chars(&value) <= max_chars {
-        return value;
+/// What a model list aims to stay under. Every generation starts with one, and
+/// Claude Code saves a result over 50,000 characters to a file instead of
+/// showing it.
+const MODEL_LIST_CHARS: usize = 45_000;
+
+/// `list`, giving up as few of [`MODEL_FIELDS_DROPPED`] as get it under
+/// `max_chars`, or all of them where that isn't enough.
+fn shorter_models(mut list: Value, max_chars: usize) -> Value {
+    if chars(&list) <= max_chars {
+        return list;
     }
-    if tool == "list_models" {
-        for dropped in MODEL_FIELDS_DROPPED {
-            for model in value.get_mut("data").and_then(Value::as_array_mut).into_iter().flatten() {
-                if let Value::Object(fields) = model {
-                    fields.remove(dropped);
-                }
-            }
-            if chars(&value) <= max_chars {
-                return value;
+    if let Some(Value::String(note)) = list.get_mut("_compact") {
+        note.push_str(" To see more of each, ask for one media_type or one provider.");
+    }
+    for dropped in MODEL_FIELDS_DROPPED {
+        for model in list.get_mut("data").and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Value::Object(fields) = model {
+                fields.remove(dropped);
             }
         }
+        if chars(&list) <= max_chars {
+            break;
+        }
+    }
+    list
+}
+
+/// Keep a result under `max_chars` of JSON. `list_models` first says less
+/// about each model, to fit [`MODEL_LIST_CHARS`] if it can; then the result's
+/// main list is halved until it fits, and `_truncated` says how many entries
+/// are shown and how to ask for fewer.
+pub fn fit(tool: &str, mut value: Value, max_chars: usize) -> Value {
+    if tool == "list_models" {
+        let short = shorter_models(value.clone(), MODEL_LIST_CHARS.min(max_chars));
+        if chars(&short) <= MODEL_LIST_CHARS.min(max_chars) {
+            return short;
+        }
+        value = shorter_models(value, max_chars);
+    }
+    if chars(&value) <= max_chars {
+        return value;
     }
 
     let Some(key) = main_list(&value) else { return value };

@@ -1,0 +1,115 @@
+models: happywan, happywan-prime, happywan-prime-us
+model `string` (Required)
+- `happywan`: The standard version.
+- `happywan-prime`: The fast version, which completes tasks faster, has the same capabilities as the standard version, and additionally supports 4K resolution and HDR dynamic range output.
+- `happywan-prime-us`: The fast version, which completes tasks faster and has the same capabilities as the standard version.
+input `object` (Required)
+The basic input information. At least one of `prompt` or `media` is required.
+prompt `string` (Conditionally required)
+The text prompt that describes the video to generate. The maximum length is 25,000 characters. Each Chinese character or letter counts as one character. Any excess characters are automatically truncated.
+Supports English and Chinese. At least one of `prompt` or `media` is required. In All-in-One reference mode, use "Image 1", "Video 1", "Audio 1", and similar references to identify media assets in the `media` array by their order.
+media `array` (Conditionally required)
+An array of media assets. Supports images, videos, and audio. At least one of `media` or `prompt` is required.
+- Each element is a media object with `type` and `url` fields.
+- The first `reference_image` is "Image 1", the second is "Image 2", and so on.
+- The first `reference_video` is "Video 1", the second is "Video 2", and so on.
+- The first `reference_audio` is "Audio 1", the second is "Audio 2", and so on.
+type `string` (Required)
+- `first_frame`: The first-frame image. At most one image, used strictly as the first frame of the video.
+- `last_frame`: The last-frame image. At most one image, used strictly as the last frame of the video.
+- `reference_image`: A reference image. Up to 50 images.
+- `reference_video`: A reference video. Up to 10 clips with a total duration of no more than 45 seconds.
+- `reference_audio`: Reference audio. Up to 10 clips with a total duration of no more than 45 seconds.
+For rules and restrictions on combining different `type` values, see Media combinations.
+url `string` (Required)
+The media asset URL or Base64-encoded data.
+The reference image URL or Base64-encoded data.
+- Resolution: [240, 8000] pixels per side.
+- Aspect ratio: No more than 8:1.
+- File size: No more than 30 MB. Do not use Base64 encoding for large files.
+1. Public URL:
+2. Temporary URL:
+3. Base64-encoded image string:
+- Format: `data:{MIME_type};base64,{base64_data}`.
+- Formats: mp4 and mov.
+- mp4: H.264/AVC or H.265/HEVC video encoding; AAC or MP3 audio encoding.
+- mov: H.264/AVC or H.265/HEVC video encoding; AAC, MP3, or PCM audio encoding.
+- Duration: [2, 45] seconds per clip, with a total duration of no more than 45 seconds.
+- Frame rate: [24, 60] fps. Variable frame rate (VFR) videos are supported, provided the average frame rate is within [24, 60].
+- Resolution: [240, 4096] pixels per side.
+- Aspect ratio: No more than 8:1.
+- File size: No more than 200 MB per file.
+1. Public URL: Supports HTTP and HTTPS. Example: `https://xxx/xxx.mp4`.
+2. Temporary URL: Supports the OSS protocol. First, upload a file to obtain a temporary URL. Example: `oss://dashscope-instant/xxx/xxx.mp4`.
+The reference audio URL or Base64-encoded data.
+- Formats: wav and mp3.
+- Duration: [2, 45] seconds per clip, with a total duration of no more than 45 seconds.
+- File size: No more than 15 MB per file.
+1. Public URL: Supports HTTP and HTTPS. Example: `https://xxx/xxx.mp3`.
+2. Temporary URL: Supports the OSS protocol. First, upload a file to obtain a temporary URL. Example: `oss://dashscope-instant/xxx/xxx.mp3`.
+3. Base64-encoded audio string:
+- Format: `data:{MIME_type};base64,{base64_data}`.
+parameters `object` (Optional)
+reference_task_type `string` (Optional)
+The video generation task type. Defaults to `auto`. Valid values:
+- `auto`: The model automatically determines the task type from the input assets.
+- `reference`: A reference-to-video task. No special restrictions apply to `ratio` or `duration`.
+- `edit`: A video editing task. `ratio` must be `adaptive`, and `duration` must be `-1`.
+- `extend`: A video extension task. Only video input is allowed. `ratio` must be `adaptive`, and `media.type` must be `reference_video`.
+For text-to-video and image-to-video tasks, `reference_task_type` must be `auto`.
+resolution `string` (Optional)
+The resolution level of the generated video. Defaults to `1080P`. Valid values:
+- `1080P`
+- `720P`
+- `480P`
+- `4K`
+`4K` is supported only by `happywan-prime`. Passing `4K` to the standard version `happywan` returns an error. 4K videos use 10bit color depth with H.265/HEVC encoding.
+dynamic_range `string` (Optional)
+The dynamic range of the generated video. Defaults to `sdr`. Valid values:
+- `sdr`: Standard dynamic range.
+- `hdr`: High dynamic range.
+You can select `hdr` only when `resolution` is set to `4K`.
+ratio `string` (Optional)
+The aspect ratio of the generated video. Defaults to `adaptive`. Valid values:
+- `adaptive`: Automatically recommends a suitable aspect ratio based on the input media aspect ratio and intent.
+- `21:9`
+- `16:9`
+- `4:3`
+- `1:1`
+- `3:4`
+- `9:16`
+- `UHD`: For 4K resolution only, corresponding to a 16:9 frame.
+- `DCI`: For 4K resolution only, corresponding to a 17:9 frame.
+- For video editing and extension tasks, `ratio` must be `adaptive`.
+- `UHD` and `DCI` can be selected only when `resolution` is set to `4K`. At 4K resolution, both `UHD` and `16:9` produce a 16:9 video.
+- Image-to-video tasks do not support UHD 4K or DCI 4K output.
+duration `integer` (Optional)
+The duration of the generated video in seconds. Defaults to `-1`. When you specify a duration, use an integer within [2, 45].
+Set to `-1` to enable intelligent duration mode. The model automatically determines the video duration from `prompt` and the media assets. The duration is also within [2, 45] seconds.
+- For video editing tasks, `duration` must be `-1`. The output duration may be a non-integer number of seconds and slightly shorter than the input video, with a difference of approximately 0.2 seconds.
+- For one-direction extension (before or after the input video), the output contains only the extended segment, and `duration` specifies the duration of that segment. Both the input video and the output extended segment are billed.
+- For bidirectional extension (extending both before and after the input video at the same time), the output contains the full clip, and `duration` specifies the total duration of the extended segments plus the input video. Both the input video and the output full clip are billed.
+audio `boolean` (Optional)
+Whether the output video contains audio. Defaults to `true`. Valid values:
+- `true`: The output video contains sound.
+- `false`: The output video has no audio track.
+return_last_frame `boolean` (Optional)
+Whether to return the last-frame image of the generated video. Defaults to `false`. Valid values:
+- `true`: Returns a JPEG last-frame image with the same pixel dimensions as the generated video and no watermark.
+- `false`: Does not return the last-frame image.
+output_format `string` (Optional)
+The output video format. Defaults to `mp4`. Valid values:
+- `mp4`
+- `mov`
+When `resolution` is set to `4K`, `output_format` must be set to `mp4`; `mov` is not supported yet.
+watermark `boolean` (Optional)
+Whether to add a watermark. Defaults to `false`. Valid values:
+- `true`: Adds a watermark.
+- `false`: Does not add a watermark.
+Generate a video using only `prompt`, without media files. Set `reference_task_type` to `auto`.
+Use `first_frame` to specify the first frame of the video. Set `reference_task_type` to `auto` and `ratio` to `adaptive`.
+Use `last_frame` to specify the last frame of the video. Set `reference_task_type` to `auto` and `ratio` to `adaptive`.
+Use `first_frame` and `last_frame` to specify the first and last frames. Set `reference_task_type` to `auto` and `ratio` to `adaptive`.
+Combine reference images and a video, and describe the generation intent using asset numbers. Set `reference_task_type` to `reference`.
+Provide the video to edit. Set `reference_task_type` to `edit`, `ratio` to `adaptive`, and `duration` to `-1`.
+Provide the original video and specify the extension direction in the prompt. Set `reference_task_type` to `extend` and `ratio` to `adaptive`.

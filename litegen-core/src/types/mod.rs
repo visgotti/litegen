@@ -261,11 +261,13 @@ pub enum ImageBackground {
 pub struct ReferenceImage {
     /// Where the image comes from. `generation`: a stored litegen image, by its
     /// generation id; this is how to edit or animate one litegen just made.
-    /// `url`: a public http(s) URL. `base64`: the image itself. `blob`: a part
-    /// of a multipart request.
+    /// `upload`: a file you sent to a `POST /v1/uploads` link, by the upload's
+    /// id. `url`: a public http(s) URL. `base64`: the image itself. `blob`: a
+    /// part of a multipart request.
     #[serde(rename = "type")]
     pub kind: RefImageKind,
-    /// The generation id, URL, base64 data or part name that `type` says it is.
+    /// The generation id, upload id, URL, base64 data or part name that `type`
+    /// says it is.
     pub value: String,
     /// What the model uses the image for, such as `init` (the image to edit),
     /// `mask` or `first_frame`: one of the model's `ref_inputs.roles`. Left
@@ -287,6 +289,8 @@ pub enum RefImageKind {
     /// A stored litegen image generation's id: litegen reads the image back,
     /// after the same access check `GET /v1/generations/{id}` makes.
     Generation,
+    /// An upload's id (`POST /v1/uploads`), of the caller's own app.
+    Upload,
 }
 
 fn default_n() -> u32 { 1 }
@@ -1282,19 +1286,44 @@ pub struct Model3dGenerationRequest {
 }
 
 /// Where an operation's input comes from: a stored litegen generation, or a
-/// file of your own.
+/// file of your own (an upload, a URL or its bytes).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SourceRef {
     #[serde(rename = "type")]
     pub kind: SourceKind,
-    /// The generation id, the URL, or the base64 bytes (a `data:` URI prefix
-    /// is allowed).
+    /// The generation id, the upload id, the URL, or the base64 bytes (a
+    /// `data:` URI prefix is allowed).
     pub value: String,
-    /// The container, from the `Model3dFormat` vocabulary. Required for `url`
-    /// and `base64`; a generation's is known.
+    /// The container: a clip's (`mp4`) or a mesh's (`glb`). Required for
+    /// `upload`, `url` and `base64`; a generation's is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Model3dFormat>)]
+    #[schema(value_type = Option<SourceFormat>)]
     pub format: Option<String>,
+}
+
+/// A source file's container: any mesh format, or a clip's. The model says
+/// which it takes (`params.source_model`, `params.source_video`).
+// The document's type for `SourceRef::format`, which is read as text so that
+// a refusal can name what the model takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceFormat {
+    Glb,
+    Gltf,
+    Obj,
+    Stl,
+    Ply,
+    Fbx,
+    Usdz,
+    Usda,
+    Usdc,
+    #[serde(rename = "3mf")]
+    ThreeMf,
+    Dae,
+    Mp4,
+    Mov,
+    Webm,
+    Gif,
 }
 
 /// How a `SourceRef`'s `value` is to be read.
@@ -1307,6 +1336,80 @@ pub enum SourceKind {
     Url,
     /// The file's bytes, base64-encoded.
     Base64,
+    /// An upload's id (`POST /v1/uploads`), of the caller's own app.
+    Upload,
+}
+
+/// A link that takes one file from your machine (`POST /v1/uploads`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UploadLink {
+    /// The upload's id: what a reference of `type` `upload` names once the
+    /// file has been sent.
+    pub id: String,
+    /// Always `upload`.
+    pub object: String,
+    /// `PUT` the file here, raw: no JSON, base64 or multipart, and no
+    /// `Authorization` header. The link is its own permission and takes one
+    /// file. `curl -T photo.png "<upload_url>"` does it.
+    pub upload_url: String,
+    /// When the link stops working: 15 minutes after it was made.
+    pub upload_url_expires_at: chrono::DateTime<chrono::Utc>,
+    /// The largest file it takes. An image may be at most 20 MiB.
+    pub max_bytes: u64,
+}
+
+/// A file litegen received through an upload link.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Upload {
+    pub id: String,
+    /// Always `upload`.
+    pub object: String,
+    /// What the file's first bytes say it is.
+    pub kind: UploadKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// Its container (`png`, `mp4`, `glb`, …) when litegen can tell. A mesh as
+    /// text (`obj`, `stl`, `gltf`, `dae`) can't be told apart: name its
+    /// `format` yourself where you use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    pub size_bytes: u64,
+    /// An image's width in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// An image's height in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// When litegen deletes the file: 24 hours after it arrived.
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    /// Pass this as an entry of `reference_images` (add a `role`), or as
+    /// `source_video` or `source_model`.
+    pub reference: UploadReference,
+}
+
+/// What an uploaded file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadKind {
+    Image,
+    Video,
+    Model3d,
+    /// Nothing litegen recognises by its first bytes, such as a mesh as text.
+    Unknown,
+}
+
+/// How to name an upload as an input.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UploadReference {
+    /// Always `upload`.
+    #[serde(rename = "type")]
+    pub kind: SourceKind,
+    /// The upload's id.
+    pub value: String,
+    /// A clip's or a mesh's container, which a source names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<SourceFormat>)]
+    pub format: Option<String>,
 }
 
 /// What a `Model3dAsset` is.
@@ -1968,7 +2071,7 @@ pub struct CostEstimate {
 /// Configuration for a provider deployment.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProviderConfig {
-    /// Provider name (e.g. "openai", "stability", "replicate").
+    /// Provider name (e.g. "openai", "recraft", "replicate").
     pub provider: String,
     /// API key(s) with optional weights.
     pub api_keys: Vec<ApiKeyEntry>,
@@ -2147,7 +2250,12 @@ pub struct ProviderHealth {
     /// What this entry checked: `image`, `video` or `model3d`. A provider
     /// that serves several has one entry for each.
     pub modality: MediaType,
+    /// Whether the vendor took the gateway's key (`key` is `accepted`).
     pub healthy: bool,
+    /// What the vendor said about the key. `unknown`: it couldn't be asked, or
+    /// didn't say (an outage, a timeout, a proxy that doesn't route the
+    /// check), so the key may well be good.
+    pub key: crate::providers::key_check::KeyVerdict,
     pub message: Option<String>,
     pub latency_ms: Option<u64>,
     pub last_checked: Option<chrono::DateTime<chrono::Utc>>,

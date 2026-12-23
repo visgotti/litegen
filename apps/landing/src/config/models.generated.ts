@@ -179,6 +179,2412 @@ export interface ModelEntry {
 
 export const MODELS: ModelEntry[] = [
   {
+    "id": "alibaba/happyhorse-1.1",
+    "provider": "alibaba",
+    "displayName": "HappyHorse 1.1",
+    "description": "Alibaba's HappyHorse 1.1 makes video with sound from text, from a first frame, or from up to 9 reference images; 3 to 15 s, 480P to 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "4:5",
+      "5:4",
+      "9:21",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "720P",
+          "1080P"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.9,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/happyhorse-text-to-video-api-reference"
+  },
+  {
+    "id": "alibaba/happywan",
+    "provider": "alibaba",
+    "displayName": "HappyWan",
+    "description": "Alibaba's HappyWan makes video with sound from text, from a first and/or last frame, or from up to 50 reference images; 2 to 45 s, 480P to 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 50,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "720P",
+          "1080P"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference"
+  },
+  {
+    "id": "alibaba/happywan-prime",
+    "provider": "alibaba",
+    "displayName": "HappyWan Prime",
+    "description": "Alibaba's HappyWan Prime, the fast HappyWan, makes video with sound from text, from a first and/or last frame, or from up to 50 reference images; 2 to 45 s, 480P to 4K, with HDR at 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 50,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "720P",
+          "1080P",
+          "4K"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.4,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.068
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.51
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.dynamic_range",
+              "is": "eq",
+              "value": "hdr"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.59
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference"
+  },
+  {
+    "id": "alibaba/pixverse-v6",
+    "provider": "alibaba",
+    "displayName": "PixVerse V6 (Alibaba)",
+    "description": "PixVerse V6 through Alibaba makes video from text, from a first frame with or without a last one, or from up to 7 reference images, with sound on request; 1 to 15 s, 360P to 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360P",
+          "540P",
+          "720P",
+          "1080P"
+        ],
+        "default": "540P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.16,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.032
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.023
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360P"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.032
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.054
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.103
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/pixverse-text-to-video-api-reference"
+  },
+  {
+    "id": "alibaba/qwen-image-2.0",
+    "provider": "alibaba",
+    "displayName": "Qwen-Image 2.0",
+    "description": "Alibaba's Qwen-Image 2.0, faster than its Pro version, makes and edits images from a prompt and up to 3 images, at 1K or 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 192,
+      "maxWidth": 5792,
+      "minHeight": 192,
+      "maxHeight": 5792,
+      "multipleOf": 16,
+      "minPixels": 262144,
+      "maxPixels": 4194304,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 500
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.035,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen-image-api"
+  },
+  {
+    "id": "alibaba/qwen-image-2.0-pro",
+    "provider": "alibaba",
+    "displayName": "Qwen-Image 2.0 Pro",
+    "description": "Alibaba's Qwen-Image 2.0 Pro makes and edits images from a prompt and up to 3 images, at 1K or 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 192,
+      "maxWidth": 5792,
+      "minHeight": 192,
+      "maxHeight": 5792,
+      "multipleOf": 16,
+      "minPixels": 262144,
+      "maxPixels": 4194304,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 500
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.075,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen-image-api"
+  },
+  {
+    "id": "alibaba/qwen-image-2.1-pro",
+    "provider": "alibaba",
+    "displayName": "Qwen-Image 2.1 Pro",
+    "description": "Alibaba's Qwen-Image 2.1 Pro makes and edits images from a prompt and up to 10 images, at 1K or 2K, with a transparent background when the prompt asks for one.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 182,
+      "maxWidth": 5792,
+      "minHeight": 182,
+      "maxHeight": 5792,
+      "minPixels": 262144,
+      "maxPixels": 4194304,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "transparent"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference"
+  },
+  {
+    "id": "alibaba/qwen-image-2.1-turbo",
+    "provider": "alibaba",
+    "displayName": "Qwen-Image 2.1 Turbo",
+    "description": "Alibaba's Qwen-Image 2.1 Turbo, the cheapest of the series, makes and edits images from a prompt and up to 10 images, at 1K or 2K, with a transparent background when the prompt asks for one.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 182,
+      "maxWidth": 5792,
+      "minHeight": 182,
+      "maxHeight": 5792,
+      "minPixels": 262144,
+      "maxPixels": 4194304,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.016,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "transparent",
+      "fast"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference"
+  },
+  {
+    "id": "alibaba/qwen-image-3.0",
+    "provider": "alibaba",
+    "displayName": "Qwen-Image 3.0",
+    "description": "Alibaba's Qwen-Image 3.0, the faster model of the pair, makes and edits images with dense layouts and exact text from a prompt and up to 3 images, at 1K or 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 182,
+      "maxWidth": 5792,
+      "minHeight": 182,
+      "maxHeight": 5792,
+      "minPixels": 262144,
+      "maxPixels": 4194304,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference"
+  },
+  {
+    "id": "alibaba/qwen-image-3.0-pro",
+    "provider": "alibaba",
+    "displayName": "Qwen-Image 3.0 Pro",
+    "description": "Alibaba's Qwen-Image 3.0 Pro makes and edits images with dense layouts and small, exact text in many languages, from a prompt and up to 3 images, at 1K or 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 182,
+      "maxWidth": 5792,
+      "minHeight": 182,
+      "maxHeight": 5792,
+      "minPixels": 262144,
+      "maxPixels": 4194304,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.075
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 2.25
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.075
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference"
+  },
+  {
+    "id": "alibaba/vidu-image",
+    "provider": "alibaba",
+    "displayName": "Vidu Image (Alibaba)",
+    "description": "Vidu's image model through Alibaba makes images from text and edits or combines up to 14 images, with exact Chinese and English text, at 1K, 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21",
+      "2:1",
+      "1:2"
+    ],
+    "maxRefImages": 14,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 14
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 1,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.24
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/vidu-image-generation-api-reference"
+  },
+  {
+    "id": "alibaba/viduq2-pro-fast",
+    "provider": "alibaba",
+    "displayName": "Vidu Q2 Pro Fast (Alibaba)",
+    "description": "Vidu Q2 Pro Fast through Alibaba animates a first frame, quickly and cheaply; 1 to 10 s, 720P or 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 10
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720P",
+          "1080P"
+        ],
+        "default": "720P"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.08,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.016
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.032
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/vidu-image-to-video-api-reference"
+  },
+  {
+    "id": "alibaba/viduq3-ad",
+    "provider": "alibaba",
+    "displayName": "Vidu Q3 Ad (Alibaba)",
+    "description": "Vidu Q3 Ad through Alibaba makes advertising clips from 1 to 7 product images and a prompt, cutting between shots, with sound on request; 3 to 15 s, 720P or 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+    ],
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": true,
+        "min": 1,
+        "max": 7
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720P",
+          "1080P"
+        ],
+        "default": "720P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.625,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.125
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.15
+          }
+        }
+      ]
+    },
+    "tags": [
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference"
+  },
+  {
+    "id": "alibaba/viduq3-mix",
+    "provider": "alibaba",
+    "displayName": "Vidu Q3 Mix (Alibaba)",
+    "description": "Vidu Q3 Mix through Alibaba, the general model of its series, makes video from 1 to 7 reference images and a prompt, with sound on request; 1 to 16 s, 540P to 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+    ],
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": true,
+        "min": 1,
+        "max": 7
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 16
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "540P",
+          "720P",
+          "1080P"
+        ],
+        "default": "720P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.145
+          }
+        }
+      ]
+    },
+    "tags": [
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/vidu-reference-to-video-api-reference"
+  },
+  {
+    "id": "alibaba/wan2.7-image",
+    "provider": "alibaba",
+    "displayName": "Wan 2.7 Image",
+    "description": "Alibaba's Wan 2.7 Image, faster than its Pro version, makes images from text and edits or combines up to 9 images, at 1K or 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 272,
+      "maxWidth": 5792,
+      "minHeight": 272,
+      "maxHeight": 5792,
+      "minPixels": 589824,
+      "maxPixels": 4194304,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 9
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference"
+  },
+  {
+    "id": "alibaba/wan2.7-image-pro",
+    "provider": "alibaba",
+    "displayName": "Wan 2.7 Image Pro",
+    "description": "Alibaba's Wan 2.7 Image Pro makes images from text at up to 4K, and edits or combines up to 9 images at up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 272,
+      "maxWidth": 11584,
+      "minHeight": 272,
+      "maxHeight": 11584,
+      "minPixels": 589824,
+      "maxPixels": 16777216,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 9
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.075,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/wan-image-generation-and-editing-api-reference"
+  },
+  {
+    "id": "alibaba/wan2.7-video",
+    "provider": "alibaba",
+    "displayName": "Wan 2.7",
+    "description": "Alibaba's Wan 2.7 makes video with sound from text, from a first frame with or without a last one, or from up to 5 reference images beside an optional first frame; 2 to 15 s, 720P or 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 6,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720P",
+          "1080P"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 500
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.75,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference"
+  },
+  {
+    "id": "alibaba/wan3.0-video",
+    "provider": "alibaba",
+    "displayName": "Wan 3.0",
+    "description": "Alibaba's Wan 3.0 (preview) makes video with sound from text, from a first frame with or without a last one, or from up to 10 reference images; 2 to 30 s, 480P to 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "720P",
+          "1080P"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "preview"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference"
+  },
+  {
+    "id": "alibaba/wan3.0-video-prime",
+    "provider": "alibaba",
+    "displayName": "Wan 3.0 Prime",
+    "description": "Alibaba's Wan 3.0 Prime (preview), the fast Wan 3.0, makes video with sound from text, from a first frame with or without a last one, or from up to 10 reference images; 2 to 30 s, 480P to 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "720P",
+          "1080P"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.4,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.068
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast",
+      "preview"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference"
+  },
+  {
+    "id": "alibaba/z-image-turbo",
+    "provider": "alibaba",
+    "displayName": "Z-Image Turbo",
+    "description": "Alibaba's Z-Image Turbo is a small, fast text-to-image model for photorealistic pictures with Chinese and English text.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "9:7",
+      "7:9",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.015,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.prompt_extend",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/z-image-api-reference"
+  },
+  {
     "id": "bedrock/luma.ray-v2:0",
     "provider": "bedrock",
     "displayName": "Luma Ray 2 (Bedrock)",
@@ -6869,6 +9275,185 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/bria/fibo-edit-1.5/virtual-try-on/api"
   },
   {
+    "id": "fal/ernie-image",
+    "provider": "fal",
+    "displayName": "ERNIE-Image (fal)",
+    "description": "Baidu's open ERNIE-Image on fal — text-to-image in English, Chinese and Japanese, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048
+    },
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      },
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 50,
+        "min": 1,
+        "max": 100
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 5,
+        "min": 1,
+        "max": 20
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.03
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/ernie-image/api"
+  },
+  {
+    "id": "fal/ernie-image-turbo",
+    "provider": "fal",
+    "displayName": "ERNIE-Image Turbo (fal)",
+    "description": "Baidu's ERNIE-Image Turbo on fal, the 8-step ERNIE-Image — text-to-image in English, Chinese and Japanese, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048
+    },
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      },
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 8,
+        "min": 1,
+        "max": 20
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 1,
+        "min": 1,
+        "max": 20
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.01,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.01
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/ernie-image/turbo/api"
+  },
+  {
     "id": "fal/flux-2",
     "provider": "fal",
     "displayName": "FLUX.2 [dev] (Fal)",
@@ -8885,7 +11470,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/flux-3-image",
     "provider": "fal",
     "displayName": "FLUX 3 Image (fal)",
-    "description": "Black Forest Labs FLUX 3 Image on fal — text-to-image with layout boxes, or edits from up to 10 images, from 768 px square to 2K.",
+    "description": "Black Forest Labs FLUX 3 Image on fal — text-to-image with layout boxes, or edits from up to 10 images, from 768 px square to 4K.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -8942,9 +11527,11 @@ export const MODELS: ModelEntry[] = [
           "0.75K",
           "1K",
           "1.5K",
-          "2K"
+          "2K",
+          "4K"
         ],
-        "default": "1K"
+        "default": "1K",
+        "description": "4K can take several minutes: send `Prefer: respond-async`, or read the generation again later."
       },
       {
         "name": "layout",
@@ -9008,6 +11595,19 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "usd",
             "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.607
           }
         }
       ]
@@ -11295,6 +13895,5735 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/flux/schnell/api"
   },
   {
+    "id": "fal/gemini-omni-flash-1.1",
+    "provider": "fal",
+    "displayName": "Gemini Omni Flash 1.1 (fal)",
+    "description": "Google Gemini Omni Flash 1.1 on fal — video with native audio from text, first and last frames, or up to 10 reference images; 3 to 10 s, 360p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 8,
+        "min": 3,
+        "max": 10
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.8,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.3
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/gemini-omni-flash/v1.1/text-to-video/api"
+  },
+  {
+    "id": "fal/gemini-omni-flash-1.2",
+    "provider": "fal",
+    "displayName": "Gemini Omni Flash 1.2 (fal)",
+    "description": "Google Gemini Omni Flash 1.2 on fal — video with native audio from text, or from a first frame and a last one; 3 to 15 s, 360p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 8,
+        "min": 3,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6552,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0819
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0273
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1229
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2457
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/gemini-omni-flash/v1.2/text-to-video/api"
+  },
+  {
+    "id": "fal/gemini-omni-flash-1.2-extend-video",
+    "provider": "fal",
+    "displayName": "Gemini Omni Flash 1.2 Extend Video (fal)",
+    "description": "Google Gemini Omni Flash 1.2 on fal continues a clip from its last 10 s with 3 to 10 s of new footage and native audio, 360p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue; the model reads its last 10 s."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 8,
+        "min": 3,
+        "max": 10,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6592,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0819
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0273
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1229
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2457
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/gemini-omni-flash/v1.2/extend/api"
+  },
+  {
+    "id": "fal/google-virtual-try-on",
+    "provider": "fal",
+    "displayName": "Google Virtual Try-On (fal)",
+    "description": "Google's Virtual Try-On on fal — dresses the person in the init image in the garment sent as a reference image.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.075,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "try-on"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/virtual-try-on/api"
+  },
+  {
+    "id": "fal/gpt-image-2",
+    "provider": "fal",
+    "displayName": "GPT Image 2 (fal)",
+    "description": "OpenAI's GPT Image 2 on fal — text-to-image, or edits from up to 16 images inside an optional mask, up to 4K. OpenAI retires the model on 2027-02-10; GPT Image 2.6 succeeds it.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [
+      "1024x768",
+      "768x1024",
+      "1024x1024",
+      "1536x1024",
+      "1024x1536",
+      "1920x1072",
+      "1072x1920",
+      "2560x1440",
+      "1440x2560",
+      "3840x2160",
+      "2160x3840"
+    ],
+    "aspectRatios": [],
+    "maxRefImages": 17,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "high"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1451,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2111
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x768"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1451
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "768x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1451
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2111
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1651
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1651
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1920x1072"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1581
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1072x1920"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1581
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2560x1440"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2221
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1440x2560"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2221
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4011
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4011
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.0323
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.2557
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x768"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0051
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "768x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0051
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0061
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0051
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0051
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0121
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0121
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.036
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.084
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.096
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.108
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.132
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.144
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.156
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.168
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.192
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/openai/gpt-image-2/api"
+  },
+  {
+    "id": "fal/gpt-image-2.5-flare",
+    "provider": "fal",
+    "displayName": "GPT Image 2.5 Flare (fal)",
+    "description": "OpenAI's GPT Image 2.5 Flare on fal, for fast iteration — text-to-image, or edits from up to 16 images inside an optional mask, up to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [
+      "1024x768",
+      "768x1024",
+      "1024x1024",
+      "1536x1024",
+      "1024x1536",
+      "1920x1072",
+      "1072x1920",
+      "2560x1440",
+      "1440x2560",
+      "3840x2160",
+      "2160x3840"
+    ],
+    "aspectRatios": [],
+    "maxRefImages": 17,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0363,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x768"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0363
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "768x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0363
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0413
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0413
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1920x1072"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1072x1920"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2560x1440"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0554
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1440x2560"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0554
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.1139
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.2516
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 1.7887
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "max"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 3.9957
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0049
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0049
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1920x1072"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0097
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1072x1920"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0097
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2560x1440"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0145
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1440x2560"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0145
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0261
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0261
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.036
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.084
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.096
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.108
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.132
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.144
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.156
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.168
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.192
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/openai/gpt-image-2.5/flare/text-to-image/api"
+  },
+  {
+    "id": "fal/gpt-image-2.5-sunburst",
+    "provider": "fal",
+    "displayName": "GPT Image 2.5 Sunburst (fal)",
+    "description": "OpenAI's GPT Image 2.5 Sunburst on fal — text-to-image, or edits from up to 16 images inside an optional mask, up to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [
+      "1024x768",
+      "768x1024",
+      "1024x1024",
+      "1536x1024",
+      "1024x1536",
+      "1920x1072",
+      "1072x1920",
+      "2560x1440",
+      "1440x2560",
+      "3840x2160",
+      "2160x3840"
+    ],
+    "aspectRatios": [],
+    "maxRefImages": 17,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0363,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x768"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0363
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "768x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0363
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0413
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0413
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1920x1072"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1072x1920"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2560x1440"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0554
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1440x2560"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0554
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.1139
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.2516
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 1.7887
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "max"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 3.9957
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0049
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0049
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1920x1072"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0097
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1072x1920"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0097
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2560x1440"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0145
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1440x2560"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0145
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0261
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0261
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.036
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.084
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.096
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.108
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.132
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.144
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.156
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.168
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.192
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/openai/gpt-image-2.5/sunburst/text-to-image/api"
+  },
+  {
+    "id": "fal/gpt-image-2.6-flare",
+    "provider": "fal",
+    "displayName": "GPT Image 2.6 Flare (fal)",
+    "description": "OpenAI's GPT Image 2.6 Flare on fal, for fast iteration — text-to-image, or edits from up to 16 images inside an optional mask, up to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [
+      "1024x768",
+      "768x1024",
+      "1024x1024",
+      "1536x1024",
+      "1024x1536",
+      "1920x1072",
+      "1072x1920",
+      "1536x1536",
+      "2560x1440",
+      "1440x2560",
+      "2048x2048",
+      "3840x2160",
+      "2880x2880",
+      "2160x3840"
+    ],
+    "aspectRatios": [],
+    "maxRefImages": 17,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0363,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x768"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0363
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "768x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0363
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0413
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0413
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1920x1072"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1072x1920"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0755
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2560x1440"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0554
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1440x2560"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0554
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2048x2048"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2880x2880"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.178
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.47
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.8254
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 1.7887
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "max"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 3.9982
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0201
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0201
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1920x1072"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0315
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1072x1920"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0315
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2560x1440"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0475
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1440x2560"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0475
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0858
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0858
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.036
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.084
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.096
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.108
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.132
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.144
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.156
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.168
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.192
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/openai/gpt-image-2.6/flare/text-to-image/api"
+  },
+  {
+    "id": "fal/gpt-image-2.6-sunburst",
+    "provider": "fal",
+    "displayName": "GPT Image 2.6 Sunburst (fal)",
+    "description": "OpenAI's GPT Image 2.6 Sunburst on fal, for detailed work — text-to-image, or edits from up to 16 images inside an optional mask, up to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [
+      "1024x768",
+      "768x1024",
+      "1024x1024",
+      "1536x1024",
+      "1024x1536",
+      "1920x1072",
+      "1072x1920",
+      "1536x1536",
+      "2560x1440",
+      "1440x2560",
+      "2048x2048",
+      "3840x2160",
+      "2880x2880",
+      "2160x3840"
+    ],
+    "aspectRatios": [],
+    "maxRefImages": 17,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "high"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0363,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x768"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0363
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "768x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0363
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0413
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0413
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1920x1072"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1072x1920"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0755
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2560x1440"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0554
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1440x2560"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0554
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2048x2048"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2880x2880"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.178
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.47
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 0.8254
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 1.7887
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "max"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 3.9982
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0201
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0201
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1920x1072"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0315
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1072x1920"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0315
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2560x1440"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0475
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1440x2560"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0475
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "3840x2160"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0858
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "2160x3840"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0858
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.036
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.084
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.096
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.108
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.132
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.144
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.156
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.168
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.192
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/openai/gpt-image-2.6/sunburst/text-to-image/api"
+  },
+  {
+    "id": "fal/grok-imagine-image-2.0",
+    "provider": "fal",
+    "displayName": "Grok Imagine Image 2.0 (fal)",
+    "description": "xAI's Grok Imagine Image 2.0 on fal — text-to-image, or edits from up to 5 images, at 1K or 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "2:1",
+      "20:9",
+      "19.5:9",
+      "16:9",
+      "4:3",
+      "3:2",
+      "1:1",
+      "2:3",
+      "3:4",
+      "9:16",
+      "9:19.5",
+      "9:20",
+      "1:2",
+      "21:9",
+      "5:2"
+    ],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 8000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium"
+        ],
+        "default": "medium"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.05
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/xai/grok-imagine-image/v2.0/text-to-image/api"
+  },
+  {
+    "id": "fal/grok-imagine-image-quality",
+    "provider": "fal",
+    "displayName": "Grok Imagine Image Quality (fal)",
+    "description": "xAI's Grok Imagine Image Quality on fal — text-to-image, or edits from up to 3 images, at 1K or 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "2:1",
+      "20:9",
+      "19.5:9",
+      "16:9",
+      "4:3",
+      "3:2",
+      "1:1",
+      "2:3",
+      "3:4",
+      "9:16",
+      "9:19.5",
+      "9:20",
+      "1:2"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 8000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.05,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/xai/grok-imagine-image/quality/text-to-image/api"
+  },
+  {
+    "id": "fal/grok-imagine-video",
+    "provider": "fal",
+    "displayName": "Grok Imagine Video 1.0 (fal)",
+    "description": "xAI's Grok Imagine Video 1.0 on fal — video with audio from text, a first frame, or up to 7 reference images; 1 to 15 s (10 s with references) at 480p or 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "3:2",
+      "1:1",
+      "2:3",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 4096
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 6,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.42,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.014
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/xai/grok-imagine-video/text-to-video/api"
+  },
+  {
+    "id": "fal/grok-imagine-video-1.5",
+    "provider": "fal",
+    "displayName": "Grok Imagine Video 1.5 (fal)",
+    "description": "xAI's Grok Imagine Video 1.5 on fal — video with audio from text, first and last frames, or up to 7 reference images; 1 to 15 s, 480p to 1080p (720p with references).",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "3:2",
+      "1:1",
+      "2:3",
+      "3:4",
+      "9:16",
+      "21:9",
+      "5:2"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 4096
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 6,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.84,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.25
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.07
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/xai/grok-imagine-video/v1.5/text-to-video/api"
+  },
+  {
+    "id": "fal/grok-imagine-video-1.5-lite",
+    "provider": "fal",
+    "displayName": "Grok Imagine Video 1.5 Lite (fal)",
+    "description": "xAI's Grok Imagine Video 1.5 Lite on fal — low-cost video with audio from text or a first frame; 1 to 15 s, 480p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "3:2",
+      "1:1",
+      "2:3",
+      "3:4",
+      "9:16",
+      "21:9",
+      "5:2"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 4096
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 6,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.18,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/xai/grok-imagine-video/v1.5/lite/text-to-video/api"
+  },
+  {
+    "id": "fal/hailuo-2.3-fast-pro",
+    "provider": "fal",
+    "displayName": "Hailuo 2.3 Fast Pro (fal)",
+    "description": "MiniMax Hailuo 2.3 Fast Pro on fal — 1080p video from a first frame, quickly, at the one length the model makes.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.33,
+      "unit": "video",
+      "rules": []
+    },
+    "tags": [
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/minimax/hailuo-2.3-fast/pro/image-to-video/api"
+  },
+  {
+    "id": "fal/hailuo-2.3-fast-standard",
+    "provider": "fal",
+    "displayName": "Hailuo 2.3 Fast Standard (fal)",
+    "description": "MiniMax Hailuo 2.3 Fast Standard on fal — 768p video from a first frame, quickly; 6 or 10 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 6,
+        "min": 6,
+        "max": 10,
+        "values": [
+          6,
+          10
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.19,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.32
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/minimax/hailuo-2.3-fast/standard/image-to-video/api"
+  },
+  {
+    "id": "fal/hailuo-2.3-pro",
+    "provider": "fal",
+    "displayName": "Hailuo 2.3 Pro (fal)",
+    "description": "MiniMax Hailuo 2.3 Pro on fal — 1080p video from text or a first frame, at the one length the model makes.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.49,
+      "unit": "video",
+      "rules": []
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/minimax/hailuo-2.3/pro/text-to-video/api"
+  },
+  {
+    "id": "fal/hailuo-2.3-standard",
+    "provider": "fal",
+    "displayName": "Hailuo 2.3 Standard (fal)",
+    "description": "MiniMax Hailuo 2.3 Standard on fal — 768p video from text or a first frame; 6 or 10 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 6,
+        "min": 6,
+        "max": 10,
+        "values": [
+          6,
+          10
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.28,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.56
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/minimax/hailuo-2.3/standard/text-to-video/api"
+  },
+  {
+    "id": "fal/happy-horse-1.1",
+    "provider": "fal",
+    "displayName": "Happy Horse 1.1 (fal)",
+    "description": "Alibaba's Happy Horse 1.1 on fal — video with native audio and lip-sync from text, a first frame, or up to 9 reference images; 3 to 15 s at 720p or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9",
+      "9:21",
+      "5:4",
+      "4:5"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.9,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/happy-horse/v1.1/text-to-video/api"
+  },
+  {
+    "id": "fal/happy-wan",
+    "provider": "fal",
+    "displayName": "HappyWan (fal)",
+    "description": "Alibaba's HappyWan on fal — video with optional audio from text, a first frame, a last frame or both, or up to 50 reference images; 2 to 45 s, 480p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 50,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/happy-wan/text-to-video/api"
+  },
+  {
+    "id": "fal/happy-wan-prime",
+    "provider": "fal",
+    "displayName": "HappyWan Prime (fal)",
+    "description": "Alibaba's HappyWan Prime on fal — video with optional audio from text, a first frame, a last frame or both, or up to 50 reference images; 2 to 45 s, 480p to 4K, with optional HDR.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 50,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.4,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.068
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.51
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "extra.hdr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.59
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/happy-wan/prime/text-to-video/api"
+  },
+  {
+    "id": "fal/heygen-video",
+    "provider": "fal",
+    "displayName": "HeyGen Video (fal)",
+    "description": "HeyGen Video, a post-trained MiniMax H3, on fal — video with sound from text, a first frame, or up to 9 reference images; 5 to 15 s, 480p to 2k.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "768p",
+          "1080p",
+          "2k"
+        ],
+        "default": "768p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.175,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.035
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.075
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.075
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.025
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.095
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.14
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/heygen/heygen-video/text-to-video/api"
+  },
+  {
     "id": "fal/hi3d-v3",
     "provider": "fal",
     "displayName": "Hi3D 3.0 (Fal)",
@@ -11455,6 +19784,310 @@ export const MODELS: ModelEntry[] = [
       "multiview"
     ],
     "referenceUrl": "https://fal.ai/models/hitem3d/hi3d/v3.0/image-to-3d/api"
+  },
+  {
+    "id": "fal/hidream-o1-image",
+    "provider": "fal",
+    "displayName": "HiDream-O1-Image (fal)",
+    "description": "HiDream-O1-Image on fal — one open model for text-to-image, edits and personal subjects, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048,
+      "multipleOf": 32
+    },
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 50,
+        "min": 1,
+        "max": 50
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 5,
+        "min": 0,
+        "max": 20
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.01,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.042
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/hidream-o1-image/api"
+  },
+  {
+    "id": "fal/hidream-o1-image-dev",
+    "provider": "fal",
+    "displayName": "HiDream-O1-Image Dev (fal)",
+    "description": "The distilled, half-price HiDream-O1-Image on fal — one open model for text-to-image, edits and personal subjects, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048,
+      "multipleOf": 32
+    },
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 28,
+        "min": 1,
+        "max": 28
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 0,
+        "min": 0,
+        "max": 20
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.005,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.005
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.021
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/hidream-o1-image/dev/api"
+  },
+  {
+    "id": "fal/hunyuan-image-3",
+    "provider": "fal",
+    "displayName": "Hunyuan Image 3 Instruct (fal)",
+    "description": "Tencent's Hunyuan Image 3 Instruct on fal — text-to-image, or edits from up to 3 images, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048
+    },
+    "aspectRatios": [],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 3.5,
+        "min": 1.01,
+        "max": 20
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.09,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.09
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/hunyuan-image/v3/instruct/text-to-image/api"
   },
   {
     "id": "fal/hunyuan3d-v2",
@@ -11663,7 +20296,7 @@ export const MODELS: ModelEntry[] = [
         "kind": "bool",
         "default": false,
         "label": "PBR materials",
-        "description": "Sends `enable_pbr`. fal adds $0.15."
+        "description": "Sends `enable_pbr`. fal adds $0.20."
       },
       {
         "name": "target_polycount",
@@ -11671,13 +20304,26 @@ export const MODELS: ModelEntry[] = [
         "min": 40000,
         "max": 1500000,
         "label": "Target polycount",
-        "description": "Sends `face_count` (Hunyuan's default is 500,000). fal adds $0.15."
+        "description": "Sends `face_count` (Hunyuan's default is 500,000). fal adds $0.20."
       }
     ],
     "pricing": {
-      "baseCostUsd": 0.375,
+      "baseCostUsd": 0.5,
       "unit": "model3d",
       "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
         {
           "when": [
             {
@@ -11688,7 +20334,7 @@ export const MODELS: ModelEntry[] = [
           ],
           "effect": {
             "kind": "addUsd",
-            "value": 0.15
+            "value": 0.2
           }
         },
         {
@@ -11700,7 +20346,7 @@ export const MODELS: ModelEntry[] = [
           ],
           "effect": {
             "kind": "addUsd",
-            "value": 0.15
+            "value": 0.2
           }
         },
         {
@@ -11712,7 +20358,7 @@ export const MODELS: ModelEntry[] = [
           ],
           "effect": {
             "kind": "addUsd",
-            "value": 0.15
+            "value": 0.2
           }
         }
       ]
@@ -11859,44 +20505,15 @@ export const MODELS: ModelEntry[] = [
           8192
         ],
         "label": "Texture resolution",
-        "description": "Each texture map's size in pixels (`texture_resolution` 2k, 4k or 8k). No extra charge."
+        "description": "Each texture map's size in pixels (`texture_resolution` 2k, 4k or 8k). fal adds $0.10 for 8k."
       }
     ],
     "pricing": {
-      "baseCostUsd": 2,
+      "baseCostUsd": 1.4,
       "unit": "model3d",
       "rules": [
         {
           "when": [
-            {
-              "fact": "texture",
-              "is": "eq",
-              "value": false
-            }
-          ],
-          "effect": {
-            "kind": "usd",
-            "value": 0.8
-          }
-        },
-        {
-          "when": [
-            {
-              "fact": "references",
-              "is": "sent"
-            }
-          ],
-          "effect": {
-            "kind": "usd",
-            "value": 1.4
-          }
-        },
-        {
-          "when": [
-            {
-              "fact": "references",
-              "is": "sent"
-            },
             {
               "fact": "texture",
               "is": "eq",
@@ -11911,19 +20528,31 @@ export const MODELS: ModelEntry[] = [
         {
           "when": [
             {
-              "fact": "added_views",
+              "fact": "references",
               "is": "sent"
             }
           ],
           "effect": {
             "kind": "usd",
-            "value": 2
+            "value": 1.3
           }
         },
         {
           "when": [
             {
               "fact": "added_views",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1.7
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
               "is": "sent"
             },
             {
@@ -11934,7 +20563,25 @@ export const MODELS: ModelEntry[] = [
           ],
           "effect": {
             "kind": "usd",
-            "value": 0.8
+            "value": 0.5
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
           }
         }
       ]
@@ -12660,6 +21307,892 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/fast/api"
   },
   {
+    "id": "fal/ideogram-4.5",
+    "provider": "fal",
+    "displayName": "Ideogram 4.5 (fal)",
+    "description": "Ideogram 4.5 on fal — text-to-image up to 2K, or edits of an image with up to 4 references, inside an optional mask.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [
+      "1024x1024",
+      "1024x3072",
+      "1120x896",
+      "1152x2944",
+      "1152x864",
+      "1248x3328",
+      "1248x832",
+      "1280x3072",
+      "1280x800",
+      "1440x2560",
+      "1440x2880",
+      "1600x2560",
+      "1664x2496",
+      "1728x2304",
+      "1792x2240",
+      "2048x2048",
+      "2240x1792",
+      "2304x1728",
+      "2496x1664",
+      "2560x1440",
+      "2560x1600",
+      "2880x1440",
+      "2944x1152",
+      "3072x1024",
+      "3072x1280",
+      "3328x1248",
+      "800x1280",
+      "832x1248",
+      "864x1152",
+      "896x1120"
+    ],
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "very_low",
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "medium"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "very_low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.22
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/ideogram/v4.5/api"
+  },
+  {
+    "id": "fal/ideogram-4.6",
+    "provider": "fal",
+    "displayName": "Ideogram 4.6 (fal)",
+    "description": "Ideogram 4.6 on fal — text-to-image up to 4K with strong lettering, or edits of an image with up to 4 references, inside an optional mask.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 256,
+      "maxWidth": 4096,
+      "minHeight": 256,
+      "maxHeight": 4096,
+      "multipleOf": 32,
+      "maxAspect": 6
+    },
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "very_low",
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "medium"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "very_low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.22
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/ideogram/v4.6/api"
+  },
+  {
+    "id": "fal/ideogram-object-removal",
+    "provider": "fal",
+    "displayName": "Ideogram Object Removal (fal)",
+    "description": "Ideogram's Object Removal on fal — removes what a mask covers and fills in the background.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to clear, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/ideogram/object-removal/api"
+  },
+  {
+    "id": "fal/ideogram-remove-background",
+    "provider": "fal",
+    "displayName": "Ideogram Remove Background (fal)",
+    "description": "Ideogram's Remove Background on fal — one image in, the subject on a transparent background out.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": true,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "backgroundRemoval"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.01,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "background-removal"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/ideogram/remove-background/api"
+  },
+  {
+    "id": "fal/ideogram-replace-background",
+    "provider": "fal",
+    "displayName": "Ideogram Replace Background (fal)",
+    "description": "Ideogram 3.0's Replace Background on fal — keeps the subject it finds and draws a new background from the prompt, optionally in the style of up to 3 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "background_swap",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "turbo",
+          "balanced",
+          "quality"
+        ],
+        "default": "balanced",
+        "label": "Rendering speed",
+        "description": "Turbo is fastest and cheapest (sent as rendering_speed)."
+      },
+      {
+        "name": "style",
+        "kind": "string",
+        "enum": [
+          "AUTO",
+          "GENERAL",
+          "REALISTIC",
+          "DESIGN"
+        ]
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "turbo"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "quality"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.09
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image",
+      "background-swap"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/ideogram/v3/replace-background/api"
+  },
+  {
+    "id": "fal/ideogram-vector",
+    "provider": "fal",
+    "displayName": "Ideogram Vector (fal)",
+    "description": "Ideogram Vector on fal — SVG drawings from a prompt, optionally from up to 5 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "1:4",
+      "1:3",
+      "1:2",
+      "9:16",
+      "10:16",
+      "2:3",
+      "3:4",
+      "4:5",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:10",
+      "16:9",
+      "2:1",
+      "3:1",
+      "4:1"
+    ],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 9500
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "medium"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.16,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.32
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://fal.ai/models/ideogram/vector/text-to-vector/api"
+  },
+  {
+    "id": "fal/ideogram-vectorize",
+    "provider": "fal",
+    "displayName": "Ideogram Vectorize (fal)",
+    "description": "Ideogram Vector's tracer on fal — converts one image into an SVG.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://fal.ai/models/ideogram/vector/image-to-vector/api"
+  },
+  {
     "id": "fal/idol-max",
     "provider": "fal",
     "displayName": "Idol Max (Fal)",
@@ -12844,6 +22377,2719 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/speridlabs/idol/max/turbo/api"
   },
   {
+    "id": "fal/kandinsky-6-pro",
+    "provider": "fal",
+    "displayName": "Kandinsky 6.0 Pro (fal)",
+    "description": "Kandinsky 6.0 Pro on fal — a 5 s video with optional audio from text or a first frame, at 480p or upscaled to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+    ],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "1080p"
+        ],
+        "default": "480p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.35,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.first_frame",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.05
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kandinsky6-pro/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-image-o3",
+    "provider": "fal",
+    "displayName": "Kling Image O3 (fal)",
+    "description": "Kling Image O3 (3.0 Omni) on fal — text-to-image, or a new image from up to 10 others, up to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.028,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.056
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-image/o3/text-to-image/api"
+  },
+  {
+    "id": "fal/kling-image-v3",
+    "provider": "fal",
+    "displayName": "Kling Image 3.0 (fal)",
+    "description": "Kling Image 3.0 on fal — text-to-image, or a new image from one reference, at 1K or 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+    ],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 2500
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.028,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-image/v3/text-to-image/api"
+  },
+  {
+    "id": "fal/kling-image-v4",
+    "provider": "fal",
+    "displayName": "Kling Image 4.0 (fal)",
+    "description": "Kling Image 4.0 on fal — text-to-image, or a new image from up to 10 others, at 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.063,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.094
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.018
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.021
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.027
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/kling/v4/text-to-image/api"
+  },
+  {
+    "id": "fal/kling-image-v4-long",
+    "provider": "fal",
+    "displayName": "Kling Image 4.0 Long (fal)",
+    "description": "One long page from Kling 4.0 on fal — a product detail page from 1 to 3 product photos, or a web page design from a prompt and, if sent, a style image and a subject image.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      },
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "notWith": [
+          "init"
+        ]
+      },
+      {
+        "name": "subject",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "notWith": [
+          "init"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 166000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.549,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.47
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "sent"
+            },
+            {
+              "fact": "extra.length",
+              "is": "eq",
+              "value": "short"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.235
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "sent"
+            },
+            {
+              "fact": "extra.length",
+              "is": "eq",
+              "value": "long"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.784
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/kling/v4/long-image/api"
+  },
+  {
+    "id": "fal/kling-video-o3-4k",
+    "provider": "fal",
+    "displayName": "Kling O3 4K (fal)",
+    "description": "Kling O3 4K on fal — native 4K video from text, first and last frames, or up to 7 images in all with reference images, with optional native audio; 3 to 15 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": true,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.42
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/o3/4k/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-o3-pro",
+    "provider": "fal",
+    "displayName": "Kling O3 Pro (fal)",
+    "description": "Kling O3 Pro on fal — video from text, first and last frames, or up to 4 images in all with reference images, with optional native audio; 3 to 15 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": true,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.56,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.112
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/o3/pro/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-o3-standard",
+    "provider": "fal",
+    "displayName": "Kling O3 Standard (fal)",
+    "description": "Kling O3 Standard on fal — video from text, first and last frames, or up to 4 images in all with reference images, with optional native audio; 3 to 15 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": true,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.42,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.084
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.112
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/o3/standard/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-v3-4k",
+    "provider": "fal",
+    "displayName": "Kling 3.0 4K (fal)",
+    "description": "Kling 3.0 in native 4K on fal — video from text, or from a first frame and a last one, with optional native audio; 3 to 15 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 2500
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.42
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/v3/4k/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-v3-pro",
+    "provider": "fal",
+    "displayName": "Kling 3.0 Pro (fal)",
+    "description": "Kling 3.0 Pro on fal — video from text, or from a first frame and a last one, with optional native audio; 3 to 15 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 2500
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.84,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.168
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.112
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/v3/pro/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-v3-standard",
+    "provider": "fal",
+    "displayName": "Kling 3.0 Standard (fal)",
+    "description": "Kling 3.0 Standard on fal — video from text, or from a first frame and a last one, with optional native audio; 3 to 15 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 2500
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.63,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.126
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.084
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/v3/standard/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-v3-turbo-pro",
+    "provider": "fal",
+    "displayName": "Kling 3.0 Turbo Pro (fal)",
+    "description": "Kling 3.0 Turbo Pro on fal — fast 1080p video with native audio from text or a first frame; 3 to 15 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 3072
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.7,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/v3/turbo/pro/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-v3-turbo-standard",
+    "provider": "fal",
+    "displayName": "Kling 3.0 Turbo Standard (fal)",
+    "description": "Kling 3.0 Turbo Standard on fal — fast 720p video with native audio from text or a first frame; 3 to 15 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 3072
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.56,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.112
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/v3/turbo/standard/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-v4",
+    "provider": "fal",
+    "displayName": "Kling 4.0 (fal)",
+    "description": "Kling 4.0 on fal — video with sound from text, first and last frames, or up to 10 reference images (frames included); 3 to 30 s, 720p to 4K, with optional HDR.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": true,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 26000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.175,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.235
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.157
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.549
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "extra.hdr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.282
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "extra.hdr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.627
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/kling/v4/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-v4-flash",
+    "provider": "fal",
+    "displayName": "Kling 4.0 Flash (fal)",
+    "description": "Kling 4.0 Flash on fal — video with sound from text, a first frame, or up to 10 reference images (the frame included); 3 to 20 s at 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": true,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 26000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 20
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.47,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.094
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/kling/v4/flash/text-to-video/api"
+  },
+  {
+    "id": "fal/kling-video-v4.5-preview",
+    "provider": "fal",
+    "displayName": "Kling 4.5 Preview (fal)",
+    "description": "Kling 4.5 Preview on fal — video from text, or from a first frame and a last one; 3 to 45 s, as a 480p draft or at 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 22000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 10,
+        "min": 3,
+        "max": 45
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "1080p"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.46,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.246
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.066
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "premium",
+      "preview"
+    ],
+    "referenceUrl": "https://fal.ai/models/kling/v4.5-preview/text-to-video/api"
+  },
+  {
+    "id": "fal/krea-2-large",
+    "provider": "fal",
+    "displayName": "Krea 2 Large (fal)",
+    "description": "Krea 2 Large on fal — text-to-image with strong style control, optionally guided by up to 10 style references.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:2",
+      "16:9",
+      "2.35:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.065
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/krea/v2/large/text-to-image/api"
+  },
+  {
+    "id": "fal/krea-2-medium",
+    "provider": "fal",
+    "displayName": "Krea 2 Medium (fal)",
+    "description": "Krea 2 Medium on fal — text-to-image with strong style control, optionally guided by up to 10 style references.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:2",
+      "16:9",
+      "2.35:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.035
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/krea/v2/medium/text-to-image/api"
+  },
+  {
+    "id": "fal/krea-2-medium-turbo",
+    "provider": "fal",
+    "displayName": "Krea 2 Medium Turbo (fal)",
+    "description": "Krea 2 Medium Turbo on fal — the fastest, cheapest Krea 2; text-to-image, optionally guided by up to 10 style references.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:2",
+      "16:9",
+      "2.35:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.015,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0175
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/krea/v2/medium/turbo/text-to-image/api"
+  },
+  {
+    "id": "fal/krea-2-turbo",
+    "provider": "fal",
+    "displayName": "Krea 2 Turbo (fal)",
+    "description": "The open-weights Krea 2 Turbo, run by fal — quick, cheap text-to-image, optionally in the style of up to 3 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048
+    },
+    "aspectRatios": [],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.008,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.01
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/krea-2/turbo/api"
+  },
+  {
+    "id": "fal/krea-3",
+    "provider": "fal",
+    "displayName": "Krea 3 (fal)",
+    "description": "Krea 3 on fal — text-to-image, or edits from up to 8 images, up to 4.2 megapixels, with a prompt expander that can reason longer.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 8192,
+      "minHeight": 512,
+      "maxHeight": 8192,
+      "multipleOf": 16,
+      "maxPixels": 4220160
+    },
+    "aspectRatios": [],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 8
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 1024
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.27
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.34
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.41
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.48
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.55
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.62
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.17
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.19
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.reasoning_level",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.reasoning_level",
+              "is": "eq",
+              "value": "ultra"
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.33
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.reasoning_level",
+              "is": "eq",
+              "value": "ultra"
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.reasoning_level",
+              "is": "eq",
+              "value": "ultra"
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.47
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.reasoning_level",
+              "is": "eq",
+              "value": "ultra"
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.54
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.reasoning_level",
+              "is": "eq",
+              "value": "ultra"
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.56
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.reasoning_level",
+              "is": "eq",
+              "value": "ultra"
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.58
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.reasoning_level",
+              "is": "eq",
+              "value": "ultra"
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.reasoning_level",
+              "is": "eq",
+              "value": "ultra"
+            },
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.62
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/krea/v3/text-to-image/api"
+  },
+  {
     "id": "fal/ltx-2.3",
     "provider": "fal",
     "displayName": "LTX-2.3 (Fal)",
@@ -12977,6 +25223,136 @@ export const MODELS: ModelEntry[] = [
       "image-to-video"
     ],
     "referenceUrl": "https://fal.ai/models/fal-ai/ltx-2.3/text-to-video/api"
+  },
+  {
+    "id": "fal/ltx-2.3-quality",
+    "provider": "fal",
+    "displayName": "LTX-2.3 Quality (fal)",
+    "description": "Lightricks LTX-2.3 in fal's quality mode — video with optional audio from text or a first frame, 480p to 1080p; up to 20 s at 480p, 11 s at 720p and 5 s at 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+    ],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 20
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2738,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0533
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1152
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0073
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/ltx-2.3-quality/text-to-video/api"
   },
   {
     "id": "fal/ltx-2.5-fast",
@@ -13254,6 +25630,1222 @@ export const MODELS: ModelEntry[] = [
       "image-to-video"
     ],
     "referenceUrl": "https://fal.ai/models/lightricks/ltx-2.5/text-to-video/pro/api"
+  },
+  {
+    "id": "fal/luma-ray-3.2",
+    "provider": "fal",
+    "displayName": "Luma Ray 3.2 (fal)",
+    "description": "Luma Ray 3.2 on fal — cinematic video from text (5 or 10 s, or a 5 s loop) or from a first frame and a last one (5 s), 540p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "3:4",
+      "4:3",
+      "1:1",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 6000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 10,
+        "values": [
+          5,
+          10
+        ]
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "540p"
+      },
+      {
+        "name": "loop",
+        "kind": "bool",
+        "default": false
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.5,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.first_frame",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.first_frame",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.first_frame",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/luma/agent/ray/v3.2/text-to-video/api"
+  },
+  {
+    "id": "fal/luma-ray-3.2-edit-video",
+    "provider": "fal",
+    "displayName": "Luma Ray 3.2 Edit Video (fal)",
+    "description": "Luma Ray 3.2 on fal re-renders a clip of up to 10 s from a prompt, as a 5 or 10 s video at 540p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 6000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, up to 10 s."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 10,
+        "values": [
+          5,
+          10
+        ],
+        "label": "Length (s)",
+        "description": "The length of the edited video."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "540p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.72,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.144
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.216
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.432
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/luma/agent/ray/v3.2/video-to-video/api"
+  },
+  {
+    "id": "fal/luma-uni-1",
+    "provider": "fal",
+    "displayName": "Luma Uni-1 (fal)",
+    "description": "Luma's Uni-1 on fal — text-to-image guided by up to 9 references, or edits of an image with up to 8.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "3:1",
+      "2:1",
+      "16:9",
+      "3:2",
+      "1:1",
+      "2:3",
+      "9:16",
+      "1:2",
+      "1:3"
+    ],
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 6000
+    },
+    "params": [
+      {
+        "name": "style",
+        "kind": "string",
+        "enum": [
+          "auto",
+          "manga"
+        ],
+        "default": "auto"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.042,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.018
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.021
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.027
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/luma/agent/uni-1/v1/text-to-image/api"
+  },
+  {
+    "id": "fal/luma-uni-1-max",
+    "provider": "fal",
+    "displayName": "Luma Uni-1 Max (fal)",
+    "description": "Luma's Uni-1 Max on fal, the higher-quality Uni-1 — text-to-image guided by up to 9 references, or edits of an image with up to 8.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "3:1",
+      "2:1",
+      "16:9",
+      "3:2",
+      "1:1",
+      "2:3",
+      "9:16",
+      "1:2",
+      "1:3"
+    ],
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 6000
+    },
+    "params": [
+      {
+        "name": "style",
+        "kind": "string",
+        "enum": [
+          "auto",
+          "manga"
+        ],
+        "default": "auto"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.102,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.018
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.021
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.027
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/luma/agent/uni-1/v1/max/api"
+  },
+  {
+    "id": "fal/magi-2",
+    "provider": "fal",
+    "displayName": "Magi 2 (fal)",
+    "description": "Sand AI's Magi 2 on fal — 1080p video with optional audio from text, first and last frames, or up to 10 reference images; 4 to 30 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 15000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.5,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/sand-ai/magi-2/text-to-video/api"
+  },
+  {
+    "id": "fal/mai-image-2.7",
+    "provider": "fal",
+    "displayName": "MAI-Image-2.7 (fal)",
+    "description": "Microsoft's MAI-Image-2.7 on fal — text-to-image, or edits from up to 5 images, up to 2K, with transparent backgrounds.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 768,
+      "maxWidth": 5456,
+      "minHeight": 768,
+      "maxHeight": 5456,
+      "multipleOf": 16,
+      "maxPixels": 4194304
+    },
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0354,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.033204
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0005
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0082
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0164
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0246
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0328
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.041
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/microsoft/mai-image-2.7/text-to-image/api"
+  },
+  {
+    "id": "fal/mai-image-2.7-flash",
+    "provider": "fal",
+    "displayName": "MAI-Image-2.7 Flash (fal)",
+    "description": "Microsoft's MAI-Image-2.7 Flash on fal, the faster, cheaper MAI-Image-2.7 — text-to-image, or edits from up to 5 images, up to 2K, with transparent backgrounds.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 768,
+      "maxWidth": 5456,
+      "minHeight": 768,
+      "maxHeight": 5456,
+      "multipleOf": 16,
+      "maxPixels": 4194304
+    },
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0105,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.009766
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0026
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0052
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0078
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0104
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.013
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/microsoft/mai-image-2.7/flash/text-to-image/api"
   },
   {
     "id": "fal/meshy-n1-retexture",
@@ -14486,6 +28078,4761 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/meshy/v7.5/image-to-3d/api"
   },
   {
+    "id": "fal/minimax-h3",
+    "provider": "fal",
+    "displayName": "MiniMax H3 (fal)",
+    "description": "MiniMax H3 on fal — video with sound from text, a first frame, a last frame or both, or up to 9 reference images; 5 to 15 s, 480P to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "768P",
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.65,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "768P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.24
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.32
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/minimax/h3/text-to-video/api"
+  },
+  {
+    "id": "fal/minimax-h3-image",
+    "provider": "fal",
+    "displayName": "MiniMax H3 Image (fal)",
+    "description": "MiniMax's H3 Image on fal — text-to-image, or edits from up to 16 images, up to 20 megapixels.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 468,
+      "maxWidth": 7745,
+      "minHeight": 468,
+      "maxHeight": 7745,
+      "minPixels": 655360,
+      "maxPixels": 20000000,
+      "maxAspect": 3
+    },
+    "aspectRatios": [],
+    "maxRefImages": 16,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.02333,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02658
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04177
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02179
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02654
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03563
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.205568
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06879
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.205568
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07312
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.205568
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07914
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0076
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0152
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0228
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0304
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.038
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0456
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0532
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0608
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0684
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.076
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0836
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0912
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0988
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/minimax/h3-image/text-to-image/api"
+  },
+  {
+    "id": "fal/minimax-h3-image-highspeed",
+    "provider": "fal",
+    "displayName": "MiniMax H3 Image Highspeed (fal)",
+    "description": "MiniMax's H3 Image Highspeed on fal, H3 Image's faster tier — text-to-image, or edits from up to 16 images, up to 20 megapixels.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 468,
+      "maxWidth": 7745,
+      "minHeight": 468,
+      "maxHeight": 7745,
+      "minPixels": 655360,
+      "maxPixels": 20000000,
+      "maxAspect": 3
+    },
+    "aspectRatios": [],
+    "maxRefImages": 16,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03622,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04576
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06069
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03529
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04525
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06037
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.205568
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13001
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.205568
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13673
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.205568
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15407
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.13
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/minimax/h3-image/highspeed/text-to-image/api"
+  },
+  {
+    "id": "fal/minimax-h3-max",
+    "provider": "fal",
+    "displayName": "MiniMax H3 Max (fal)",
+    "description": "H3 Max, fal's post-trained MiniMax H3 — video with optional sound from text, a first frame, a last frame or both, or up to 9 reference images; 0.92 to 15 s, 480P to 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 5,
+        "min": 0.92,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "768P",
+          "1080P"
+        ],
+        "default": "768P"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.07168
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12288
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.17408
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.22528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.27648
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.32768
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.37888
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/minimax/h3-max/text-to-video/api"
+  },
+  {
+    "id": "fal/minimax-h3-max-turbo",
+    "provider": "fal",
+    "displayName": "MiniMax H3 Max Turbo (fal)",
+    "description": "H3 Max Turbo, fal's faster post-trained MiniMax H3 — video with optional sound from text, a first frame, a last frame or both, or up to 9 reference images; 0.92 to 15 s, 480P to 1080P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 5,
+        "min": 0.92,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "768P",
+          "1080P"
+        ],
+        "default": "768P"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.025
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.07168
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12288
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.17408
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.22528
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.27648
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.32768
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.37888
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/minimax/h3-max-turbo/text-to-video/api"
+  },
+  {
+    "id": "fal/minimax-h3-max-turbo-extend-video",
+    "provider": "fal",
+    "displayName": "MiniMax H3 Max Turbo Extend Video (fal)",
+    "description": "H3 Max Turbo on fal continues a clip of up to 60 s with 0.71 to 15 s of new footage and sound, 480P to 2K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue: 1.625 to 60 s long, up to 50 MB, with an aspect ratio of 0.4 to 2.5."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 5,
+        "min": 0.71,
+        "max": 15,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "768P",
+          "1080P",
+          "2K"
+        ],
+        "default": "768P"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.025
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.16
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/minimax/h3-max-turbo/extend-video/api"
+  },
+  {
+    "id": "fal/mischief-2",
+    "provider": "fal",
+    "displayName": "Mischief 2 (fal)",
+    "description": "TBC's Mischief 2 on fal — low-cost 768p video with optional audio from text, or from a first frame and a last one; 5, 10 or 15 s, landscape or portrait.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 15,
+        "values": [
+          5,
+          10,
+          15
+        ]
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.02
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/tbc/mischief/mischief-2/image-to-video/api"
+  },
+  {
+    "id": "fal/muse-image-2",
+    "provider": "fal",
+    "displayName": "Muse Image 2 (fal)",
+    "description": "Meta's Muse Image 2 on fal — text-to-image, or edits from up to 10 images, up to 4.6 megapixels.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 256,
+      "maxWidth": 4288,
+      "minHeight": 256,
+      "maxHeight": 4288,
+      "multipleOf": 16,
+      "minPixels": 262144,
+      "maxPixels": 4608000,
+      "maxAspect": 4
+    },
+    "aspectRatios": [
+      "4:1",
+      "3:1",
+      "21:9",
+      "2:1",
+      "16:9",
+      "3:2",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "1:2",
+      "9:21",
+      "1:3",
+      "1:4"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "webp",
+          "png",
+          "jpeg"
+        ],
+        "default": "webp"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.01,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/meta/muse-image-2/api"
+  },
+  {
+    "id": "fal/muse-video-2",
+    "provider": "fal",
+    "displayName": "Muse Video 2 (fal)",
+    "description": "Meta's Muse Video 2 on fal — 720p video with audio from text, a first frame, or up to 20 reference images, which the prompt names @Image1, @Image2; 4 to 30 s.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 20,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 20,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 31964
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/meta/muse-video-2/text-to-video/api"
+  },
+  {
+    "id": "fal/nano-banana-2",
+    "provider": "fal",
+    "displayName": "Nano Banana 2 (fal)",
+    "description": "Google's Nano Banana 2 (Gemini 3.1 Flash Image) on fal — text-to-image, or edits from up to 14 images, from 0.5K to 4K, optionally grounded in a web search.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "3:2",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "4:1",
+      "1:4",
+      "8:1",
+      "1:8"
+    ],
+    "maxRefImages": 14,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 14
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "minLength": 3,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "0.5K",
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.08,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "0.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.enable_web_search",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.thinking_level",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/nano-banana-2/api"
+  },
+  {
+    "id": "fal/nano-banana-2.1",
+    "provider": "fal",
+    "displayName": "Nano Banana 2.1 (fal)",
+    "description": "Google's Nano Banana 2.1 on fal — text-to-image, or edits from up to 14 images, at 1K, 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "3:2",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "4:1",
+      "1:4",
+      "8:1",
+      "1:8"
+    ],
+    "maxRefImages": 14,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 14
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "minLength": 3,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0414,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0612
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1353
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.014
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.016
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.018
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.022
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.026
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.028
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/nano-banana-2.1/api"
+  },
+  {
+    "id": "fal/nano-banana-3",
+    "provider": "fal",
+    "displayName": "Nano Banana 3 (fal)",
+    "description": "Google's Nano Banana 3 on fal — text-to-image, or edits from up to 14 images, with transparent backgrounds and edits kept inside a mask, at 1K, 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "3:2",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "4:1",
+      "1:4",
+      "8:1",
+      "1:8"
+    ],
+    "maxRefImages": 14,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 14
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "minLength": 3,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0414,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0612
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1353
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.mask",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0612
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "region",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0632
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.014
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.016
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.018
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.022
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.026
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.028
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/nano-banana-3/api"
+  },
+  {
+    "id": "fal/nano-banana-3-segment",
+    "provider": "fal",
+    "displayName": "Nano Banana 3 Segment (fal)",
+    "description": "Google's Nano Banana 3 on fal, asked for the mask of the one thing a text prompt names.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "segment",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "segmentation",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "prompts",
+        "kind": "segmentation_prompts",
+        "enum": [
+          "text"
+        ],
+        "label": "Prompts",
+        "description": "The one thing to select, in words.",
+        "maxItems": 1,
+        "maxMasks": 1
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0632,
+      "unit": "request",
+      "rules": []
+    },
+    "tags": [
+      "segmentation"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/nano-banana-3/segment/api"
+  },
+  {
+    "id": "fal/nano-banana-3-upscale",
+    "provider": "fal",
+    "displayName": "Nano Banana 3 Upscale (fal)",
+    "description": "Upscales an image to 2K or 4K with Google's Nano Banana 3 on fal, keeping its composition and shape.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0613,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1354
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/nano-banana-3/upsample/api"
+  },
+  {
+    "id": "fal/nano-banana-lite",
+    "provider": "fal",
+    "displayName": "Nano Banana Lite (fal)",
+    "description": "Google's Nano Banana Lite on fal — the fastest, cheapest Nano Banana; text-to-image, or edits from up to 14 images, at 1K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "3:2",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "4:1",
+      "1:4",
+      "8:1",
+      "1:8"
+    ],
+    "maxRefImages": 14,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 14
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "minLength": 3,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0421,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0016
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0028
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0032
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0036
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0044
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0052
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0056
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/nano-banana-lite/api"
+  },
+  {
+    "id": "fal/nano-banana-pro",
+    "provider": "fal",
+    "displayName": "Nano Banana Pro (fal)",
+    "description": "Google's Nano Banana Pro (Gemini 3 Pro Image) on fal — text-to-image, or edits from up to 14 images, at 1K, 2K or 4K, optionally grounded in a web search.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "3:2",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "4:1",
+      "1:4",
+      "8:1",
+      "1:8"
+    ],
+    "maxRefImages": 14,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 14
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "minLength": 3,
+      "maxLength": 50000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.15,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.enable_web_search",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/nano-banana-pro/api"
+  },
+  {
+    "id": "fal/pixelcut-expand",
+    "provider": "fal",
+    "displayName": "Pixelcut Expand (fal)",
+    "description": "Pixelcut's expander on fal — grows an image by up to 2000 pixels a side and fills the new space.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "expand",
+        "kind": "expand",
+        "label": "Expand",
+        "description": "Pixels to add to each side.",
+        "maxPx": 2000,
+        "required": true
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.02,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "outpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/pixelcut/expand/api"
+  },
+  {
+    "id": "fal/pixelcut-remove-background",
+    "provider": "fal",
+    "displayName": "Pixelcut Background Removal (fal)",
+    "description": "Pixelcut's background removal on fal — one image in, the same image with its background made transparent out.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": true,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "backgroundRemoval"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.016,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "background-removal"
+    ],
+    "referenceUrl": "https://fal.ai/models/pixelcut/background-removal/api"
+  },
+  {
+    "id": "fal/pixverse-c1",
+    "provider": "fal",
+    "displayName": "PixVerse C1 (fal)",
+    "description": "PixVerse C1 on fal — cinematic video with optional audio from text, a first frame, a transition between two frames, or up to 7 reference images; 1 to 15 s, 360p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "2:3",
+      "3:2",
+      "21:9"
+    ],
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2048
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.25,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.095
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.065
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/pixverse/c1/text-to-video/api"
+  },
+  {
+    "id": "fal/pixverse-v6",
+    "provider": "fal",
+    "displayName": "PixVerse V6 (fal)",
+    "description": "PixVerse V6 on fal — video with optional audio from text, a first frame, or a transition between two frames; 1 to 15 s, 360p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "2:3",
+      "3:2",
+      "21:9"
+    ],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2048
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 2048
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.225,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.025
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.035
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.035
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.115
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/pixverse/v6/text-to-video/api"
+  },
+  {
+    "id": "fal/pixverse-v6-extend-video",
+    "provider": "fal",
+    "displayName": "PixVerse V6 Extend Video (fal)",
+    "description": "PixVerse V6 on fal continues a clip of up to 25 s with 1 to 15 s of new footage, with optional audio, 360p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2048
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue, up to 25 s and 50 MB."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 15,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 2048
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.225,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.025
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.035
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.035
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.115
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/pixverse/v6/extend/api"
+  },
+  {
+    "id": "fal/pixverse-v6-max",
+    "provider": "fal",
+    "displayName": "PixVerse V6 Max (fal)",
+    "description": "PixVerse V6 Max on fal — video with optional audio from text or a first frame; 1 to 15 s, 360p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "2:3",
+      "3:2",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2048
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 2048
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.495,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.099
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.054
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.081
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.198
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.135
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.081
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.099
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.252
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/pixverse/v6/max/text-to-video/api"
+  },
+  {
+    "id": "fal/pixverse-v7",
+    "provider": "fal",
+    "displayName": "PixVerse V7 (fal)",
+    "description": "PixVerse V7 on fal — video with optional audio from text, a first frame, or up to 30 reference images; 3 to 60 s, 480p to 2k.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "3:2",
+      "21:9",
+      "1:1",
+      "9:16",
+      "3:4",
+      "2:3"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 30,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 30,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 60
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "2k"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3552,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07104
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03552
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14208
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2664
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/pixverse/v7/text-to-video/api"
+  },
+  {
+    "id": "fal/qwen-image-2512",
+    "provider": "fal",
+    "displayName": "Qwen-Image 2512 (fal)",
+    "description": "Alibaba's open Qwen-Image 2512 on fal — text-to-image up to 2K, with natural people and clear lettering.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048
+    },
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      },
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 28,
+        "min": 1,
+        "max": 50
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 4,
+        "min": 0,
+        "max": 20
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.02,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576,
+              "lte": 2.097152
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 2.097152,
+              "lte": 3.145728
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 3.145728
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.08
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/qwen-image-2512/api"
+  },
+  {
+    "id": "fal/qwen-image-3",
+    "provider": "fal",
+    "displayName": "Qwen-Image 3 (fal)",
+    "description": "Alibaba's Qwen-Image 3 on fal — text-to-image in Chinese and English, or edits from up to 3 images, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 256,
+      "maxWidth": 4096,
+      "minHeight": 256,
+      "maxHeight": 4096,
+      "minPixels": 262144,
+      "maxPixels": 4194304,
+      "maxAspect": 4
+    },
+    "aspectRatios": [],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 500
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.075
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/qwen-image-3/text-to-image/api"
+  },
+  {
+    "id": "fal/qwen-image-edit-2511",
+    "provider": "fal",
+    "displayName": "Qwen-Image Edit 2511 (fal)",
+    "description": "Alibaba's open Qwen-Image Edit 2511 on fal — edits from up to 3 images, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048
+    },
+    "aspectRatios": [],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      },
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 28,
+        "min": 1,
+        "max": 50
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 4.5,
+        "min": 1,
+        "max": 20
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.03
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/qwen-image-edit-2511/api"
+  },
+  {
     "id": "fal/recraft-remove-background",
     "provider": "fal",
     "displayName": "Recraft Remove Background (Fal)",
@@ -14727,7 +33074,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/recraft-v3",
     "provider": "fal",
     "displayName": "Recraft V3 (Fal)",
-    "description": "",
+    "description": "Recraft V3 on fal — text-to-image and image-to-image in realistic, digital-illustration and vector styles, with a color palette.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -16168,7 +34515,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/sdxl",
     "provider": "fal",
     "displayName": "SDXL (Fal)",
-    "description": "",
+    "description": "Stable Diffusion XL on fal (Fast SDXL) — text-to-image with a negative prompt, steps and guidance, at a low price.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -16517,6 +34864,1977 @@ export const MODELS: ModelEntry[] = [
       "3d-operation"
     ],
     "referenceUrl": "https://fal.ai/models/bytedance/seed3d/v3/texture/api"
+  },
+  {
+    "id": "fal/seedance-2.0",
+    "provider": "fal",
+    "displayName": "Seedance 2.0 (fal)",
+    "description": "ByteDance Seedance 2.0 on fal — video with native audio from text, first and last frames, or up to 9 reference images; 4 to 15 s, 480p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.522,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.3044
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1407
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.6848
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 1.5554
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedance-2.0/text-to-video/api"
+  },
+  {
+    "id": "fal/seedance-2.0-fast",
+    "provider": "fal",
+    "displayName": "Seedance 2.0 Fast (fal)",
+    "description": "The fast tier of ByteDance Seedance 2.0 on fal — video with native audio from text, first and last frames, or up to 9 reference images; 4 to 15 s at 480p or 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.2175,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2435
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1125
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedance-2.0/fast/text-to-video/api"
+  },
+  {
+    "id": "fal/seedance-2.0-mini",
+    "provider": "fal",
+    "displayName": "Seedance 2.0 Mini (fal)",
+    "description": "The cheapest tier of ByteDance Seedance 2.0 on fal — video with native audio from text, first and last frames, or up to 9 reference images; 4 to 15 s at 480p or 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.7735,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1547
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0721
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedance-2.0/mini/text-to-video/api"
+  },
+  {
+    "id": "fal/seedance-2.5",
+    "provider": "fal",
+    "displayName": "Seedance 2.5 (fal)",
+    "description": "ByteDance Seedance 2.5 on fal — video with native audio from text, first and last frames, or up to 30 reference images; 4 to 30 s, 480p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 30,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 30,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.365,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.473
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2205
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 1.164
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 1.84
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedance-2.5/text-to-video/api"
+  },
+  {
+    "id": "fal/seedance-2.5-flash",
+    "provider": "fal",
+    "displayName": "Seedance 2.5 Flash (fal)",
+    "description": "The fast tier of ByteDance Seedance 2.5 on fal — video with native audio from text, first and last frames, or up to 10 reference images; 4 to 30 s at 480p or 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.522,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.3044
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1407
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedance-2.5/flash/text-to-video/api"
+  },
+  {
+    "id": "fal/seedance-2.6",
+    "provider": "fal",
+    "displayName": "Seedance 2.6 (fal)",
+    "description": "ByteDance Seedance 2.6 on fal — video with native audio from text, first and last frames, or up to 30 reference images; 4 to 30 s, 720p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 30,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 30,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.5435,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.5087
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 1.2522
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 2.022
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedance-2.6/text-to-video/api"
+  },
+  {
+    "id": "fal/seedance-2.6-flash",
+    "provider": "fal",
+    "displayName": "Seedance 2.6 Flash (fal)",
+    "description": "The fast tier of ByteDance Seedance 2.6 on fal — video with native audio from text, first and last frames, or up to 10 reference images; 4 to 30 s at 720p or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.022,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2044
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.4109
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedance-2.6/flash/text-to-video/api"
+  },
+  {
+    "id": "fal/seedream-4.5",
+    "provider": "fal",
+    "displayName": "Seedream 4.5 (fal)",
+    "description": "ByteDance's Seedream 4.5 on fal — text-to-image, or edits from up to 10 images, at 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 1920,
+      "maxWidth": 4096,
+      "minHeight": 1920,
+      "maxHeight": 4096
+    },
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/bytedance/seedream/v4.5/text-to-image/api"
+  },
+  {
+    "id": "fal/seedream-5-flash",
+    "provider": "fal",
+    "displayName": "Seedream 5.0 Flash (fal)",
+    "description": "ByteDance's Seedream 5.0 Flash on fal — fast text-to-image, or edits from up to 10 images, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 240,
+      "maxWidth": 8601,
+      "minHeight": 240,
+      "maxHeight": 8601,
+      "minPixels": 921600,
+      "maxPixels": 4624220,
+      "maxAspect": 16
+    },
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.027,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedream/v5/flash/text-to-image/api"
+  },
+  {
+    "id": "fal/seedream-5-lite",
+    "provider": "fal",
+    "displayName": "Seedream 5.0 Lite (fal)",
+    "description": "ByteDance's Seedream 5.0 Lite on fal — text-to-image, or edits from up to 10 images, at 2K or 3K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 480,
+      "maxWidth": 12288,
+      "minHeight": 480,
+      "maxHeight": 12288,
+      "minPixels": 3686400,
+      "maxPixels": 9437184,
+      "maxAspect": 16
+    },
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "3K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.035,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedream/v5/lite/text-to-image/api"
+  },
+  {
+    "id": "fal/seedream-5-pro",
+    "provider": "fal",
+    "displayName": "Seedream 5.0 Pro (fal)",
+    "description": "ByteDance's Seedream 5.0 Pro on fal — text-to-image, or edits from up to 10 images, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 240,
+      "maxWidth": 8601,
+      "minHeight": 240,
+      "maxHeight": 8601,
+      "minPixels": 921600,
+      "maxPixels": 4624220,
+      "maxAspect": 16
+    },
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.135,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0675
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 2.359296
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0675
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0135
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.018
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0225
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.027
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0315
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.036
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0405
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedream/v5/pro/text-to-image/api"
+  },
+  {
+    "id": "fal/seedream-5.5",
+    "provider": "fal",
+    "displayName": "Seedream 5.5 (fal)",
+    "description": "ByteDance's Seedream 5.5 on fal — text-to-image, or edits from up to 10 images, up to 4K, with transparent backgrounds.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 240,
+      "maxWidth": 11520,
+      "minHeight": 240,
+      "maxHeight": 11520,
+      "minPixels": 921600,
+      "maxPixels": 8294400,
+      "maxAspect": 16
+    },
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0525,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 2.601123
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.62422
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1185
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.036
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.084
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.096
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.108
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seedream/v5.5/text-to-image/api"
+  },
+  {
+    "id": "fal/topaz-upscale-creative",
+    "provider": "fal",
+    "displayName": "Topaz Creative Upscale (fal)",
+    "description": "Topaz's Bloom upscalers on fal — enlarges an image to 2K or 4K, inventing detail as it goes.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.16,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.64
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://fal.ai/models/topaz/upscale/image/creative/api"
+  },
+  {
+    "id": "fal/topaz-upscale-generative",
+    "provider": "fal",
+    "displayName": "Topaz Generative Upscale (fal)",
+    "description": "Topaz's Wonder upscalers on fal — enlarges an image to 2K or 4K, rebuilding realistic detail.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.08,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.16
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://fal.ai/models/topaz/upscale/image/generative/api"
+  },
+  {
+    "id": "fal/topaz-upscale-precision",
+    "provider": "fal",
+    "displayName": "Topaz Precision Upscale (fal)",
+    "description": "Topaz's precision upscalers on fal — enlarges an image to 2K or 4K faithfully, with models for photos, art, text and faces.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "strength",
+        "kind": "float",
+        "min": 0.01,
+        "max": 1,
+        "label": "Strength",
+        "description": "Enhancement strength of the Text Refine model."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.08,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://fal.ai/models/topaz/upscale/image/precision/api"
+  },
+  {
+    "id": "fal/topaz-upscale-transparent",
+    "provider": "fal",
+    "displayName": "Topaz Transparent Upscale (fal)",
+    "description": "Topaz's transparent upscaler on fal — enlarges a logo, sprite or cutout 4 times as a PNG, keeping its transparency.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.08,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://fal.ai/models/topaz/upscale/image/transparent/api"
   },
   {
     "id": "fal/trellis",
@@ -17527,10 +37845,717 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/tripo3d/p2/image-to-3d/api"
   },
   {
+    "id": "fal/veo-3.1",
+    "provider": "fal",
+    "displayName": "Veo 3.1 (fal)",
+    "description": "Google Veo 3.1 on fal — video with optional native audio from text, first and last frames, or up to 3 reference images; 4, 6 or 8 s, 720p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 3,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 8,
+        "min": 4,
+        "max": 8,
+        "values": [
+          4,
+          6,
+          8
+        ]
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 3.2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.6
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.4
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/veo3.1/api"
+  },
+  {
+    "id": "fal/veo-3.1-extend-video",
+    "provider": "fal",
+    "displayName": "Veo 3.1 Extend Video (fal)",
+    "description": "Google Veo 3.1 on fal continues a clip Veo made, of up to 8 s, by 7 s at 720p, with optional audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The Veo clip to continue: an MP4 of up to 8 s at 720p or 1080p, 16:9 or 9:16."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 7,
+        "min": 7,
+        "max": 7,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.8,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/veo3.1/extend-video/api"
+  },
+  {
+    "id": "fal/veo-3.1-fast",
+    "provider": "fal",
+    "displayName": "Veo 3.1 Fast (fal)",
+    "description": "Google Veo 3.1 Fast on fal — video with optional native audio from text, first and last frames, or up to 3 reference images; 4, 6 or 8 s, 720p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 3,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 8,
+        "min": 4,
+        "max": 8,
+        "values": [
+          4,
+          6,
+          8
+        ]
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.35
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.3
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/veo3.1/fast/api"
+  },
+  {
+    "id": "fal/veo-3.1-fast-extend-video",
+    "provider": "fal",
+    "displayName": "Veo 3.1 Fast Extend Video (fal)",
+    "description": "Google Veo 3.1 Fast on fal continues a clip Veo made, of up to 8 s, by 7 s at 720p, with optional audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The Veo clip to continue: an MP4 of up to 8 s at 720p or 1080p, 16:9 or 9:16."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 7,
+        "min": 7,
+        "max": 7,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.05,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/veo3.1/fast/extend-video/api"
+  },
+  {
+    "id": "fal/veo-3.1-lite",
+    "provider": "fal",
+    "displayName": "Veo 3.1 Lite (fal)",
+    "description": "Google Veo 3.1 Lite on fal — low-cost video with optional native audio from text, or from a first frame and a last one; 4, 6 or 8 s at 720p or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 8,
+        "min": 4,
+        "max": 8,
+        "values": [
+          4,
+          6,
+          8
+        ]
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/veo3.1/lite/api"
+  },
+  {
     "id": "fal/video",
     "provider": "fal",
     "displayName": "Fal Video (generic)",
-    "description": "",
+    "description": "LTX Video (Lightricks) on fal — a short clip from text or a first frame, at one low price.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -17589,6 +38614,1646 @@ export const MODELS: ModelEntry[] = [
       "image-to-video"
     ],
     "referenceUrl": "https://fal.ai/models/fal-ai/ltx-video/api"
+  },
+  {
+    "id": "fal/vidu-q2-extend-video",
+    "provider": "fal",
+    "displayName": "Vidu Q2 Pro Extend Video (fal)",
+    "description": "Vidu Q2 Pro on fal continues a clip with 2 to 7 s of new footage at 720p or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 3000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 4,
+        "min": 2,
+        "max": 7,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.075
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.28
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/vidu/q2/video-extension/pro/api"
+  },
+  {
+    "id": "fal/vidu-q2-image",
+    "provider": "fal",
+    "displayName": "Vidu Q2 Image (fal)",
+    "description": "Vidu Q2 images on fal — text-to-image, or a new image that keeps the subjects of up to 3 references.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 1500
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/vidu/q2/text-to-image/api"
+  },
+  {
+    "id": "fal/vidu-q3",
+    "provider": "fal",
+    "displayName": "Vidu Q3 (fal)",
+    "description": "Vidu Q3 on fal — video with optional audio from text, or from a first frame and a last one; 1 to 16 s, 360p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 16
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.77,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.154
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/vidu/q3/text-to-video/api"
+  },
+  {
+    "id": "fal/vidu-q3-mix",
+    "provider": "fal",
+    "displayName": "Vidu Q3 Mix (fal)",
+    "description": "Vidu Q3 Mix on fal — video with optional audio from 1 to 4 reference images; 1 to 16 s, 360p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "1:1"
+    ],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": true,
+        "min": 1,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 16
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.77,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.154
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        }
+      ]
+    },
+    "tags": [
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/vidu/q3/reference-to-video/mix/api"
+  },
+  {
+    "id": "fal/vidu-q3-turbo",
+    "provider": "fal",
+    "displayName": "Vidu Q3 Turbo (fal)",
+    "description": "Vidu Q3 Turbo on fal — fast video with optional audio from text, or from a first frame and a last one; 1 to 16 s, 360p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 16
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.385,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.077
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.035
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.035
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/vidu/q3/text-to-video/turbo/api"
+  },
+  {
+    "id": "fal/vidu-q4",
+    "provider": "fal",
+    "displayName": "Vidu Q4 (fal)",
+    "description": "Vidu Q4 on fal — video from a first frame, with native audio, or from up to 12 reference images; 3 to 16 s, 540p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 12,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 12,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool"
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 16
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "540p",
+          "720p",
+          "1080p",
+          "2K",
+          "4K"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.475,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.095
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.19
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.39
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/vidu/q4/image-to-video/api"
+  },
+  {
+    "id": "fal/wan-2.7-edit-video",
+    "provider": "fal",
+    "displayName": "Wan 2.7 Edit Video (fal)",
+    "description": "Alibaba's Wan 2.7 on fal edits the first 2 to 10 s of a clip from a prompt, at 720p or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, 2 to 10 s and up to 50 MB."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 10,
+        "label": "Length (s)",
+        "description": "How much of the source to edit from its start; no more than it has."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.75,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/wan/v2.7/edit-video/api"
+  },
+  {
+    "id": "fal/wan-2.7-image",
+    "provider": "fal",
+    "displayName": "Wan 2.7 Image (fal)",
+    "description": "Alibaba's Wan 2.7 Image on fal — text-to-image in Chinese and English, or edits from up to 4 images, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 272,
+      "maxWidth": 5792,
+      "minHeight": 272,
+      "maxHeight": 5792,
+      "minPixels": 589824,
+      "maxPixels": 4194304,
+      "maxAspect": 8
+    },
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 500
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/wan/v2.7/text-to-image/api"
+  },
+  {
+    "id": "fal/wan-2.7-image-pro",
+    "provider": "fal",
+    "displayName": "Wan 2.7 Image Pro (fal)",
+    "description": "Alibaba's Wan 2.7 Image Pro on fal, the higher-quality Wan 2.7 — text-to-image in Chinese and English, or edits from up to 4 images, up to 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 272,
+      "maxWidth": 5792,
+      "minHeight": 272,
+      "maxHeight": 5792,
+      "minPixels": 589824,
+      "maxPixels": 4194304,
+      "maxAspect": 8
+    },
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 500
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.075,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/wan/v2.7/pro/text-to-image/api"
+  },
+  {
+    "id": "fal/wan-2.7-video",
+    "provider": "fal",
+    "displayName": "Wan 2.7 (fal)",
+    "description": "Alibaba's Wan 2.7 on fal — video from text, first and last frames, or up to 5 reference images; 2 to 15 s (10 s with references) at 720p or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 5,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 500
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.75,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/wan/v2.7/text-to-video/api"
+  },
+  {
+    "id": "fal/wan-3.0",
+    "provider": "fal",
+    "displayName": "Wan 3.0 (fal)",
+    "description": "Alibaba's Wan 3.0 on fal — video with optional audio from text, first and last frames, or up to 10 reference images; 2 to 30 s, 480p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/wan-3.0/text-to-video/api"
+  },
+  {
+    "id": "fal/wan-3.0-prime",
+    "provider": "fal",
+    "displayName": "Wan 3.0 Prime (fal)",
+    "description": "Alibaba's Wan 3.0 Prime on fal — video with optional audio from text, first and last frames, or up to 10 reference images; 2 to 30 s, 480p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.4,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.068
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/wan-3.0-prime/text-to-video/api"
+  },
+  {
+    "id": "fal/z-image-base",
+    "provider": "fal",
+    "displayName": "Z-Image Base (fal)",
+    "description": "Alibaba's open Z-Image Base on fal, the undistilled Z-Image — text-to-image with guidance and a negative prompt, up to 4 megapixels.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048
+    },
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      },
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 28,
+        "min": 1,
+        "max": 50
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 4,
+        "min": 1,
+        "max": 20
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.01,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.01
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/z-image/base/api"
+  },
+  {
+    "id": "fal/z-image-turbo",
+    "provider": "fal",
+    "displayName": "Z-Image Turbo (fal)",
+    "description": "Alibaba's open Z-Image Turbo on fal — the cheapest quick text-to-image, or edits of one image, whole or inside a mask, up to 4 megapixels.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 512,
+      "maxWidth": 2048,
+      "minHeight": 512,
+      "maxHeight": 2048
+    },
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 8,
+        "min": 1,
+        "max": 8
+      },
+      {
+        "name": "strength",
+        "kind": "float",
+        "min": 0.01,
+        "max": 1
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.005,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.005
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.mask",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "region",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.enable_prompt_expansion",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0025
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/z-image/turbo/api"
   },
   {
     "id": "google/gemini-2.5-flash-image",
@@ -30605,6 +53270,175 @@ export const MODELS: ModelEntry[] = [
             "kind": "usd",
             "value": 0.03563
           }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0076
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0152
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0228
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0304
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.038
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0456
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0532
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0608
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0684
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.076
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0836
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0912
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0988
+          }
         }
       ]
     },
@@ -30948,6 +53782,175 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "usd",
             "value": 0.06037
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.13
           }
         }
       ]
@@ -75865,5 +98868,1106 @@ export const MODELS: ModelEntry[] = [
       "premium"
     ],
     "referenceUrl": "https://platform.vidu.com/docs/api-reference/video-models/vidu-q4-preview/image-to-video"
+  },
+  {
+    "id": "xai/grok-imagine-image",
+    "provider": "xai",
+    "displayName": "Grok Imagine Image",
+    "description": "xAI's Grok Imagine Image 1.0 — text-to-image and edits from up to 3 images, at 1K or 2K for the same price.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "2:3",
+      "3:2",
+      "9:19.5",
+      "19.5:9",
+      "9:20",
+      "20:9",
+      "1:2",
+      "2:1"
+    ],
+    "aspectRatioDescription": "For text-to-image and edits of 2 or more images. An edit of one image keeps its shape.",
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.02,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://docs.grok.com/developers/rest-api-reference/inference/images"
+  },
+  {
+    "id": "xai/grok-imagine-image-2.0",
+    "provider": "xai",
+    "displayName": "Grok Imagine Image 2.0",
+    "description": "xAI's Grok Imagine Image 2.0 — text-to-image and edits from up to 5 images, 1K to 2K, at low or medium quality.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "2:3",
+      "3:2",
+      "9:19.5",
+      "19.5:9",
+      "9:20",
+      "20:9",
+      "1:2",
+      "2:1",
+      "21:9",
+      "5:2"
+    ],
+    "aspectRatioDescription": "For text-to-image and edits of 2 or more images. An edit of one image keeps its shape.",
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium"
+        ],
+        "default": "low",
+        "label": "Quality",
+        "description": "Medium spends more compute on finer detail, for $0.02 more an image."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.05
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://docs.grok.com/developers/rest-api-reference/inference/images"
+  },
+  {
+    "id": "xai/grok-imagine-video",
+    "provider": "xai",
+    "displayName": "Grok Imagine Video",
+    "description": "xAI's Grok Imagine Video 1.0 — text-to-video, image-to-video or up to 7 reference images, with sound; 1 to 15 s (10 with references), 480p or 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9",
+      "5:2"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 8,
+        "min": 1,
+        "max": 15,
+        "description": "1 to 15 s, or up to 10 s with reference images."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "default": "480p"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.014
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.grok.com/developers/rest-api-reference/inference/videos"
+  },
+  {
+    "id": "xai/grok-imagine-video-1.5",
+    "provider": "xai",
+    "displayName": "Grok Imagine Video 1.5",
+    "description": "xAI's Grok Imagine Video 1.5 — text-to-video, image-to-video, up to 14 reference images and 3 preset voices, and pinned first, last and in-between frames, with lip-synced speech; 1 to 15 s, 480p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9",
+      "5:2"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": true,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 20,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "keyframe",
+        "required": false,
+        "min": 0,
+        "max": 4
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 14
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 8,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "480p",
+        "description": "1080p is for a prompt or a first frame alone. References, voices, a last frame or keyframes go to 720p."
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.64,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.25
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 11
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 12
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 13
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 14
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 15
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 16
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 17
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.17
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 18
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 19
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.19
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 20
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "keyframes"
+    ],
+    "referenceUrl": "https://docs.grok.com/developers/rest-api-reference/inference/videos"
+  },
+  {
+    "id": "xai/grok-imagine-video-1.5-lite",
+    "provider": "xai",
+    "displayName": "Grok Imagine Video 1.5 Lite",
+    "description": "xAI's Grok Imagine Video 1.5 Lite — text-to-video and image-to-video with lip-synced speech at xAI's lowest price; 1 to 15 s, 480p to 1080p (upscaled from 720p).",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9",
+      "5:2"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 8,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "480p"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.16,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://docs.grok.com/developers/rest-api-reference/inference/videos"
   }
 ];

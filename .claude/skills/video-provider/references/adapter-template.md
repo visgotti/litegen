@@ -29,7 +29,7 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError,
+    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError,
     ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
@@ -369,12 +369,10 @@ impl VideoProvider for AcmeVideoProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        HealthCheckResult {
-            healthy: self.is_configured(),
-            message: if self.is_configured() { "Acme provider configured" } else { "Acme provider not configured" }.into(),
-            latency_ms: None,
-        }
+    /// The question every Acme adapter asks about a key (rule 19). A vendor
+    /// with only videos has its `KEY_QUESTION` here, as in the image template.
+    async fn check_key(&self) -> KeyCheck {
+        crate::providers::image::acme::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 ```

@@ -1,0 +1,61 @@
+models: pixverse/pixverse-v6-t2v
+model `string` (required)
+- pixverse/pixverse-v6-t2v
+input `object` (required)
+prompt `string` (required)
+Both Chinese and English are supported. Each Chinese character or letter counts as one character. The character encoding is UTF-8, and any excess is automatically truncated.
+- pixverse/pixverse-v6-t2v: no more than 5,000 characters.
+parameters `object` (required)
+size `string` (required)
+The resolution of the generated video, in the format of `width*height` in pixels.
+360P | 16:9 | 640*360
+4:3 | 640*480
+1:1 | 640*640
+3:4 | 480*640
+9:16 | 360*640
+3:2 | 640*432
+2:3 | 432*640
+21:9 | 640*288
+540P | 16:9 | 1024*576
+4:3 | 1024*768
+1:1 | 1024*1024
+3:4 | 768*1024
+9:16 | 576*1024
+3:2 | 1024*688
+2:3 | 688*1024
+21:9 | 1024*448
+720P | 16:9 | 1280*720
+4:3 | 1108*832
+1:1 | 960*960
+3:4 | 832*1108
+9:16 | 720*1280
+3:2 | 1200*800
+2:3 | 800*1200
+21:9 | 1280*560
+1080P | 16:9 | 1920*1080
+4:3 | 1664*1248
+1:1 | 1440*1440
+3:4 | 1248*1664
+9:16 | 1080*1920
+3:2 | 1776*1184
+2:3 | 1184*1776
+21:9 | 1920*832
+duration `integer` (required)
+- pixverse/pixverse-v6-t2v: an integer in the range [1, 15].
+audio `boolean` (optional)
+- `false`: the default value. A silent video is output.
+- `true`: a video with sound is output.
+watermark `boolean` (optional)
+- `false`: Default value, no watermark added.
+- `true`: Add a watermark.
+shot_type `string` (Optional)
+Supported models: pixverse/pixverse-v6-t2v.
+- `single`: Default value, generates a single-shot video.
+- `multi`: Multiple shots, and the system will intelligently split the video into shots.
+- To consistently output a single shot: set `shot_type="single"` and describe a single-shot scene in the prompt.
+- To consistently output multiple shots: set `shot_type="multi"` and describe a multi-shot scene in the prompt.
+seed`integer` (Optional)
+Random number seed, with a value range of `[0, 2147483647]`.
+Supported models: pixverse/pixverse-v6-t2v.
+Supported models: pixverse/pixverse-v6-t2v.
+Describe a multi-shot scene in the `prompt` and set `shot_type` to `multi` to generate a multi-shot video with audio.

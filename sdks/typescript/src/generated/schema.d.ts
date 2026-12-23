@@ -200,7 +200,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/admin/providers — Every provider adapter with its effective config. Secrets are masked. */
+        /**
+         * GET /v1/admin/providers — Every provider adapter with its effective config. Secrets are masked.
+         *     A config stored for a provider this version no longer has is listed too, with no `modalities`,
+         *     so it can be deleted.
+         */
         get: operations["admin_list_providers"];
         put?: never;
         post?: never;
@@ -224,10 +228,12 @@ export interface paths {
          *     on the server's disk into its database, encrypted, without showing them.
          *     The file is a `.env` file, a YAML or JSON file of variables, or a
          *     litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
-         *     whose key each is, with the region or api_base set beside them. Only files
-         *     the operator listed in `provider_key_files` can be read. The answer names
-         *     each provider, the variables used and a key's last four characters, never
-         *     a key. Start with `dry_run` to see what would change.
+         *     whose key each is, with the region, api_base or workspace set beside them.
+         *     Only files the operator listed in `provider_key_files` can be read. Each key is shown
+         *     to its vendor first, with a request that costs nothing, and one the vendor
+         *     refuses is not stored. The answer names each provider, the variables used
+         *     and a key's last four characters, never a key. Start with `dry_run` to see
+         *     what would change.
          */
         post: operations["admin_import_provider_keys"];
         delete?: never;
@@ -267,7 +273,8 @@ export interface paths {
          *     falls back to env/YAML), and a field left out keeps its stored value.
          *     A key left out or `null` keeps its stored value, and one sent as `""`
          *     removes it (the env/YAML key applies again). A map (`model_mapping`,
-         *     `extra_headers`) or `options` sent replaces the stored one whole.
+         *     `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
+         *     one whole.
          *     In-flight jobs finish on the instance they started with.
          */
         patch: operations["admin_patch_provider"];
@@ -1839,6 +1846,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/uploads — A link that takes one file from your machine, to use as an input.
+         * @description `PUT` the raw file to `upload_url` within 15 minutes
+         *     (`curl -T photo.png "<upload_url>"`; no other header is needed), then pass
+         *     `{ "type": "upload", "value": "<id>" }` in `reference_images`, or as
+         *     `source_video` or `source_model` with its `format`. Only your own app can
+         *     use it, and litegen deletes it 24 hours later.
+         *
+         *     Live: `curl -X POST https://app.litegen.ai/api/v1/uploads -H "Authorization: Bearer sk_live_..."`
+         */
+        post: operations["create_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/uploads/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /v1/uploads/{id} — Send the file an upload link takes.
+         * @description The body is the raw file; the link `POST /v1/uploads` gave is the
+         *     permission, so no key is sent. It takes one file: a try that fails (the
+         *     connection broke, the file was too large) leaves it good for another.
+         *
+         *     Live: `curl -T photo.png "https://app.litegen.ai/api/v1/uploads/{id}?owner=...&expires=...&signature=..."`
+         */
+        put: operations["put_upload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users": {
         parameters: {
             query?: never;
@@ -3360,6 +3417,12 @@ export interface components {
         ImageView: "front" | "front-left" | "left" | "back-left" | "back" | "back-right" | "right" | "front-right" | "top" | "bottom";
         /** @description Request body for `POST /v1/admin/providers/import-keys`. */
         ImportProviderKeysRequest: {
+            /**
+             * @description Show each key to its vendor first, on a dry run too, with a request
+             *     that costs nothing, and don't store one the vendor refuses. A vendor
+             *     that can't be asked stops nothing. Default: true.
+             */
+            check?: boolean;
             /** @description Say what an import would do, and store nothing. */
             dry_run?: boolean;
             /**
@@ -3417,6 +3480,7 @@ export interface components {
             status: components["schemas"]["ProviderKeyImportStatus"];
             /** @description The file's variables it was read from. */
             variables: string[];
+            vendor?: null | components["schemas"]["VendorKeyCheck"];
         };
         /**
          * @description Who keeps a clip in place.
@@ -3481,6 +3545,11 @@ export interface components {
             id: string;
             is_active: boolean;
         };
+        /**
+         * @description What a vendor said about a key.
+         * @enum {string}
+         */
+        KeyVerdict: "accepted" | "refused" | "unknown";
         /**
          * @description Where a model's keyframes may sit in the clip.
          * @enum {string}
@@ -4882,7 +4951,7 @@ export interface components {
          *
          *     Exists for `output_formats`, where the vendors genuinely disagree on
          *     cardinality: Meshy emits every requested container from one job, Rodin's
-         *     `geometry_file_format` is a scalar so only one is reachable, and Stability
+         *     `geometry_file_format` is a scalar so only one is reachable, and TRELLIS
          *     emits GLB with no choice at all. `max_items` is how a model states which of
          *     those it is, so an unsatisfiable request fails in validation rather than
          *     after the vendor has been billed.
@@ -5017,6 +5086,13 @@ export interface components {
             api_base?: string | null;
             api_key?: string | null;
             api_keys?: string | null;
+            /**
+             * @description What the vendor needs to know beside the key, by name: Alibaba's
+             *     `workspace_id`. It is shown back, so never a secret.
+             */
+            credentials_extra?: {
+                [key: string]: string;
+            } | null;
             /** @description False takes the provider out of service until re-enabled. */
             enabled?: boolean | null;
             extra_headers?: {
@@ -5164,7 +5240,7 @@ export interface components {
             };
             /** @description Provider-specific options. */
             options?: unknown;
-            /** @description Provider name (e.g. "openai", "stability", "replicate"). */
+            /** @description Provider name (e.g. "openai", "recraft", "replicate"). */
             provider: string;
         };
         /** @description Response for `GET /v1/admin/providers`. */
@@ -5181,6 +5257,10 @@ export interface components {
              *     it keeps the URL in force.
              */
             api_base?: string | null;
+            /** @description What the vendor is told beside the key, such as Alibaba's `workspace_id`. */
+            credentials_extra: {
+                [key: string]: string;
+            };
             enabled: boolean;
             /** @description Header names only; values can carry secrets. */
             extra_header_names: string[];
@@ -5213,7 +5293,14 @@ export interface components {
             provider: string;
         };
         ProviderHealth: {
+            /** @description Whether the vendor took the gateway's key (`key` is `accepted`). */
             healthy: boolean;
+            /**
+             * @description What the vendor said about the key. `unknown`: it couldn't be asked, or
+             *     didn't say (an outage, a timeout, a proxy that doesn't route the
+             *     check), so the key may well be good.
+             */
+            key: components["schemas"]["KeyVerdict"];
             /** Format: date-time */
             last_checked?: string | null;
             /** Format: int64 */
@@ -5230,7 +5317,7 @@ export interface components {
          * @description What an import did, or on a dry run would do, with one provider's key.
          * @enum {string}
          */
-        ProviderKeyImportStatus: "imported" | "replaced" | "unchanged" | "kept" | "incomplete";
+        ProviderKeyImportStatus: "imported" | "replaced" | "unchanged" | "kept" | "incomplete" | "refused";
         /**
          * @description The part of a runtime provider config that isn't a key. Unset fields fall
          *     back to the provider's env/YAML config. `extra_headers` values may carry a
@@ -5239,6 +5326,13 @@ export interface components {
          */
         ProviderSettings: {
             api_base?: string | null;
+            /**
+             * @description What the vendor needs to know beside the key, by name: Alibaba's
+             *     `workspace_id`. It is shown back, so never a secret.
+             */
+            credentials_extra?: {
+                [key: string]: string;
+            } | null;
             /** @description False takes the provider out of service until re-enabled. */
             enabled?: boolean | null;
             extra_headers?: {
@@ -5362,7 +5456,7 @@ export interface components {
             status: string;
         };
         /** @enum {string} */
-        RefImageKind: "base64" | "url" | "blob" | "generation";
+        RefImageKind: "base64" | "url" | "blob" | "generation" | "upload";
         RefInputSpec: {
             /**
              * @description Whether the vendor takes a `data:` URI where it takes a URL (default
@@ -5413,7 +5507,7 @@ export interface components {
             /** Format: int32 */
             min_count: number;
             /**
-             * @description The mask role's vendor grows masks itself (Stability's `grow_mask`):
+             * @description The mask role's vendor grows masks itself (FLUX erase's `dilate_pixels`):
              *     `mask_grow_px` goes to it, explicitly, instead of litegen dilating.
              */
             native_grow?: boolean;
@@ -5462,11 +5556,15 @@ export interface components {
             /**
              * @description Where the image comes from. `generation`: a stored litegen image, by its
              *     generation id; this is how to edit or animate one litegen just made.
-             *     `url`: a public http(s) URL. `base64`: the image itself. `blob`: a part
-             *     of a multipart request.
+             *     `upload`: a file you sent to a `POST /v1/uploads` link, by the upload's
+             *     id. `url`: a public http(s) URL. `base64`: the image itself. `blob`: a
+             *     part of a multipart request.
              */
             type: components["schemas"]["RefImageKind"];
-            /** @description The generation id, URL, base64 data or part name that `type` says it is. */
+            /**
+             * @description The generation id, upload id, URL, base64 data or part name that `type`
+             *     says it is.
+             */
             value: string;
         };
         /**
@@ -5860,20 +5958,26 @@ export interface components {
             multiple_of?: number | null;
         };
         /**
+         * @description A source file's container: any mesh format, or a clip's. The model says
+         *     which it takes (`params.source_model`, `params.source_video`).
+         * @enum {string}
+         */
+        SourceFormat: "glb" | "gltf" | "obj" | "stl" | "ply" | "fbx" | "usdz" | "usda" | "usdc" | "3mf" | "dae" | "mp4" | "mov" | "webm" | "gif";
+        /**
          * @description How a `SourceRef`'s `value` is to be read.
          * @enum {string}
          */
-        SourceKind: "generation" | "url" | "base64";
+        SourceKind: "generation" | "url" | "base64" | "upload";
         /**
          * @description Where an operation's input comes from: a stored litegen generation, or a
-         *     file of your own.
+         *     file of your own (an upload, a URL or its bytes).
          */
         SourceRef: {
-            format?: null | components["schemas"]["Model3dFormat"];
+            format?: null | components["schemas"]["SourceFormat"];
             type: components["schemas"]["SourceKind"];
             /**
-             * @description The generation id, the URL, or the base64 bytes (a `data:` URI prefix
-             *     is allowed).
+             * @description The generation id, the upload id, the URL, or the base64 bytes (a
+             *     `data:` URI prefix is allowed).
              */
             value: string;
         };
@@ -6014,6 +6118,82 @@ export interface components {
         UpdateOrgRequest: {
             name: string;
         };
+        /** @description A file litegen received through an upload link. */
+        Upload: {
+            content_type?: string | null;
+            /**
+             * Format: date-time
+             * @description When litegen deletes the file: 24 hours after it arrived.
+             */
+            expires_at: string;
+            /**
+             * @description Its container (`png`, `mp4`, `glb`, …) when litegen can tell. A mesh as
+             *     text (`obj`, `stl`, `gltf`, `dae`) can't be told apart: name its
+             *     `format` yourself where you use it.
+             */
+            format?: string | null;
+            /**
+             * Format: int32
+             * @description An image's height in pixels.
+             */
+            height?: number | null;
+            id: string;
+            /** @description What the file's first bytes say it is. */
+            kind: components["schemas"]["UploadKind"];
+            /** @description Always `upload`. */
+            object: string;
+            /**
+             * @description Pass this as an entry of `reference_images` (add a `role`), or as
+             *     `source_video` or `source_model`.
+             */
+            reference: components["schemas"]["UploadReference"];
+            /** Format: int64 */
+            size_bytes: number;
+            /**
+             * Format: int32
+             * @description An image's width in pixels.
+             */
+            width?: number | null;
+        };
+        /**
+         * @description What an uploaded file is.
+         * @enum {string}
+         */
+        UploadKind: "image" | "video" | "model3d" | "unknown";
+        /** @description A link that takes one file from your machine (`POST /v1/uploads`). */
+        UploadLink: {
+            /**
+             * @description The upload's id: what a reference of `type` `upload` names once the
+             *     file has been sent.
+             */
+            id: string;
+            /**
+             * Format: int64
+             * @description The largest file it takes. An image may be at most 20 MiB.
+             */
+            max_bytes: number;
+            /** @description Always `upload`. */
+            object: string;
+            /**
+             * @description `PUT` the file here, raw: no JSON, base64 or multipart, and no
+             *     `Authorization` header. The link is its own permission and takes one
+             *     file. `curl -T photo.png "<upload_url>"` does it.
+             */
+            upload_url: string;
+            /**
+             * Format: date-time
+             * @description When the link stops working: 15 minutes after it was made.
+             */
+            upload_url_expires_at: string;
+        };
+        /** @description How to name an upload as an input. */
+        UploadReference: {
+            format?: null | components["schemas"]["SourceFormat"];
+            /** @description Always `upload`. */
+            type: components["schemas"]["SourceKind"];
+            /** @description The upload's id. */
+            value: string;
+        };
         /** @description Cost / usage information for a generation. */
         UsageInfo: {
             /** @description Cost source: "dynamic" (from API) or "estimated" (from pricing table). */
@@ -6053,6 +6233,18 @@ export interface components {
             message: string;
             /** Format: int32 */
             status?: number | null;
+        };
+        /**
+         * @description What a vendor said about a key in the file, asked with a request that
+         *     costs nothing.
+         */
+        VendorKeyCheck: {
+            /**
+             * @description One sentence, with the vendor's own words where it gave any. Never a
+             *     key.
+             */
+            message: string;
+            verdict: components["schemas"]["KeyVerdict"];
         };
         /**
          * @description A video's camera (PixelGenie L10): `fixed` holds the shot still.
@@ -10164,6 +10356,8 @@ export interface operations {
             query?: {
                 /** @description Only this medium: `image`, `video` or `model3d`. */
                 media_type?: string;
+                /** @description Only this provider's models, by its name in an id: `fal` for `fal/flux-2-pro`. */
+                provider?: string;
                 /** @description true: every model the gateway serves, including those the caller's org pool, app access or limits leave out, which generations still enforce. Default: only the models the caller may use. */
                 all?: boolean;
                 /** @description true: only the models whose provider is set up for the caller (`is_available`), so a generation would reach a vendor. Default: those whose provider isn't set up too. */
@@ -10184,7 +10378,7 @@ export interface operations {
                     "application/json": components["schemas"]["ModelListResponse"];
                 };
             };
-            /** @description `invalid_media_type`: `media_type` names no medium */
+            /** @description `invalid_media_type`: `media_type` names no medium. `unknown_provider`: litegen has no provider by that name; the message lists them */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11918,6 +12112,169 @@ export interface operations {
             };
             /** @description A `metadata.<key>` filter names a key metadata cannot hold */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadLink"];
+                };
+            };
+            /** @description No valid key or session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The key can't generate */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description This server's store can't hold uploads (`uploads_unavailable`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    put_upload: {
+        parameters: {
+            query: {
+                /** @description From the link */
+                owner: string;
+                /** @description From the link */
+                expires: string;
+                /** @description From the link */
+                signature: string;
+            };
+            header?: never;
+            path: {
+                /** @description The upload's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The file, raw, not a form. Any other Content-Type is accepted: litegen reads what the file is from its bytes. */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description The file is stored */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Upload"];
+                };
+            };
+            /** @description No file in the body (`upload_empty`), or it broke off (`body_unreadable`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not a link this server made, or its app was deleted (`upload_link_invalid`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The file took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The link has taken a file, or is taking one now (`upload_already_used`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The link is over 15 minutes old (`upload_link_expired`) */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An image over 20 MiB, or a file over the link's `max_bytes` (`upload_too_large`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An image format no model takes, such as a phone's HEIC (`upload_unsupported_image`): convert it to PNG, JPEG, WebP or GIF and send that to the same link. Or a form (`upload_is_form`): send the raw file */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Your uploads take 2 GiB already (`uploads_full`); each is deleted 24 hours after it was sent */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The file couldn't be stored (`uploads_unavailable`); try again */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

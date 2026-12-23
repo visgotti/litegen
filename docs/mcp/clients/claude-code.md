@@ -113,6 +113,15 @@ spend nothing, add them to `permissions.allow` in `.claude/settings.json`:
 `mcp__litegen__*` allows every tool on the endpoint, including the ones
 that spend your budget.
 
+## Edit a picture on your machine
+
+Ask for it by its path: **"Make ~/Desktop/photo.png look like night."** Claude
+calls `create_upload`, sends the file to the link it gets with one `curl`
+command, which Claude Code asks you to allow, and edits it. The picture goes
+straight from your machine to LiteGen, never through the conversation, and
+LiteGen deletes it after 24 hours ([uploads](../../uploads.md)). To skip that
+prompt too, allow `Bash(curl --fail-with-body -T:*)`.
+
 ## Check it works
 
 ```bash
@@ -161,9 +170,10 @@ Connect AI tools page.
 - **A tool is missing**: the key lacks the scope, or the tool is on the other
   endpoint. See [troubleshooting](../troubleshooting.md#tools).
 - **Large results**: Claude Code warns at 10,000 tokens of tool output and
-  stops at 25,000 (`MAX_MCP_OUTPUT_TOKENS` raises it). LiteGen returns images
-  as URLs plus small previews; filter `list_models` by `media_type` rather
-  than listing every model.
+  stops at 25,000 (`MAX_MCP_OUTPUT_TOKENS` raises it), and saves a result over
+  50,000 characters to a file. LiteGen returns images as URLs plus small
+  previews, and `list_models` stays under that by saying less about each
+  model; filter it by `media_type` or `provider` to read more.
 
 ## Checked against
 

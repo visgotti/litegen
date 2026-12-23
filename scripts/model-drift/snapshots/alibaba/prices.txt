@@ -1,0 +1,221 @@
+Image Generation: Qwen Image Generation and Editing
+  qwen-image-3.0-pro | International | 1k | $0.003/image | $0.04/image
+  qwen-image-3.0-pro | International | 2k | $0.003/image | $0.075/image
+  qwen-image-3.0-pro | Global | 1k | $0.002750/image | $0.034380/image
+  qwen-image-3.0-pro | Global | 2k | $0.002750/image | $0.068761/image
+  qwen-image-3.0 | International | 1k | $0.003/image | $0.03/image
+  qwen-image-3.0 | International | 2k | $0.003/image | $0.03/image
+  qwen-image-3.0 | Global | 1k | $0.002750/image | $0.024754/image
+  qwen-image-3.0 | Global | 2k | $0.002750/image | $0.024754/image
+
+Image Generation: Qwen image generation and editing 2.0 series
+  qwen-image-2.1-pro | International | $0.04/image
+  qwen-image-2.1-turbo | International | $0.016/image
+  qwen-image-2.0-pro | International | $0.075/image
+  qwen-image-2.0-pro-2026-06-22 | International | $0.075/image
+  qwen-image-2.0-pro-2026-04-22 | International | $0.075/image
+  qwen-image-2.0-pro-2026-03-03 | International | $0.075/image
+  qwen-image-2.0 | International | $0.035/image
+  qwen-image-2.0-2026-03-03 | International | $0.035/image
+
+Image Generation: Qwen image translation
+  qwen-mt-image-2.0 | International | $0.0006/image
+
+Image Generation: Qwen text-to-image Z-Image
+  z-image-turbo | International | Prompt rewriting disabled (prompt_extend=false): $0.015/image Prompt rewriting enabled (prompt_extend=true): $0.03/image
+
+Image Generation: Wan text-to-image
+  wan2.6-t2i | International | $0.03/image
+  wan2.5-t2i-preview | International | $0.03/image
+  wan2.2-t2i-plus | International | $0.05/image
+  wan2.2-t2i-flash | International | $0.025/image
+  wan2.1-t2i-plus | International | $0.05/image
+  wan2.1-t2i-turbo | International | $0.025/image
+
+Image Generation: Wanx Image Generation and Editing
+  wan2.7-image-pro | International | $0.075/image
+  wan2.7-image | International | $0.03/image
+  wan2.6-image | International | $0.03/image
+
+Image Generation: Wanx General Image Editing
+  wan2.5-i2i-preview | International | $0.03/image
+
+Image Generation: Vidu-Image Generation
+  vidu/vidu-image_reference2image | 1K | $0.1/image
+  vidu/vidu-image_reference2image | 2K | $0.16/image
+  vidu/vidu-image_reference2image | 4K | $0.24/image
+
+Video Generation: HappyWan-Video Generation
+  happywan-prime | International | 480P | $0.0408/s | $0.068/s
+  happywan-prime | International | 720P | $0.084/s | $0.14/s
+  happywan-prime | International | 1080P | $0.168/s | $0.28/s
+  happywan-prime | International | 4K | $0.31/s | $0.51/s
+  happywan-prime | International | 4K HDR | $0.31/s | $0.59/s
+  happywan | International | 480P | $0.05/s | $0.05/s
+  happywan | International | 720P | $0.1/s | $0.1/s
+  happywan | International | 1080P | $0.2/s | $0.2/s
+
+Video Generation: HappyHorse-T2V
+  happyhorse-1.1-t2v | International | 480P | $0.07/s
+  happyhorse-1.1-t2v | International | 720P | $0.14/s
+  happyhorse-1.1-t2v | International | 1080P | $0.18/s
+  happyhorse-1.0-t2v | International | 720P | $0.14/s
+  happyhorse-1.0-t2v | International | 1080P | $0.24/s
+
+Video Generation: HappyHorse-I2V-based on first frame
+  happyhorse-1.1-i2v | International | 480P | $0.07/s
+  happyhorse-1.1-i2v | International | 720P | $0.14/s
+  happyhorse-1.1-i2v | International | 1080P | $0.18/s
+  happyhorse-1.0-i2v | International | 720P | $0.14/s
+  happyhorse-1.0-i2v | International | 1080P | $0.24/s
+
+Video Generation: HappyHorse-reference-to-video
+  happyhorse-1.1-r2v | International | 480P | $0.07/s
+  happyhorse-1.1-r2v | International | 720P | $0.14/s
+  happyhorse-1.1-r2v | International | 1080P | $0.18/s
+  happyhorse-1.0-r2v | International | 720P | $0.14/s
+  happyhorse-1.0-r2v | International | 1080P | $0.24/s
+
+Video Generation: HappyHorse-Video Editing
+  happyhorse-1.0-video-edit | International | 720P | $0.14/s
+  happyhorse-1.0-video-edit | International | 1080P | $0.24/s
+
+Video Generation: Wan3.0-Video Generation
+  wan3.0-video-prime | International | 480P | $0.068/s
+  wan3.0-video-prime | International | 720P | $0.14/s
+  wan3.0-video-prime | International | 1080P | $0.28/s
+  wan3.0-video | International | 480P | $0.05/s
+  wan3.0-video | International | 720P | $0.1/s
+  wan3.0-video | International | 1080P | $0.2/s
+  wan3.0-video-prime | Global | 480P | $0.0636/s
+  wan3.0-video-prime | Global | 720P | $0.127199/s
+  wan3.0-video-prime | Global | 1080P | $0.254399/s
+  wan3.0-video | Global | 480P | $0.041256/s
+  wan3.0-video | Global | 720P | $0.082513/s
+  wan3.0-video | Global | 1080P | $0.165025/s
+
+Video Generation: Wan-T2V
+  wan2.7-t2v-2026-06-12 | International | 720P | $0.10/s
+  wan2.7-t2v-2026-06-12 | International | 1080P | $0.15/s
+  wan2.7-t2v-2026-04-25 | International | 720P | $0.10/s
+  wan2.7-t2v-2026-04-25 | International | 1080P | $0.15/s
+  wan2.7-t2v | International | 720P | $0.10/s
+  wan2.7-t2v | International | 1080P | $0.15/s
+  wan2.6-t2v | International | 720P | $0.10/s
+  wan2.6-t2v | International | 1080P | $0.15/s
+  wan2.5-t2v-preview | International | 480P | $0.05/s
+  wan2.5-t2v-preview | International | 720P | $0.10/s
+  wan2.5-t2v-preview | International | 1080P | $0.15/s
+  wan2.2-t2v-plus | International | 480P | $0.02/s
+  wan2.2-t2v-plus | International | 1080P | $0.10/s
+  wan2.1-t2v-turbo | International | 480P | $0.036/s
+  wan2.1-t2v-turbo | International | 720P | $0.036/s
+  wan2.1-t2v-plus | International | 720P | $0.10/s
+
+Video Generation: Wanx-I2V
+  wan2.7-i2v-2026-04-25 | International | Video with audio | 720P | $0.10/s
+  wan2.7-i2v-2026-04-25 | International | Video with audio | 1080P | $0.15/s
+  wan2.7-i2v | International | Video with audio | 720P | $0.10/s
+  wan2.7-i2v | International | Video with audio | 1080P | $0.15/s
+
+Video Generation: Wanx-I2V based on first frame
+  wan2.6-i2v-flash | International | Video with audio audio=true | 720P | $0.05/s
+  wan2.6-i2v-flash | International | Video with audio audio=true | 1080P | $0.075/s
+  wan2.6-i2v-flash | International | Video without audio audio=false | 720P | $0.025/s
+  wan2.6-i2v-flash | International | Video without audio audio=false | 1080P | $0.0375/s
+  wan2.6-i2v | International | Video with audio | 720P | $0.10/s
+  wan2.6-i2v | International | Video with audio | 1080P | $0.15/s
+  wan2.5-i2v-preview | International | Video with audio | 480P | $0.05/s
+  wan2.5-i2v-preview | International | Video with audio | 720P | $0.10/s
+  wan2.5-i2v-preview | International | Video with audio | 1080P | $0.15/s
+  wan2.2-i2v-flash | International | Video without audio | 480P | $0.015/s
+  wan2.2-i2v-flash | International | Video without audio | 720P | $0.036/s
+  wan2.2-i2v-plus | International | Video without audio | 480P | $0.02/s
+  wan2.2-i2v-plus | International | Video without audio | 1080P | $0.10/s
+  wan2.1-t2v-turbo | International | Video without audio | 480P | $0.036/s
+  wan2.1-t2v-turbo | International | Video without audio | 720P | $0.036/s
+  wan2.1-t2v-plus | International | Video without audio | 720P | $0.10/s
+
+Video Generation: Wanx-I2V based on first and last frames
+  wan2.2-kf2v-flash | International | 480P | $0.015/s
+  wan2.2-kf2v-flash | International | 720P | $0.036/s
+  wan2.2-kf2v-flash | International | 1080P | $0.07/s
+  wan2.1-kf2v-plus | International | 720P | $0.10/s
+
+Video Generation: Wanx-reference-to-video
+  wan2.7-r2v-2026-06-12 | International | Video with audio | 720P | $0.10/s
+  wan2.7-r2v-2026-06-12 | International | Video with audio | 1080P | $0.15/s
+  wan2.7-r2v | International | Video with audio | 720P | $0.10/s
+  wan2.7-r2v | International | Video with audio | 1080P | $0.15/s
+  wan2.6-r2v-flash | International | Video with audio audio=true | 720P | $0.05/s
+  wan2.6-r2v-flash | International | Video with audio audio=true | 1080P | $0.075/s
+  wan2.6-r2v-flash | International | Video without audio audio=false | 720P | $0.025/s
+  wan2.6-r2v-flash | International | Video without audio audio=false | 1080P | $0.0375/s
+  wan2.6-r2v | International | Video with audio | 720P | $0.10/s
+  wan2.6-r2v | International | Video with audio | 1080P | $0.15/s
+
+Video Generation: Wan-Video Editing
+  wan2.7-videoedit | International | 720P | $0.10/s
+  wan2.7-videoedit | International | 1080P | $0.15/s
+  wan2.1-vace-plus | International | 720P | $0.10/s
+
+Video Generation: Wan-Image-to-Action
+  wan2.2-animate-move | International | Standard modewan-std | $0.12/s
+  wan2.2-animate-move | International | Professional modewan-pro | $0.18/s
+
+Video Generation: Wan-Video Person Replacement
+  wan2.2-animate-mix | International | Standard modewan-std | $0.18/s
+  wan2.2-animate-mix | International | Professional modewan-pro | $0.26/s
+
+Video Generation: Vidu-Reference-to-Video
+  vidu/viduq3-mix_reference2video | 540P | $0.08/s
+  vidu/viduq3-mix_reference2video | 720P | $0.12/s
+  vidu/viduq3-mix_reference2video | 1080P | $0.145/s
+  vidu/viduq3-ad_reference2video | 720P | $0.125/s
+  vidu/viduq3-ad_reference2video | 1080P | $0.15/s
+  vidu/viduq3-drama_reference2video | 720P | $0.14/s
+  vidu/viduq3-drama_reference2video | 1080P | $0.14/s
+
+Video Generation: Vidu-I2V-First Frame
+  vidu/viduq2-pro-fast_img2video | 720P | $0.016/ s
+  vidu/viduq2-pro-fast_img2video | 1080P | $0.032/ s
+
+Video Generation: Aishi-T2V
+  pixverse/pixverse-v6-t2v | Video with audio audio=true | 360P | $0.032/ s
+  pixverse/pixverse-v6-t2v | Video with audio audio=true | 540P | $0.04/ s
+  pixverse/pixverse-v6-t2v | Video with audio audio=true | 720P | $0.054/ s
+  pixverse/pixverse-v6-t2v | Video with audio audio=true | 1080P | $0.103/ s
+  pixverse/pixverse-v6-t2v | Video without audio audio=false | 360P | $0.023/ s
+  pixverse/pixverse-v6-t2v | Video without audio audio=false | 540P | $0.032/ s
+  pixverse/pixverse-v6-t2v | Video without audio audio=false | 720P | $0.04/ s
+  pixverse/pixverse-v6-t2v | Video without audio audio=false | 1080P | $0.08/s
+
+Video Generation: Aishi-I2V-Based on First Frame
+  pixverse/pixverse-v6-it2v | Video with audio audio=true | 360P | $0.032/ s
+  pixverse/pixverse-v6-it2v | Video with audio audio=true | 540P | $0.04/ s
+  pixverse/pixverse-v6-it2v | Video with audio audio=true | 720P | $0.054/ s
+  pixverse/pixverse-v6-it2v | Video with audio audio=true | 1080P | $0.103/ s
+  pixverse/pixverse-v6-it2v | Video without audio audio=false | 360P | $0.023/ s
+  pixverse/pixverse-v6-it2v | Video without audio audio=false | 540P | $0.032/ s
+  pixverse/pixverse-v6-it2v | Video without audio audio=false | 720P | $0.04/ s
+  pixverse/pixverse-v6-it2v | Video without audio audio=false | 1080P | $0.08/s
+
+Video Generation: Aishi-I2V-Based on First and Last Frame
+  pixverse/pixverse-v6-kf2v | Video with audio audio=true | 360P | $0.032/ s
+  pixverse/pixverse-v6-kf2v | Video with audio audio=true | 540P | $0.04/ s
+  pixverse/pixverse-v6-kf2v | Video with audio audio=true | 720P | $0.054/ s
+  pixverse/pixverse-v6-kf2v | Video with audio audio=true | 1080P | $0.103/ s
+  pixverse/pixverse-v6-kf2v | Video without audio audio=false | 360P | $0.023/ s
+  pixverse/pixverse-v6-kf2v | Video without audio audio=false | 540P | $0.032/ s
+  pixverse/pixverse-v6-kf2v | Video without audio audio=false | 720P | $0.04/ s
+  pixverse/pixverse-v6-kf2v | Video without audio audio=false | 1080P | $0.08/s
+
+Video Generation: Aishi-Reference-to-Video
+  pixverse/pixverse-v6-r2v | Video with audio audio=true | 360P | $0.032/ s
+  pixverse/pixverse-v6-r2v | Video with audio audio=true | 540P | $0.04/ s
+  pixverse/pixverse-v6-r2v | Video with audio audio=true | 720P | $0.054/ s
+  pixverse/pixverse-v6-r2v | Video with audio audio=true | 1080P | $0.103/ s
+  pixverse/pixverse-v6-r2v | Video without audio audio=false | 360P | $0.023/ s
+  pixverse/pixverse-v6-r2v | Video without audio audio=false | 540P | $0.032/ s
+  pixverse/pixverse-v6-r2v | Video without audio audio=false | 720P | $0.04/ s
+  pixverse/pixverse-v6-r2v | Video without audio audio=false | 1080P | $0.08/s

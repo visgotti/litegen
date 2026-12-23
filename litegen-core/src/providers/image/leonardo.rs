@@ -6,12 +6,24 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::key_check::Question;
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras,
-    ImageProvider, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
 };
 use crate::types::*;
+
+/// Leonardo's free question about a key: whose it is.
+/// @see <https://docs.leonardo.ai/v1.0/reference/getuserself.md> (2026-12-23) — `GET /me`
+/// @see <https://docs.leonardo.ai/docs/api-error-messages.md> (2026-12-23) — a bad key gets "Authentication hook unauthorized
+///   this request" or "Invalid response from authorization hook", with no word on the HTTP status; a made-up one got the
+///   first as a 401 (2026-12-23)
+pub(crate) const KEY_QUESTION: Question = Question::get("Leonardo", "/me", |a| match a.body["error"].as_str() {
+    Some(why) if why.contains("authorization hook") || why.contains("Authentication hook") => Some(a.refused()),
+    Some(_) if a.status == 200 => Some(a.unclear()),
+    _ => None,
+});
 
 /// Upload reference bytes to Leonardo's presigned-S3 init-image endpoint,
 /// returning the resulting `imageId`. Shared by the image and video providers.
@@ -483,15 +495,8 @@ impl ImageProvider for LeonardoImageProvider {
         ))
     }
 
-    async fn health_check(&self) -> HealthCheckResult {
-        if !self.is_configured() {
-            return HealthCheckResult {
-                healthy: false,
-                message: "Leonardo provider not configured".into(),
-                latency_ms: None,
-            };
-        }
-        HealthCheckResult { healthy: true, message: "Leonardo provider configured".into(), latency_ms: None }
+    async fn check_key(&self) -> KeyCheck {
+        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
     }
 }
 
@@ -923,5 +928,29 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
         assert!(cdn.received_requests().await.unwrap().is_empty(), "a private address was fetched");
+    }
+
+    /// Both Leonardo adapters check a key by asking whose it is. Its docs give
+    /// the two answers to a bad key without their HTTP status, so the words
+    /// are read.
+    /// @see <https://docs.leonardo.ai/v1.0/reference/getuserself.md> (2026-12-23) — `GET /me`
+    /// @see <https://docs.leonardo.ai/docs/api-error-messages.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_key_is_checked_by_asking_whose_it_is() {
+        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::KeyVerdict::*;
+        reads(
+            &[image::<LeonardoImageProvider>(), video::<crate::providers::video::leonardo::LeonardoVideoProvider>()],
+            "GET /me",
+            ("authorization", "Bearer the-key"),
+            &[
+                (answer(200, json!({ "user_details": [{ "user": { "id": "00000000-0000-4000-8000-000000000001", "username": "acme" }, "apiConcurrencySlots": 10 }] })), Accepted, ""),
+                // What a made-up key got on 2026-12-23.
+                (answer(401, json!({ "error": "Authentication hook unauthorized this request", "path": "$", "code": "access-denied" })), Refused, "Authentication hook unauthorized this request"),
+                (answer(500, json!({ "error": "Invalid response from authorization hook", "path": "$", "code": "unexpected" })), Refused, "Invalid response from authorization hook"),
+                (answer(200, json!({ "error": "something else", "path": "$", "code": "unexpected" })), Unknown, "something else"),
+            ],
+        )
+        .await;
     }
 }

@@ -99,6 +99,11 @@ MIRRORED = {
     "ImportProviderKeysRequest": t.ImportProviderKeysRequest,
     "ImportProviderKeysResponse": t.ImportProviderKeysResponse,
     "ImportedProviderKey": t.ImportedProviderKey,
+    "VendorKeyCheck": t.VendorKeyCheck,
+    # A file from the caller's machine, as an input.
+    "UploadLink": t.UploadLink,
+    "Upload": t.Upload,
+    "UploadReference": t.UploadReference,
     "ProviderConfigView": t.ProviderConfigView,
     "InviteResponse": t.InviteResponse,
     "PendingInvitation": t.PendingInvitation,

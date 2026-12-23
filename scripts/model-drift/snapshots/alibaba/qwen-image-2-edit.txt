@@ -1,0 +1,48 @@
+models: qwen-image-2.0-pro
+model `string` (Required)
+The model name. Example: qwen-image-2.0-pro.
+input `object` (Required)
+messages `array` (Required)
+The request content array. Only single-turn conversations are currently supported, so the array must contain exactly one object with the `role` and `content` properties.
+role`string` (Required)
+The message sender role. Must be `user`.
+content`array` (Required)
+The message content, consisting of one to three images in the format `{"image": "..."}` and a single editing instruction in the format `{"text": "..."}`.
+image `string` (Required)
+The URL or Base64-encoded data of the input image. You can provide one to three images.
+- Image resolution: For best results, the image width and height should both be between 384 and 3072 pixels. Low resolution may result in blurry output, while high resolution increases processing time.
+- Image size: No more than 10 MB.
+1. Public URL:
+2. Base64-encoded image string
+- For Base64 encoding specifications, see Pass an image using Base64 encoding.
+text`string`(Required)
+Supports Chinese and English. The `qwen-image-2.0` series accept up to 1,300 tokens. The system truncates excess tokens.
+Note: The `content` array must contain exactly one `text` object. Otherwise, an error will occur.
+parameters `object` (Optional)
+n `integer` (Optional)
+The number of output images. Default: 1.
+For the qwen-image-2.0 series models, you can choose to output one to six images.
+negative_prompt `string` (Optional)
+Supports Chinese and English. Maximum 500 characters. Each Chinese character, letter, number, or symbol counts as one character. Excess characters are automatically truncated.
+size `string` (Optional)
+The output image resolution in the format `width*height`. Example: `"1024*1536"`.
+qwen-image-2.0 series models:
+- The total number of pixels must be between 512*512 and 2048*2048.
+- By default, the total number of pixels is close to `1024*1024`, with an aspect ratio similar to the input image (or the last image in a multi-image input).
+> If you specify the `size` parameter, the system uses the width and height specified by `size` as the target and adjusts the dimensions of the actual output image to the nearest multiples of 16. For example, if you specify `1033*1032`, the output image size is `1040*1024`.
+- 1:1: 1024*1024, or 1536*1536
+- 2:3: 768*1152, or 1024*1536
+- 3:2: 1152*768, or 1536*1024
+- 3:4: 960*1280, or 1080*1440
+- 4:3: 1280*960, or 1440*1080
+- 9:16: 720*1280, or 1080*1920
+- 16:9: 1280*720, or 1920*1080
+- 21:9: 1344*576, or 2048*872
+prompt_extend `bool` (Optional)
+Enables intelligent prompt rewriting. Default: `true`. When enabled, the model optimizes the positive prompt (`text`), significantly improving results for simple prompts.
+watermark `bool` (Optional)
+Adds a "Qwen-Image" watermark to the bottom-right corner. Default: `false`.
+seed `integer` (Optional)
+The random number seed. Valid range: `[0, 2147483647]`.
+Setting the same `seed` value helps maintain relative stability in generated output. If omitted, the algorithm uses a random seed.
+Note: Image generation is probabilistic. Even with the same `seed`, results may vary between calls.

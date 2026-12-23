@@ -1,0 +1,65 @@
+models: wan2.7-r2v, wan2.7-r2v-2026-06-12
+model `string` (Required)
+input `object` (Required)
+prompt `string` (Required)
+- wan2.7-r2v, wan2.7-r2v-2026-06-12: up to 5,000 characters.
+Reference notation: For Chinese prompts, refer to images with labels like "Image 1, Image 2" and to videos with labels like "Video 1, Video 2". For English prompts, write labels like "Image 1" and "Video 1". Leave a space between the letters and the number, and capitalize the first letter. The order follows the `media` array order. Images and videos are counted separately, so labels such as Image 1 and Video 1 can coexist. If there is exactly one image or one video as the reference, you can simply write "reference image" or "reference video".
+Scene description: Suppose reference Image 1 is a cat and Image 2 is a room. To describe the cat playing in the room, two styles are supported: one directly uses the labels (for example, "Image 1 plays in Image 2"); the other adds the subject and scene for clarification (for example, "the cat in Image 1 plays in the room in Image 2").
+For prompt tips, see the T2V/I2V Prompt Guide.
+negative_prompt `string` (Optional)
+Supports Chinese and English, up to 500 characters in length; the excess is automatically truncated.
+media `array` (Required)
+- Each element in the array is a media object containing the `type` and `url` fields.
+- The order in which characters are referenced in `prompt` follows the array order. Images and videos are counted separately, so Image 1 and Video 1 can coexist.
+- The 1st `reference_video` in the array corresponds to Video 1, the 2nd to Video 2, and so on.
+- The 1st `reference_image` in the array corresponds to Image 1, the 2nd to Image 2, and so on.
+type `string` (Required)
+- `reference_image`: Reference image. Provides reference for the main character (person/animal/object) and the scene.
+- `reference_video`: Reference video. Provides reference for the main character (person/animal/object) and the voice. Passing empty-scene videos is not recommended.
+- `first_frame`: First frame image. The video is generated based on the first frame, which usually contains the main character (person/animal/object). It can be passed together with reference images for joint control. Common usages are as follows:
+- First frame image: at most 1 image can be passed.
+- At least one reference image or reference video must be passed, and reference images + reference videos ≤ 5.
+url `string` (required)
+The reference image URL or Base64-encoded data. The reference image can be a subject (person/animal/object) or a background. When a subject is included, include only one character.
+- Resolution: width and height range from [240, 8000] pixels.
+- Aspect ratio: 1:8 to 8:1.
+- File size: no more than 20 MB.
+1. Public URL:
+2. Base64-encoded image string:
+- Data format: `data:{MIME_type};base64,{base64_data}`.
+- Format: mp4, mov.
+- Duration: 1 to 30 s.
+- Resolution: width and height range from [240,4096] pixels.
+- Aspect ratio: 1:8 to 8:1.
+- File size: no more than 100 MB.
+1. Public URL:
+reference_voice `string` (optional)
+The audio URL. It is used to specify the voice of the main character in the reference asset (image/video). Use it together with `reference_image` or `reference_video`. This audio serves only as a voice reference and is independent of the spoken content. For better matching, keep the language of the reference audio consistent with that of the prompt.
+- Default behavior: if `reference_video` itself contains audio but `reference_voice` is not specified, the original video audio is used by default.
+- Priority: if both `reference_video` (with audio) and `reference_voice` are passed in, the voice of `reference_voice` takes precedence and overrides the original video audio.
+- Format: wav, mp3.
+- Duration: 1 to 10 s.
+- File size: no more than 15 MB.
+1. Public URL:
+parameters `object` (optional)
+resolution `string` (optional)
+`resolution` directly affects costs. Confirm in the Model Studio console before making a call.
+- wan2.7-r2v, wan2.7-r2v-2026-06-12: valid values: 720P, 1080P. The default value is `1080P`.
+ratio `string` (optional)
+- If no first frame image is provided: the video is generated according to the specified `ratio` parameter.
+- If a first frame image is provided: the `ratio` parameter is automatically ignored, and a video with an aspect ratio close to that of the first frame image is generated.
+- `16:9` (default)
+- `9:16`
+- `1:1`
+- `4:3`
+- `3:4`
+duration `integer` (optional)
+- wan2.7-r2v, wan2.7-r2v-2026-06-12: the default value is 5.
+- When the reference assets contain videos: the value is an integer within [2, 10].
+- When the reference assets do not contain videos: the value is an integer within [2, 15].
+prompt_extend `boolean` (optional)
+watermark `boolean` (optional)
+- `false` (default): do not add a watermark.
+- `true`: add a watermark.
+seed`integer` (optional)
+The random number seed, ranging from `[0, 2147483647]`.

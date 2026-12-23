@@ -3,9 +3,14 @@
 Most image vendors answer in one call. Some run a job instead and are polled
 until it finishes: BFL, Replicate, Kling, Leonardo, Luma, Runway and Vidu, and
 TokenHub for its Kling and Vidu models (`tokenhub/kling-image-*` and
-`tokenhub/vidu-image-q2`) and Ideogram for its 4.5, 4.6 and vector models and
-Replace Background. For those, litegen never loses an image to its own
-deadline, and a caller can choose not to wait at all.
+`tokenhub/vidu-image-q2`), Alibaba for its Wan and Vidu ones
+(`alibaba/wan2.7-image*` and `alibaba/vidu-image`) and Ideogram for its 4.5, 4.6 and vector models and
+Replace Background. So does fal for FLUX 3 and 3.1 Image and for the image
+models it resells from other vendors (`fal/nano-banana-3`, `fal/gpt-image-2`,
+`fal/seedream-5.5` and the rest), but not for its other FLUX models, SDXL,
+Recraft, Bria, background removal and SAM. For the ones that run as jobs,
+litegen never loses an image to its own deadline, and a caller can choose not
+to wait at all.
 
 ## A job that outlasts the vendor timeout
 
