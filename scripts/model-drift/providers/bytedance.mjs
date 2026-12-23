@@ -182,6 +182,26 @@ function paramDigest(md, heading, ours) {
       if (scope !== 'other') supported([inline[1]]);
       continue;
     }
+    // "Image `object`": the content item the signatures below it belong to.
+    if (/^[A-Z][A-Za-z ]+ `object`$/.test(t)) {
+      out.push(t);
+      scope = 'param';
+      label = null;
+      continue;
+    }
+    // "**Values for ** **`role`**: Required. Set `role` to `reference_image` …"
+    const forParam = t.match(/^\*\*Values for\s*\*\*\s*\*\*`([^`]+)`\*\*:\s*(.+)$/);
+    if (forParam) {
+      out.push(`  ${label ? `[${label}] ` : ''}${forParam[1]}: ${plain(forParam[2])}`);
+      label = null;
+      continue;
+    }
+    // "* > Dreamina-Seedance-2.0 series: 9 images": how many assets a model takes.
+    const count = t.match(/^\*\s+(?:>\s*)?(?:\*\*)?([^*:]+):(?:\*\*)?\s*(\d+ (?:images?|videos?|audio clips?))$/);
+    if (count && isModelName(count[1])) {
+      if (oursIn(count[1], ours).length) out.push(`  ${count[1].trim()}: ${count[2]}`);
+      continue;
+    }
     const block = t.match(/^\*\*([^*]+?)\*\*$/);
     if (block && isModelName(block[1])) {
       scope = oursIn(block[1], ours).length ? 'ours' : 'other';
@@ -202,7 +222,8 @@ function paramDigest(md, heading, ours) {
       else if (!table) {
         // The header decides: a column per model (keep ours), or a row per model.
         if (/^model\b/i.test(plain(c[0] ?? ''))) table = { rows: true };
-        else if (c.some(isModelName)) table = { keep: c.flatMap((x, i) => (!isModelName(x) || oursIn(x, ours).length ? [i] : [])) };
+        // ("Width and height in pixels: Dreamina-Seedance-2.0 series").
+        else if (c.some(isModelName)) table = { keep: c.flatMap((x, i) => (!isModelName(x) || oursIn(plain(x).replace(/^.*:\s+/, ''), ours).length ? [i] : [])) };
         else table = { skip: true };
         if (!table.skip) out.push(`  | ${(table.keep ? table.keep.map((i) => c[i]) : c).map(plain).join(' | ')} |`);
       } else if (table.rows) {
@@ -216,7 +237,7 @@ function paramDigest(md, heading, ours) {
       out.push(`  ${plain(t.replace(/^\*\s+/, ''))}`);
     } else if (scope === 'ours') {
       if (bullet) out.push(`  ${t}`);
-    } else if (/^(?:\*\s+)?(?:\*\*)?Value range(?:\*\*)?\s*:/.test(t)) {
+    } else if (/^(?:\*\s+)?(?:\*\*)?(?:Value range|Range)(?:\*\*)?\s*:/.test(t)) {
       out.push(`  ${plain(t.replace(/^\*\s+/, ''))}`);
     } else if (/\bup to \d+ reference\b/.test(t) && !bullet) {
       out.push(`  ${plain(t)}`); // "… support up to 14 reference images."
@@ -294,10 +315,9 @@ function subsection(lines, heading) {
 const paramNames = (md, heading) => section(md, heading).flatMap((l) => l.replace(/<mark>.*?<\/mark>/g, '').match(/^\*\*([\w.[\]]+)\*\*\s+`/)?.[1] ?? []);
 
 const docPage = (key, code) => ({ key, url: `${DOC_API}${code}`, headers: HEADERS, expect: 'json' });
-// `heading`: the request body's `###` heading, which the two API pages name
-// differently (2026-11-09: the image page renamed its "### Request body" to
-// "### Body parameters" under "## Request parameters"; the video page kept
-// "### Request body" under the same "## Request parameters").
+// `heading`: the request body's `###` heading under "## Request parameters".
+// Both API pages call it "### Body parameters" now: the image page since
+// 2026-11-09, the video page since 2026-12-22 (each was "### Request body").
 const apiPage = (key, code, heading) => ({
   ...docPage(key, code),
   index: true,
@@ -322,11 +342,18 @@ export default {
     'bytedance/seedream-5-0-lite-260128': 'seedream-5-0-lite-260128',
     'bytedance/seedream-4-5-251128': 'seedream-4-5-251128',
     'bytedance/seedream-4-0-250828': 'seedream-4-0-250828',
+    'bytedance/dola-seedream-5-5-261028': 'dola-seedream-5-5-261028',
     'bytedance/dola-seedream-5-0-pro-260628': 'dola-seedream-5-0-pro-260628',
     'bytedance/dola-seedream-5-0-flash-260915': 'dola-seedream-5-0-flash-260915',
     'bytedance/doubao-seedance-1-0-pro-250528': 'seedance-1-0-pro-250528',
     'bytedance/seedance-1-0-pro-fast-251015': 'seedance-1-0-pro-fast-251015',
     'bytedance/dreamina-seedance-2-0-mini-260615': 'dreamina-seedance-2-0-mini-260615',
+    'bytedance/dreamina-seedance-2-0-fast-260128': 'dreamina-seedance-2-0-fast-260128',
+    'bytedance/dreamina-seedance-2-0-260128': 'dreamina-seedance-2-0-260128',
+    'bytedance/dreamina-seedance-2-6-261215': 'dreamina-seedance-2-6-261215',
+    'bytedance/dreamina-seedance-2-6-flash-261215': 'dreamina-seedance-2-6-flash-261215',
+    'bytedance/dreamina-seedance-2-5-260628': 'dreamina-seedance-2-5-260628',
+    'bytedance/dreamina-seedance-2-5-flash-261115': 'dreamina-seedance-2-5-flash-261115',
   },
   sources: [
     {
@@ -355,7 +382,7 @@ export default {
         return out.join('\n');
       },
     },
-    apiPage('video-api', 'create-video-generation-task-api', '### Request body'),
+    apiPage('video-api', 'create-video-generation-task-api', '### Body parameters'),
     {
       ...docPage('task-api', 'get-video-generation-task-api'),
       index: true,
@@ -463,26 +490,14 @@ export default {
       },
     },
   ],
+  // Seedance 2.0, 2.0 fast and 2.5 were skipped 2026-09-11 (a USD 30 balance to
+  // activate; 2.5 takes no ratio with a first frame) and are carried since
+  // 2026-12-23: 2.0 mini needs the same balance, and `frames_set_shape` says the
+  // ratio rule.
   acknowledged: [
     {
-      id: 'seedance-1-5-pro-251215',
-      reason: 'skipped 2026-09-11: in the fourth deprecation batch, deactivated 2026-11-11 (replacement dreamina-seedance-2-0-mini-260615, carried)',
-    },
-    {
-      id: 'dreamina-seedance-2-0-260128',
-      reason: 'skipped 2026-09-11: optional; the Seedance 2.0 series needs a USD 30 BytePlus balance to activate (2.0 mini is carried)',
-    },
-    {
-      id: 'dreamina-seedance-2-0-fast-260128',
-      reason: 'skipped 2026-09-11: optional; the Seedance 2.0 series needs a USD 30 BytePlus balance to activate (2.0 mini is carried)',
-    },
-    {
-      id: 'dreamina-seedance-2-5-260628',
-      reason: 'skipped 2026-09-11: image-to-video only accepts ratio `adaptive`; skip for now',
-    },
-    {
       id: 'seedream-5-0-260128',
-      reason: 'skipped 2026-09-11: non-lite Seedream 5.0 is optional; seedream-5-0-lite-260128 is carried',
+      reason: 'the same model as seedream-5-0-lite-260128, carried: the model list gives one row ("seedream-5-0-260128 Also supports seedream-5-0-lite-260128") and the price table only the lite id (2026-12-23)',
     },
   ],
 };

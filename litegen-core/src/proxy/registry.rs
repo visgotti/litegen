@@ -24,7 +24,9 @@ use crate::providers::image::openai::OpenAiProvider;
 use crate::providers::image::replicate::ReplicateProvider;
 use crate::providers::image::stability::StabilityProvider;
 use crate::providers::image::tripo::TripoImageProvider;
+use crate::providers::image::vidu::ViduImageProvider;
 use crate::providers::video::bedrock::BedrockVideoProvider;
+use crate::providers::video::bfl::BflVideoProvider;
 use crate::providers::video::bytedance::ByteDanceVideoProvider;
 use crate::providers::video::fal::FalVideoProvider;
 use crate::providers::video::google::GoogleVideoProvider;
@@ -433,8 +435,8 @@ pub(crate) fn build_image_provider(
     config: &ProviderInstanceConfig,
 ) -> Option<Box<dyn ImageProvider>> {
     // OpenAI/Replicate/Google/Fal/Runway/Luma/MiniMax/Hunyuan/TokenHub/Bedrock/
-    // Kling/Leonardo/ByteDance/Mock serve images (some also video — see
-    // build_video_provider). Stability/Bfl/Ideogram/Recraft are image-only;
+    // Kling/Leonardo/ByteDance/Bfl/Vidu/Mock serve images (some also video — see
+    // build_video_provider). Stability/Recraft are image-only;
     // Tripo's images are its multiview views (its 3D is build_model3d_provider).
     macro_rules! configured {
         ($ty:ty) => {{
@@ -465,6 +467,7 @@ pub(crate) fn build_image_provider(
         "leonardo" => configured!(LeonardoImageProvider),
         "bytedance" => configured!(ByteDanceImageProvider),
         "tripo" => configured!(TripoImageProvider),
+        "vidu" => configured!(ViduImageProvider),
         "mock" => configured!(MockProvider),
         _ => None,
     }
@@ -501,6 +504,7 @@ pub(crate) fn build_video_provider(
         "leonardo" => configured!(LeonardoVideoProvider),
         "pixverse" => configured!(PixverseProvider),
         "bytedance" => configured!(ByteDanceVideoProvider),
+        "bfl" => configured!(BflVideoProvider),
         "mock" => configured!(MockVideoProvider),
         _ => None,
     }
@@ -525,6 +529,8 @@ pub(crate) fn build_model3d_provider(
         "fal" => configured!(FalModel3dProvider),
         "tripo" => configured!(crate::providers::model3d::tripo::TripoModel3dProvider),
         "meshy" => configured!(crate::providers::model3d::meshy::MeshyModel3dProvider),
+        "runway" => configured!(crate::providers::model3d::runway::RunwayModel3dProvider),
+        "tokenhub" => configured!(crate::providers::model3d::tokenhub::TokenHubModel3dProvider),
         _ => None,
     }
 }
@@ -535,20 +541,20 @@ pub(crate) fn build_model3d_provider(
 pub const IMAGE_PROVIDERS: &[&str] = &[
     "openai", "stability", "replicate", "google", "fal", "runway", "luma", "bfl",
     "ideogram", "recraft", "minimax", "hunyuan", "tokenhub", "bedrock", "kling", "leonardo",
-    "bytedance", "tripo", "pixellab", "mock",
+    "bytedance", "tripo", "pixellab", "vidu", "mock",
 ];
 
 /// Canonical list of providers with a video implementation. Mirrors
 /// [`build_video_provider`].
 pub const VIDEO_PROVIDERS: &[&str] = &[
     "openai", "replicate", "google", "fal", "runway", "luma", "minimax", "vidu",
-    "hunyuan", "tokenhub", "ideogram", "bedrock", "kling", "leonardo", "pixverse", "bytedance", "mock",
+    "hunyuan", "tokenhub", "ideogram", "bedrock", "kling", "leonardo", "pixverse", "bytedance", "bfl", "mock",
 ];
 
 /// Canonical list of providers with a 3D implementation. Mirrors
 /// [`build_model3d_provider`]. Real vendors (Meshy, Tripo3D, Stability, Rodin)
 /// land here in phase 2.
-pub const MODEL3D_PROVIDERS: &[&str] = &["mock", "fal", "tripo", "meshy"];
+pub const MODEL3D_PROVIDERS: &[&str] = &["mock", "fal", "tripo", "meshy", "runway", "tokenhub"];
 
 /// Build the provider catalog that drives the dashboard credential form. Each
 /// entry says which media a provider serves, which credential fields to collect,
@@ -968,6 +974,9 @@ mod tests {
         assert!(reg.image_provider_for_request("tokenhub", Some(creds())).await.expect("image").is_configured());
         assert!(reg.video_provider_for_request("tokenhub", Some(creds())).await.expect("video").is_configured());
         assert!(th.modalities.contains(&"video".to_string()), "{:?}", th.modalities);
+        // Hy3D 3.6 and PolyGen 3.0 since 2026-12-23.
+        assert!(reg.model3d_provider_for_request("tokenhub", Some(creds())).await.expect("3D").is_configured());
+        assert!(th.modalities.contains(&"model3d".to_string()), "{:?}", th.modalities);
         let hunyuan = provider_catalog().into_iter().find(|e| e.name == "hunyuan").expect("hunyuan stays");
         assert_eq!(hunyuan.auth_scheme, "tencent_tc3", "the old platform keeps its TC3 pair");
     }
@@ -982,6 +991,29 @@ mod tests {
         let reg = ProviderRegistry::new();
         assert!(reg.image_provider_for_request("ideogram", Some(creds())).await.expect("image").is_configured());
         assert!(reg.video_provider_for_request("ideogram", Some(creds())).await.expect("video").is_configured());
+    }
+
+    /// BFL's one dashboard key (`api_keys`) configures its video adapter too
+    /// (2026-12-23, FLUX 3 and 3.1 Video): no new name, field or env var.
+    #[tokio::test]
+    async fn bfl_video_takes_the_same_api_key_pool() {
+        let entry = provider_catalog().into_iter().find(|e| e.name == "bfl").expect("bfl in the catalog");
+        assert_eq!(entry.modalities, vec!["image".to_string(), "video".to_string()]);
+        let creds = || ProviderCredentials::from_json(&serde_json::json!({ "api_keys": [{ "key": "bfl-key" }] }));
+        let reg = ProviderRegistry::new();
+        assert!(reg.image_provider_for_request("bfl", Some(creds())).await.expect("image").is_configured());
+        assert!(reg.video_provider_for_request("bfl", Some(creds())).await.expect("video").is_configured());
+    }
+
+    /// Vidu's one key serves its videos and, since 2026-12-23, its images.
+    #[tokio::test]
+    async fn vidu_images_take_the_same_api_key_pool() {
+        let entry = provider_catalog().into_iter().find(|e| e.name == "vidu").expect("vidu in the catalog");
+        assert_eq!(entry.modalities, vec!["image".to_string(), "video".to_string()]);
+        let creds = || ProviderCredentials::from_json(&serde_json::json!({ "api_keys": [{ "key": "vidu-key" }] }));
+        let reg = ProviderRegistry::new();
+        assert!(reg.image_provider_for_request("vidu", Some(creds())).await.expect("image").is_configured());
+        assert!(reg.video_provider_for_request("vidu", Some(creds())).await.expect("video").is_configured());
     }
 
     /// Each medium's list names exactly the providers its factory builds.
@@ -1104,6 +1136,18 @@ mod tests {
         assert!(p.is_configured());
         let meshy = provider_catalog().into_iter().find(|e| e.name == "meshy").expect("meshy is in the credential form");
         assert_eq!(meshy.modalities, vec!["model3d".to_string()]);
+    }
+
+    /// Runway's one key serves its images, its videos and the meshes it resells.
+    #[tokio::test]
+    async fn a_stored_runway_key_configures_the_runway_3d_adapter() {
+        let reg = ProviderRegistry::new();
+        let creds = ProviderCredentials::from_json(&serde_json::json!({ "api_keys": [{ "key": "key_1", "weight": 1 }] }));
+        let p = reg.model3d_provider_for_request("runway", Some(creds)).await.expect("runway builds");
+        assert_eq!(p.name(), "runway");
+        assert!(p.is_configured());
+        let runway = provider_catalog().into_iter().find(|e| e.name == "runway").expect("runway is in the credential form");
+        assert_eq!(runway.modalities, vec!["image".to_string(), "video".to_string(), "model3d".to_string()]);
     }
 
     #[tokio::test]

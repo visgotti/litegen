@@ -29,6 +29,9 @@ operations.get: GET v1beta/{+name}
     "fileData": {
       "$ref": "FileData"
     },
+    "imageMetadata": {
+      "$ref": "ImageMetadata"
+    },
     "inlineData": {
       "$ref": "Blob"
     },
@@ -57,6 +60,17 @@ operations.get: GET v1beta/{+name}
     },
     "mimeType": {
       "type": "string"
+    }
+  },
+  "ImageMetadata": {
+    "referenceType": {
+      "type": "string",
+      "enum": [
+        "REFERENCE_TYPE_UNSPECIFIED",
+        "BASE_IMAGE",
+        "MASK"
+      ],
+      "description": "Optional. How the model uses this image."
     }
   },
   "GenerationConfig": {
@@ -170,9 +184,28 @@ operations.get: GET v1beta/{+name}
       "type": "string",
       "description": "Optional. The aspect ratio of the image to generate. Supported aspect ratios: `1:1`, `1:4`, `4:1`, `1:8`, `8:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`, or `21:9`. If not specified, the model will choose a default aspect ratio based on any reference images provided."
     },
+    "background": {
+      "type": "string",
+      "enum": [
+        "BACKGROUND_UNSPECIFIED",
+        "AUTO",
+        "TRANSPARENT",
+        "OPAQUE"
+      ],
+      "description": "Optional. Background transparency mode for generated images."
+    },
     "imageSize": {
       "type": "string",
       "description": "Optional. Specifies the size of generated images. Supported values are `512`, `1K`, `2K`, `4K`. If not specified, the model will use default value `1K`."
+    },
+    "task": {
+      "type": "string",
+      "enum": [
+        "TASK_UNSPECIFIED",
+        "UPSCALE",
+        "SVG_LAYERING"
+      ],
+      "description": "Optional. Optional image task. If not set, the model decides what to do from the prompt and input images."
     }
   },
   "ResponseFormatConfig": {
@@ -223,7 +256,8 @@ operations.get: GET v1beta/{+name}
       "type": "string",
       "enum": [
         "MIME_TYPE_UNSPECIFIED",
-        "IMAGE_JPEG"
+        "IMAGE_JPEG",
+        "IMAGE_PNG"
       ]
     }
   },

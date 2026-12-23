@@ -148,7 +148,7 @@
       },
       "safety_tolerance": {
         "default": 2,
-        "maximum": 7,
+        "maximum": 6,
         "minimum": 0,
         "type": "integer"
       },
@@ -174,6 +174,149 @@
           }
         ],
         "default": 50
+      },
+      "user": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "webhook_secret": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "webhook_url": {
+        "anyOf": [
+          {
+            "format": "uri",
+            "maxLength": 2083,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "width": {
+        "anyOf": [
+          {
+            "minimum": 64,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 0
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  },
+  "POST /v1/flux-2-klein-4b (application/json)": {
+    "properties": {
+      "height": {
+        "anyOf": [
+          {
+            "minimum": 64,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 0
+      },
+      "input_image": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "input_image_2": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "input_image_3": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "input_image_4": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "output_format": {
+        "anyOf": [
+          {
+            "enum": [
+              "jpeg",
+              "png",
+              "webp"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "jpeg"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": 2,
+        "maximum": 6,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "user": {
         "anyOf": [
@@ -304,7 +447,7 @@
       },
       "safety_tolerance": {
         "default": 2,
-        "maximum": 7,
+        "maximum": 6,
         "minimum": 0,
         "type": "integer"
       },
@@ -491,7 +634,7 @@
       },
       "safety_tolerance": {
         "default": 2,
-        "maximum": 7,
+        "maximum": 6,
         "minimum": 0,
         "type": "integer"
       },
@@ -678,7 +821,7 @@
       },
       "safety_tolerance": {
         "default": 2,
-        "maximum": 7,
+        "maximum": 6,
         "minimum": 0,
         "type": "integer"
       },
@@ -825,7 +968,7 @@
       },
       "safety_tolerance": {
         "default": 2,
-        "maximum": 7,
+        "maximum": 6,
         "minimum": 0,
         "type": "integer"
       },
@@ -951,7 +1094,7 @@
       },
       "safety_tolerance": {
         "default": 2,
-        "maximum": 7,
+        "maximum": 6,
         "minimum": 0,
         "type": "integer"
       },
@@ -996,6 +1139,828 @@
         "anyOf": [
           {
             "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  },
+  "POST /v1/flux-3-video (application/json)": {
+    "discriminator": {
+      "mapping": {
+        "draft_enhance": "#/components/schemas/Flux3VideoDraftEnhanceInputs",
+        "i2v": "#/components/schemas/Flux3VideoI2VInputs",
+        "t2v": "#/components/schemas/Flux3VideoT2VInputs",
+        "v2v": "#/components/schemas/Flux3VideoV2VInputs"
+      },
+      "propertyName": "mode"
+    },
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "enum": [
+                  "21:9",
+                  "2:1",
+                  "16:9",
+                  "4:3",
+                  "1:1",
+                  "3:4",
+                  "9:16",
+                  "9:21"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ],
+            "default": "auto"
+          },
+          "draft": {
+            "default": false,
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 20,
+                "minimum": 5,
+                "type": "integer"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ],
+            "default": "auto"
+          },
+          "generate_audio": {
+            "default": true,
+            "type": "boolean"
+          },
+          "mode": {
+            "const": "t2v",
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "resolution": {
+            "default": "hd",
+            "enum": [
+              "hd",
+              "fhd",
+              "qhd",
+              "uhd"
+            ],
+            "type": "string"
+          },
+          "safety_tolerance": {
+            "default": 2,
+            "maximum": 6,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "const": "latest",
+            "default": "latest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt",
+          "mode"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "enum": [
+                  "21:9",
+                  "2:1",
+                  "16:9",
+                  "4:3",
+                  "1:1",
+                  "3:4",
+                  "9:16",
+                  "9:21"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ],
+            "default": "auto"
+          },
+          "draft": {
+            "default": false,
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 20,
+                "minimum": 5,
+                "type": "integer"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ],
+            "default": "auto"
+          },
+          "generate_audio": {
+            "default": true,
+            "type": "boolean"
+          },
+          "keyframes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "mode": {
+            "const": "i2v",
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "resolution": {
+            "default": "hd",
+            "enum": [
+              "hd",
+              "fhd",
+              "qhd",
+              "uhd"
+            ],
+            "type": "string"
+          },
+          "safety_tolerance": {
+            "default": 2,
+            "maximum": 6,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "const": "latest",
+            "default": "latest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt",
+          "mode",
+          "keyframes"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "enum": [
+                  "21:9",
+                  "2:1",
+                  "16:9",
+                  "4:3",
+                  "1:1",
+                  "3:4",
+                  "9:16",
+                  "9:21"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ],
+            "default": "auto"
+          },
+          "draft": {
+            "default": false,
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 15,
+                "minimum": 5,
+                "type": "integer"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ],
+            "default": "auto"
+          },
+          "generate_audio": {
+            "default": true,
+            "type": "boolean"
+          },
+          "mode": {
+            "const": "v2v",
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "resolution": {
+            "default": "hd",
+            "enum": [
+              "hd",
+              "fhd",
+              "qhd",
+              "uhd"
+            ],
+            "type": "string"
+          },
+          "safety_tolerance": {
+            "default": 2,
+            "maximum": 6,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_video": {
+            "type": "string"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "const": "latest",
+            "default": "latest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt",
+          "mode",
+          "start_video"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "draft_cache": {
+            "type": "string"
+          },
+          "mode": {
+            "const": "draft_enhance",
+            "type": "string"
+          },
+          "resolution": {
+            "default": "fhd",
+            "enum": [
+              "hd",
+              "fhd",
+              "qhd",
+              "uhd"
+            ],
+            "type": "string"
+          },
+          "safety_tolerance": {
+            "default": 2,
+            "maximum": 6,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "mode",
+          "draft_cache"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/flux-3.1-image (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "aspect_ratio": {
+        "default": "auto",
+        "enum": [
+          "21:9",
+          "2:1",
+          "16:9",
+          "3:2",
+          "7:5",
+          "4:3",
+          "5:4",
+          "1:1",
+          "4:5",
+          "3:4",
+          "5:7",
+          "2:3",
+          "9:16",
+          "1:2",
+          "9:21",
+          "match_first_image",
+          "auto"
+        ],
+        "type": "string"
+      },
+      "bounding_boxes": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "bbox": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "desc": {
+                  "anyOf": [
+                    {
+                      "maxLength": 1000,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "from": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "id": {
+                  "anyOf": [
+                    {
+                      "maxLength": 64,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "src_bbox": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "tgt_bbox": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "grounding": {
+        "default": "off",
+        "enum": [
+          "auto",
+          "force",
+          "off"
+        ],
+        "type": "string"
+      },
+      "height": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "images": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "mask": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "mode": {
+        "default": "quality",
+        "enum": [
+          "fast",
+          "quality"
+        ],
+        "type": "string"
+      },
+      "output_format": {
+        "default": "jpeg",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "resolution": {
+        "default": "auto",
+        "enum": [
+          "1MP",
+          "2MP",
+          "4MP",
+          "8MP",
+          "12MP",
+          "16MP",
+          "1k",
+          "2k",
+          "4k",
+          "hd",
+          "fhd",
+          "qhd",
+          "uhd",
+          "match_first_image",
+          "auto"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": 2,
+        "maximum": 6,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "user": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "version": {
+        "const": "latest",
+        "default": "latest",
+        "type": "string"
+      },
+      "webhook_secret": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "webhook_url": {
+        "anyOf": [
+          {
+            "format": "uri",
+            "maxLength": 2083,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "width": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  },
+  "POST /v1/flux-3.1-video (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "21:9",
+              "2:1",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16",
+              "9:21"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "auto",
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 20,
+            "minimum": 5,
+            "type": "integer"
+          },
+          {
+            "const": "auto",
+            "type": "string"
+          }
+        ],
+        "default": "auto"
+      },
+      "mode": {
+        "default": "quality",
+        "enum": [
+          "fast",
+          "quality"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "references": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "base64": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "enum": [
+                    "image",
+                    "video",
+                    "audio"
+                  ],
+                  "type": "string"
+                },
+                "url": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "resolution": {
+        "default": "hd",
+        "enum": [
+          "hd",
+          "fhd",
+          "qhd",
+          "uhd"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": 2,
+        "maximum": 6,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "start_frame": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "user": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "version": {
+        "const": "latest",
+        "default": "latest",
+        "type": "string"
+      },
+      "webhook_secret": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "webhook_url": {
+        "anyOf": [
+          {
+            "format": "uri",
+            "maxLength": 2083,
+            "minLength": 1,
+            "type": "string"
           },
           {
             "type": "null"
@@ -1402,6 +2367,143 @@
     },
     "required": [
       "prompt"
+    ],
+    "type": "object"
+  },
+  "POST /v1/flux-pro-1.0-fill (application/json)": {
+    "properties": {
+      "guidance": {
+        "anyOf": [
+          {
+            "maximum": 100,
+            "minimum": 1.5,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 60
+      },
+      "image": {
+        "type": "string"
+      },
+      "mask": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "output_format": {
+        "anyOf": [
+          {
+            "enum": [
+              "jpeg",
+              "png",
+              "webp"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "jpeg"
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": ""
+      },
+      "prompt_upsampling": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": false
+      },
+      "safety_tolerance": {
+        "default": 2,
+        "maximum": 6,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "steps": {
+        "anyOf": [
+          {
+            "maximum": 50,
+            "minimum": 15,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 50
+      },
+      "user": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "webhook_secret": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "webhook_url": {
+        "anyOf": [
+          {
+            "format": "uri",
+            "maxLength": 2083,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image"
     ],
     "type": "object"
   },

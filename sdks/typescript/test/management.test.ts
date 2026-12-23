@@ -9,6 +9,8 @@ import {
   type InviteResponse,
   type PasswordResetLink,
   type PatchKeyBody,
+  type ImportProviderKeysRequest,
+  type ImportProviderKeysResponse,
   type PatchProviderConfigRequest,
   type PendingInvitation,
   type ProviderConfigView,
@@ -184,6 +186,20 @@ describe("admin", () => {
     expect(last()).toMatchObject({ method: "PUT", path: "/v1/admin/providers/openai", body: { api_key: "sk", api_base: "https://x" } });
     await client.admin.providers.reset("openai");
     expect(last()).toMatchObject({ method: "DELETE", path: "/v1/admin/providers/openai" });
+  });
+
+  it("providers: importKeys sends what to import, never a key", async () => {
+    const answer: ImportProviderKeysResponse = {
+      file: "/keys/litegen.env", dry_run: true, unmatched: [], other_variables: 0, unreadable_lines: 0, warnings: [],
+      data: [{ provider: "fal", status: "imported", variables: ["FAL_KEY"], key_hint: "…9c1e", detail: null }],
+    };
+    const { client, last } = recordingClient(answer);
+    const body: ImportProviderKeysRequest = { file: "/keys/litegen.env", dry_run: true, variables: { MY_FAL: "fal" } };
+    expect(await client.admin.providers.importKeys(body)).toEqual(answer);
+    expect(last()).toEqual({ method: "POST", path: "/v1/admin/providers/import-keys", query: {}, body });
+    await client.admin.providers.importKeys();
+    expect(last()).toMatchObject({ method: "POST", body: {} });
+    expectTypeOf(client.admin.providers.importKeys).returns.resolves.toEqualTypeOf<ImportProviderKeysResponse>();
   });
 
   it("providers: patch changes only what it sends", async () => {

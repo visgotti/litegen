@@ -1,9 +1,13 @@
-//! Tripo (VAST AI) 3D: rigging (PixelGenie 3D doc §3B) on Tripo's v3 API.
+//! Tripo (VAST AI) 3D on Tripo's v3 API: text, images or views to a mesh,
+//! texturing (PixelGenie 3D doc §3F), rigging and animation (§3B, §3C).
 //!
 //! ```text
 //! POST {base}/files                  multipart `file` → data.file_token
+//! POST {base}/generation/{text,image,multiview}-to-model   {model, prompt | input | inputs, …} → data.task_id
+//! POST {base}/models/texture         {input, model, texture_prompt, …} → data.task_id
 //! POST {base}/animations/rig-check   {input} → data.task_id   (free; output.riggable, output.rig_type)
 //! POST {base}/animations/rig         {input, model, rig_type, spec, out_format} → data.task_id
+//! POST {base}/animations/retarget    {input, animations, …} → data.task_id
 //! GET  {base}/tasks/{task_id}        status, progress, output.model_url, error_code, error_message
 //! ```
 //!
@@ -33,12 +37,21 @@
 //! - Errors — Verbatim: "A task-creation request may have succeeded even if
 //!   its response was lost; avoid resubmitting until its outcome is known.":
 //!   <https://developers.tripo3d.ai/en/docs/error-handling>
-//! - Retarget — Verbatim: "The returned task_id of the rigged model." (its
-//!   `input`, and nothing else); `animations` "up to 5"; `animate_in_place`
-//!   "Play animation in place without displacement.":
+//! - Retarget — `input` is, Verbatim, "The task_id of a rigged model" and
+//!   nothing else; `animations` "up to 5"; `animate_in_place` "Play animation
+//!   in place without displacement.":
 //!   <https://developers.tripo3d.ai/en/docs/animations-retarget>
-//! - Price — "1 credit = $0.01 USD" · "Auto Rig / 25" · "Rig Check / Free" ·
-//!   "Animation Retarget / 10 / animation": <https://developers.tripo3d.ai/en/pricing>
+//! - Generation (read 2026-12-23) — the H and P models, by `model` version:
+//!   <https://developers.tripo3d.ai/en/docs/generation-text-to-model/standard>,
+//!   <https://developers.tripo3d.ai/en/docs/generation-image-to-model/p>
+//! - Texture (read 2026-12-23) — "Regenerate texture maps for an existing
+//!   model.": <https://developers.tripo3d.ai/en/docs/models-texture>
+//! - A task's files are kept 7 days; after that a request naming it is refused,
+//!   Verbatim: "HTTP 400 — Invalid source task or expired task output"
+//!   (code 2006): <https://developers.tripo3d.ai/en/docs/error-handling>
+//! - Price (read 2026-12-23) — "| Auto Rig | $0.25 |", "| Rig Check | Free |",
+//!   "| Animation Retarget | $0.10 / animation |", and each model's own on its
+//!   row in models/tripo.yaml: <https://developers.tripo3d.ai/en/pricing>
 
 use async_trait::async_trait;
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
@@ -54,7 +67,7 @@ use crate::providers::{
     Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError,
     ProviderInstanceConfig, SourceDelivery, SourceInput,
 };
-use crate::proxy::materializer::MaterializedRequest;
+use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
 use crate::types::*;
 
 /// Tripo's v3 API for international accounts. `api_base` overrides it.
@@ -72,7 +85,53 @@ const CHECK_BUDGET: Duration = Duration::from_secs(100);
 
 /// The litegen models served here. A test ties it to `models/tripo.yaml`
 /// both ways.
-pub const MODELS: &[&str] = &["tripo/rig", "tripo/animate"];
+pub const MODELS: &[&str] = &[
+    "tripo/rig",
+    "tripo/animate",
+    "tripo/h3.5",
+    "tripo/h3.1",
+    "tripo/p2",
+    "tripo/p1",
+    "tripo/texture",
+    "tripo/texture-s1",
+];
+
+/// The generation models: a litegen id, and the `model` version Tripo takes.
+const GENERATORS: &[(&str, &str)] = &[
+    ("tripo/h3.5", "v3.5-20261108"),
+    ("tripo/h3.1", "v3.1-20260211"),
+    ("tripo/p2", "P2-20260801"),
+    ("tripo/p1", "P1-20260311"),
+];
+
+/// The texture models, the same way.
+const TEXTURERS: &[(&str, &str)] = &[("tripo/texture", "v3.5-20260815"), ("tripo/texture-s1", "S-v1.0-20261209")];
+
+/// The version `table` names for a litegen id.
+fn version(table: &[(&'static str, &'static str)], id: &str) -> Option<&'static str> {
+    table.iter().find(|(litegen, _)| *litegen == id).map(|(_, version)| *version)
+}
+
+/// Tripo's views, in the order it reads them.
+const VIEWS: [&str; 4] = ["front", "left", "back", "right"];
+
+/// The fields this adapter fills itself, which an `extra` never replaces: one
+/// that named another model, or asked for parts or quads, would be billed at
+/// a price litegen did not quote.
+const RESERVED: &[&str] = &[
+    "model", "prompt", "input", "inputs", "texture", "pbr", "face_limit", "model_seed", "texture_prompt", "texture_version", "quad",
+    "smart_low_poly", "generate_parts", "parameters", "export_orientation", "compress",
+];
+
+/// Tripo's refusal of a source by task id: "Invalid source task or expired
+/// task output".
+const TASK_REFUSED: i64 = 2006;
+
+/// Whether Tripo refused a request because of the task it was chained to.
+/// Nothing was created, so the source's own file can go instead.
+fn refuses_the_task(e: &ProviderError) -> bool {
+    matches!(e, ProviderError::RequestFailed { provider_error: Some(body), .. } if body["code"].as_i64() == Some(TASK_REFUSED))
+}
 
 /// Retarget's preset limit: "up to 5. Sending more than 5 returns an error."
 const MAX_RETARGET_CLIPS: usize = 5;
@@ -243,6 +302,7 @@ impl TripoModel3dProvider {
             retryable: e.is_connect() || !creates_task,
         })?;
         let status = resp.status();
+        let retry_after = crate::providers::retry_after_ms(resp.headers());
         let text = resp.text().await.map_err(|e| ProviderError::RequestFailed {
             message: format!("tripo {what} reply could not be read: {e}"),
             status_code: Some(status.as_u16()),
@@ -258,6 +318,9 @@ impl TripoModel3dProvider {
                 Some(j) => envelope_message(j),
                 None => text.chars().take(200).collect(),
             };
+            if let Some(e) = crate::providers::rate_limited("tripo", status, retry_after, &message, json.as_ref()) {
+                return Err(e);
+            }
             return Err(ProviderError::RequestFailed {
                 message: format!("tripo {what} returned HTTP {}: {message}", status.as_u16()),
                 status_code: Some(status.as_u16()),
@@ -333,6 +396,193 @@ impl TripoModel3dProvider {
         }
     }
 
+    /// Create a task on a source: by its own task id when a Tripo job on this
+    /// account made it, else, or when Tripo no longer has that task, from an
+    /// uploaded file. Answers the new task's id with the `input` that worked.
+    async fn create_from(
+        &self,
+        endpoint: &str,
+        what: &str,
+        source: &SourceInput,
+        body: impl Fn(&str) -> Value,
+    ) -> Result<(String, String, SourceDelivery), ProviderError> {
+        let (mut input, mut delivery) = self.input(source).await?;
+        let mut created = self.call(self.request(Method::POST, endpoint)?.json(&body(&input)), what, true).await;
+        if matches!((&created, &delivery), (Err(e), SourceDelivery::VendorTask) if refuses_the_task(e)) {
+            tracing::info!(task = %input, "tripo no longer has the source's task; uploading the file");
+            (input, delivery) = (self.upload(source).await?, SourceDelivery::Upload);
+            created = self.call(self.request(Method::POST, endpoint)?.json(&body(&input)), what, true).await;
+        }
+        Ok((Self::task_id(&created?, what)?, input, delivery))
+    }
+
+    /// Upload a reference image and answer what a request names it by.
+    async fn upload_image(&self, image: &MaterializedRef) -> Result<String, ProviderError> {
+        use base64::Engine;
+        let decoded;
+        let bytes: &[u8] = match &image.form {
+            MaterializedRefForm::Url(url) => return Ok(url.clone()),
+            MaterializedRefForm::Base64(b64) => {
+                decoded = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| ProviderError::InvalidRequest(format!("the {} image is not base64: {e}", image.role)))?;
+                &decoded
+            }
+            MaterializedRefForm::MultipartField { bytes, .. } => bytes,
+        };
+        self.upload_bytes(bytes, crate::providers::image::tripo::upload_ext(bytes)?).await
+    }
+
+    /// The request's `extra`, less anything this adapter fills itself.
+    fn add_extras(body: &mut Value, model: &ModelSchema, extras: &Model3dExtras) {
+        for (key, value) in crate::providers::extra_fields(extras.extra.as_ref(), |_| false) {
+            if RESERVED.contains(&key.as_str()) {
+                tracing::warn!(model = %model.id, field = %key, "tripo: ignoring an extra field that would override a canonical param");
+            } else {
+                body[key.as_str()] = value.clone();
+            }
+        }
+    }
+
+    /// `POST /v3/generation/{text,image,multiview}-to-model`. Views go by name;
+    /// a lone front view is one image ("at least 2 images are required").
+    async fn submit_generation(
+        &self,
+        model: &ModelSchema,
+        version: &'static str,
+        base: &BaseGenerationRequest,
+        extras: &Model3dExtras,
+        materialized: &MaterializedRequest,
+    ) -> Result<Model3dGenerationHandle, ProviderError> {
+        let refuse = |why: String| Err(ProviderError::InvalidRequest(why));
+        let refs = &materialized.refs;
+        let has_prompt = !base.prompt.trim().is_empty();
+        // Everything Tripo would only refuse, before an image is uploaded.
+        if refs.is_empty() && !has_prompt {
+            return refuse("text-to-3D needs a prompt; send one, or a reference image".into());
+        }
+        if !refs.is_empty() && has_prompt {
+            if base.strict {
+                return refuse(format!("'{}' takes a prompt or an image, not both; leave the prompt out", model.id));
+            }
+            tracing::warn!(model = %model.id, "tripo: dropping a prompt the image endpoints have no field for");
+        }
+        let view = |name: &str| refs.iter().find(|r| r.role.strip_prefix("view-") == Some(name));
+        let views = refs.iter().filter(|r| r.role.starts_with("view-")).count();
+        if views > 0 {
+            if views != refs.len() {
+                return refuse("send an init image (image-to-3D) or view-* images (multiview-to-3D), not both".into());
+            }
+            if view("front").is_none() {
+                return refuse("multiview-to-3D needs a view-front image".into());
+            }
+            if let Some(other) = refs.iter().find(|r| !VIEWS.iter().any(|v| r.role.strip_prefix("view-") == Some(*v))) {
+                return refuse(format!("'{}' takes no {} image", model.id, other.role));
+            }
+        }
+
+        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, version) });
+        let endpoint = match refs.as_slice() {
+            [] => {
+                body["prompt"] = json!(base.prompt);
+                "text-to-model"
+            }
+            [one] => {
+                body["input"] = json!(self.upload_image(one).await?);
+                "image-to-model"
+            }
+            _ => {
+                let mut inputs = Vec::new();
+                for name in VIEWS {
+                    if let Some(image) = view(name) {
+                        inputs.push(json!({ name: self.upload_image(image).await? }));
+                    }
+                }
+                body["inputs"] = json!(inputs);
+                "multiview-to-model"
+            }
+        };
+        // Both go out as the quote reads them: "When `pbr` is set to `true`,
+        // `texture` will be automatically forced to `true`."
+        if let Some(texture) = super::bool_or_default(model, "texture", extras.texture) {
+            body["texture"] = json!(texture);
+        }
+        if let Some(pbr) = super::bool_or_default(model, "pbr", extras.pbr) {
+            body["pbr"] = json!(pbr);
+        }
+        if let Some(faces) = super::int_or_default(model, "target_polycount", extras.target_polycount) {
+            body["face_limit"] = json!(faces);
+        }
+        if let Some(seed) = base.seed {
+            body["model_seed"] = json!(seed);
+        }
+        Self::add_extras(&mut body, model, extras);
+        let created = self.call(self.request(Method::POST, &format!("generation/{endpoint}"))?.json(&body), endpoint, true).await?;
+        let task = Self::task_id(&created, endpoint)?;
+        Ok(Self::handle(model, task))
+    }
+
+    /// `POST /v3/models/texture`: the source painted from a prompt, a `style`
+    /// image, or a prompt in the style of one.
+    async fn submit_texture(
+        &self,
+        model: &ModelSchema,
+        version: &'static str,
+        base: &BaseGenerationRequest,
+        extras: &Model3dExtras,
+        materialized: &MaterializedRequest,
+    ) -> Result<Model3dGenerationHandle, ProviderError> {
+        let source = extras
+            .source
+            .as_ref()
+            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let has_prompt = !base.prompt.trim().is_empty();
+        let style = match materialized.refs.iter().find(|r| r.role == "style") {
+            Some(image) => {
+                let sent = self.upload_image(image).await?;
+                Some(if matches!(image.form, MaterializedRefForm::Url(_)) { json!({ "url": sent }) } else { json!({ "file_token": sent }) })
+            }
+            None => None,
+        };
+        // "`text` / `image` / `images` are mutually exclusive — use exactly one
+        // (`style_image` may accompany `text`)."
+        let guidance = match (has_prompt, style) {
+            (true, None) => json!({ "text": base.prompt }),
+            (true, Some(style)) => json!({ "text": base.prompt, "style_image": style }),
+            (false, Some(image)) => json!({ "image": image }),
+            (false, None) => {
+                return Err(ProviderError::InvalidRequest(format!("'{}' paints from a prompt, a style image, or both; send one", model.id)));
+            }
+        };
+        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, version), "texture_prompt": guidance });
+        if let Some(pbr) = super::bool_or_default(model, "pbr", extras.pbr) {
+            body["pbr"] = json!(pbr);
+        }
+        if let Some(seed) = base.seed {
+            body["texture_seed"] = json!(seed);
+        }
+        Self::add_extras(&mut body, model, extras);
+        let (task, _, delivery) = self
+            .create_from("models/texture", "texture", source, |input| {
+                let mut body = body.clone();
+                body["input"] = json!(input);
+                body
+            })
+            .await?;
+        source.record(delivery);
+        Ok(Self::handle(model, task))
+    }
+
+    /// A created task, as every poll reads it.
+    fn handle(model: &ModelSchema, task: String) -> Model3dGenerationHandle {
+        Model3dGenerationHandle {
+            provider_job_id: task.clone(),
+            provider: "tripo".to_string(),
+            model: model.id.clone(),
+            stage_context: Some(json!({ "task_id": task })),
+        }
+    }
+
     /// One container from Tripo, which emits glb or fbx; litegen derives the
     /// rest. Its own fbx when one was promised and `format_source` lets the
     /// vendor make it (`asks_vendor_for`); with `format_source: glb`, its glb.
@@ -383,12 +633,7 @@ impl TripoModel3dProvider {
             .await?;
         let task = Self::task_id(&created, "retarget")?;
         source.record(SourceDelivery::VendorTask);
-        Ok(Model3dGenerationHandle {
-            provider_job_id: task.clone(),
-            provider: "tripo".to_string(),
-            model: model.id.clone(),
-            stage_context: Some(json!({ "task_id": task })),
-        })
+        Ok(Self::handle(model, task))
     }
 
     /// Download a result file Tripo names, with no key, SSRF-checked and capped.
@@ -495,9 +740,13 @@ impl Model3dProvider for TripoModel3dProvider {
     /// Tripo's free rig-check. Its verdict decides whether the billed rig
     /// runs: a mesh it cannot rig, or reads as another skeleton than the one
     /// asked for, is refused `not_riggable`. The upload (or chained task id)
-    /// and the skeleton it found carry over to the submit.
+    /// and the skeleton it found carry over to the submit. Generation and
+    /// texture have no check to run.
     async fn preflight(&self, model: &ModelSchema, extras: &Model3dExtras) -> Result<Preflight, ProviderError> {
         Self::served(model)?;
+        if !matches!(model.id.as_str(), "tripo/rig" | "tripo/animate") {
+            return Ok(Preflight::Proceed { context: None });
+        }
         let source = extras
             .source
             .as_ref()
@@ -512,11 +761,7 @@ impl Model3dProvider for TripoModel3dProvider {
                 },
             });
         }
-        let (input, delivery) = self.input(source).await?;
-        let created = self
-            .call(self.request(Method::POST, "animations/rig-check")?.json(&json!({ "input": input })), "rig-check", true)
-            .await?;
-        let task = Self::task_id(&created, "rig-check")?;
+        let (task, input, delivery) = self.create_from("animations/rig-check", "rig-check", source, |input| json!({ "input": input })).await?;
         let started = Instant::now();
         loop {
             let t = self.call(self.request(Method::GET, &format!("tasks/{task}"))?, "rig-check poll", false).await?;
@@ -578,15 +823,22 @@ impl Model3dProvider for TripoModel3dProvider {
         }
     }
 
-    /// Submit the rig: `POST /v3/animations/rig`.
+    /// Submit the job: the row's generation, texture or retarget, or the rig
+    /// itself (`POST /v3/animations/rig`).
     async fn generate(
         &self,
         model: &ModelSchema,
-        _base: &BaseGenerationRequest,
+        base: &BaseGenerationRequest,
         extras: &Model3dExtras,
-        _materialized: &MaterializedRequest,
+        materialized: &MaterializedRequest,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
         Self::served(model)?;
+        if let Some(version) = version(GENERATORS, &model.id) {
+            return self.submit_generation(model, version, base, extras, materialized).await;
+        }
+        if let Some(version) = version(TEXTURERS, &model.id) {
+            return self.submit_texture(model, version, base, extras, materialized).await;
+        }
         if model.id == "tripo/animate" {
             return self.submit_retarget(model, extras).await;
         }
@@ -622,12 +874,7 @@ impl Model3dProvider for TripoModel3dProvider {
             .await?;
         let task = Self::task_id(&created, "rig")?;
         source.record(delivery);
-        Ok(Model3dGenerationHandle {
-            provider_job_id: task.clone(),
-            provider: "tripo".to_string(),
-            model: model.id.clone(),
-            stage_context: Some(json!({ "task_id": task })),
-        })
+        Ok(Self::handle(model, task))
     }
 
     /// `GET /v3/tasks/{task_id}`; on success, download `output.model_url`
@@ -745,14 +992,15 @@ impl Model3dProvider for TripoModel3dProvider {
         Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
     }
 
-    /// Tripo documents no free, read-only call to probe a key with, so this
-    /// reports configuration only.
+    /// Reports configuration only. `GET /v3/account/balance` would prove the
+    /// key (<https://developers.tripo3d.ai/en/docs/billing>, 2026-12-23), but
+    /// `/health` does not call it yet.
     async fn health_check(&self) -> HealthCheckResult {
         let configured = self.is_configured();
         HealthCheckResult {
             healthy: configured,
             message: if configured {
-                "Tripo key configured (not probed: Tripo has no free status call)".into()
+                "Tripo key configured (not checked with Tripo)".into()
             } else {
                 "Tripo not configured".into()
             },
@@ -765,8 +1013,8 @@ impl Model3dProvider for TripoModel3dProvider {
 mod tests {
     use super::*;
     use crate::providers::{SourceDelivery, SourceInput};
-    use crate::proxy::materializer::Cleanup;
-    use wiremock::matchers::{body_json, header, method, path};
+    use crate::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm};
+    use wiremock::matchers::{body_json, body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     fn ref_schema(id: &str) -> ModelSchema {
@@ -1445,5 +1693,190 @@ mod tests {
         let mut empty = TripoModel3dProvider::new();
         empty.configure(ProviderInstanceConfig::default());
         assert!(!empty.is_configured());
+    }
+
+    // ─── Generation ─────────────────────────────────────────────────────────
+    // @see <https://developers.tripo3d.ai/en/docs/generation-text-to-model/standard>
+    // @see <https://developers.tripo3d.ai/en/docs/generation-image-to-model/p>
+    // @see <https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/standard>
+
+    /// A PNG that says which image it is, so an upload can be told apart.
+    fn png(mark: &str) -> Vec<u8> {
+        [b"\x89PNG\r\n\x1a\n".as_slice(), mark.as_bytes()].concat()
+    }
+
+    fn refs(roles: &[&str]) -> MaterializedRequest {
+        use base64::Engine;
+        MaterializedRequest {
+            refs: roles
+                .iter()
+                .map(|r| MaterializedRef {
+                    role: r.to_string(),
+                    form: MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(png(r))),
+                    time_s: None,
+                })
+                .collect(),
+            cleanup: Cleanup::empty(),
+        }
+    }
+
+    /// Upload each image under a token named for its role.
+    async fn mount_uploads(server: &MockServer, roles: &[&str]) {
+        for role in roles {
+            let mark = png(role);
+            Mock::given(method("POST"))
+                .and(path("/v3/files"))
+                .and(move |r: &Request| r.body.windows(mark.len()).any(|w| w == mark))
+                .respond_with(ok(json!({ "file_token": format!("tok-{role}") })))
+                .mount(server)
+                .await;
+        }
+    }
+
+    /// The body Tripo receives at `at` for one request on `id`.
+    async fn created(id: &str, at: &str, prompt: &str, seed: Option<i64>, x: &Model3dExtras, roles: &[&str]) -> Value {
+        let server = MockServer::start().await;
+        mount_uploads(&server, roles).await;
+        Mock::given(method("POST")).and(path(at.to_string())).respond_with(ok(json!({ "task_id": "gen-1" }))).mount(&server).await;
+        let b = BaseGenerationRequest { prompt: prompt.into(), model: id.into(), seed, ..base() };
+        let h = provider(&server).generate(&ref_schema(id), &b, x, &refs(roles)).await.unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(h.provider_job_id, "gen-1");
+        assert_eq!(h.stage_context, Some(json!({ "task_id": "gen-1" })), "polled like a rig");
+        let sent = received(&server, at).await;
+        assert_eq!(sent.len(), 1);
+        serde_json::from_slice(&sent[0].body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn each_mode_goes_to_its_own_endpoint_with_the_rows_model_version() {
+        let x = Model3dExtras::for_formats(&["glb"]);
+        let body = created("tripo/h3.5", "/v3/generation/text-to-model", "a small house", Some(7), &x, &[]).await;
+        assert_eq!(
+            body,
+            json!({ "model": "v3.5-20261108", "prompt": "a small house", "texture": true, "pbr": true, "face_limit": 2_000_000, "model_seed": 7 }),
+            "left to itself H3.5 can make more faces than litegen reads"
+        );
+        // "When `pbr` is set to `true`, `texture` will be automatically forced to
+        // `true`": only both off is untextured, so a texture switched off alone
+        // goes out beside the row's pbr, as the quote charges it.
+        let x = Model3dExtras { texture: Some(false), ..Model3dExtras::for_formats(&["glb"]) };
+        let body = created("tripo/h3.5", "/v3/generation/text-to-model", "a small house", None, &x, &[]).await;
+        assert_eq!((&body["texture"], &body["pbr"]), (&json!(false), &json!(true)));
+        let x = Model3dExtras {
+            texture: Some(false), pbr: Some(false), target_polycount: Some(40_000),
+            extra: Some(json!({ "geometry_quality": "detailed", "model": "v3.0-20250812" })),
+            ..Model3dExtras::for_formats(&["glb"])
+        };
+        let body = created("tripo/h3.5", "/v3/generation/image-to-model", "", None, &x, &["init"]).await;
+        assert_eq!(
+            body,
+            json!({ "model": "v3.5-20261108", "input": "tok-init", "texture": false, "pbr": false, "face_limit": 40_000, "geometry_quality": "detailed" }),
+            "an extra never replaces the model litegen quoted"
+        );
+        let x = Model3dExtras::for_formats(&["glb"]);
+        for (id, version) in [("tripo/h3.1", "v3.1-20260211"), ("tripo/p2", "P2-20260801"), ("tripo/p1", "P1-20260311")] {
+            let body = created(id, "/v3/generation/multiview-to-model", "", None, &x, &["view-back", "view-front"]).await;
+            assert_eq!(
+                body,
+                json!({ "model": version, "inputs": [{ "front": "tok-view-front" }, { "back": "tok-view-back" }], "texture": true, "pbr": true }),
+                "{id}: a view not sent is left out"
+            );
+            let body = created(id, "/v3/generation/image-to-model", "", None, &x, &["view-front"]).await;
+            assert_eq!(body["input"], "tok-view-front", "{id}: \"at least 2 images are required\" for multiview, so one is an image");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_tripo_would_only_refuse_is_refused_before_any_call() {
+        let server = MockServer::start().await;
+        let p = provider(&server);
+        let x = Model3dExtras::for_formats(&["glb"]);
+        let schema = ref_schema("tripo/h3.5");
+        for (prompt, roles, word) in [("", vec![], "prompt"), ("make it blue", vec!["init"], "prompt"), ("", vec!["view-left", "view-back"], "view-front")] {
+            let b = BaseGenerationRequest { prompt: prompt.into(), model: "tripo/h3.5".into(), ..base() };
+            let err = p.generate(&schema, &b, &x, &refs(&roles)).await.unwrap_err();
+            assert!(matches!(err, ProviderError::InvalidRequest(ref m) if m.contains(word)), "{prompt:?} {roles:?}: {err}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+        // `strict: false`: the image is made, without the prompt Tripo has no field for.
+        mount_uploads(&server, &["init"]).await;
+        Mock::given(method("POST")).and(path("/v3/generation/image-to-model")).respond_with(ok(json!({ "task_id": "gen-1" }))).mount(&server).await;
+        let b = BaseGenerationRequest { prompt: "make it blue".into(), model: "tripo/h3.5".into(), strict: false, ..base() };
+        p.generate(&schema, &b, &x, &refs(&["init"])).await.unwrap();
+        let sent = received(&server, "/v3/generation/image-to-model").await;
+        assert!(serde_json::from_slice::<Value>(&sent[0].body).unwrap().get("prompt").is_none());
+    }
+
+    // ─── Texture ────────────────────────────────────────────────────────────
+    // @see <https://developers.tripo3d.ai/en/docs/models-texture>
+
+    fn paint(chained: Option<&str>) -> Model3dExtras {
+        Model3dExtras { source: Some(source(chained)), ..Model3dExtras::for_formats(&["glb"]) }
+    }
+
+    #[tokio::test]
+    async fn a_texture_request_paints_from_a_prompt_a_style_image_or_both() {
+        let at = "/v3/models/texture";
+        let x = Model3dExtras { pbr: Some(false), extra: Some(json!({ "texture_quality": "detailed" })), ..paint(Some("gen-9")) };
+        let body = created("tripo/texture", at, "worn leather", Some(5), &x, &[]).await;
+        assert_eq!(
+            body,
+            json!({ "input": "gen-9", "model": "v3.5-20260815", "texture_prompt": { "text": "worn leather" }, "pbr": false, "texture_seed": 5, "texture_quality": "detailed" })
+        );
+        assert_eq!(x.source.as_ref().unwrap().delivery(), Some(SourceDelivery::VendorTask));
+
+        let body = created("tripo/texture", at, "", None, &paint(Some("gen-9")), &["style"]).await;
+        assert_eq!(body["texture_prompt"], json!({ "image": { "file_token": "tok-style" } }), "a style alone is the reference image");
+        let body = created("tripo/texture-s1", at, "cyberpunk", None, &paint(Some("gen-9")), &["style"]).await;
+        assert_eq!(body["model"], "S-v1.0-20261209");
+        assert_eq!(body["texture_prompt"], json!({ "text": "cyberpunk", "style_image": { "file_token": "tok-style" } }));
+        assert_eq!(body["pbr"], true);
+    }
+
+    /// Tripo keeps a task's files 7 days, then answers "HTTP 400 — Invalid
+    /// source task or expired task output" (code 2006). Nothing was created,
+    /// so the file litegen keeps goes instead — for the free rig-check too.
+    #[tokio::test]
+    async fn a_chained_source_tripo_no_longer_has_is_uploaded() {
+        async fn mount(server: &MockServer, at: &str) {
+            Mock::given(method("POST"))
+                .and(path(at.to_string()))
+                .and(body_partial_json(json!({ "input": "gen-old" })))
+                .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "code": 2006, "status": "error", "message": "The task is invalid" })))
+                .mount(server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path(at.to_string()))
+                .and(body_partial_json(json!({ "input": "file_abc" })))
+                .respond_with(ok(json!({ "task_id": "new-1" })))
+                .mount(server)
+                .await;
+            mount_upload(server, "file_abc").await;
+        }
+        let server = MockServer::start().await;
+        mount(&server, "/v3/models/texture").await;
+        let x = paint(Some("gen-old"));
+        let b = BaseGenerationRequest { prompt: "worn leather".into(), model: "tripo/texture".into(), ..base() };
+        let h = provider(&server).generate(&ref_schema("tripo/texture"), &b, &x, &no_refs()).await.unwrap();
+        assert_eq!(h.provider_job_id, "new-1");
+        assert_eq!(x.source.as_ref().unwrap().delivery(), Some(SourceDelivery::Upload));
+
+        let server = MockServer::start().await;
+        mount(&server, "/v3/animations/rig-check").await;
+        mount_task(&server, "new-1", json!({ "task_id": "new-1", "status": "success", "output": { "riggable": true, "rig_type": "biped" } })).await;
+        let verdict = provider(&server).preflight(&ref_schema("tripo/rig"), &extras(&["glb"], None, None, source(Some("gen-old")))).await.unwrap();
+        let Preflight::Proceed { context: Some(ctx) } = verdict else { panic!("{verdict:?}") };
+        assert_eq!((ctx["input"].as_str(), ctx["delivery"].as_str()), (Some("file_abc"), Some("upload")), "the billed rig reuses the upload");
+
+        // Another refusal is the caller's to read, and nothing is uploaded.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v3/models/texture"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "code": 2010, "message": "your credits are insufficient" })))
+            .mount(&server)
+            .await;
+        let err = provider(&server).generate(&ref_schema("tripo/texture"), &b, &paint(Some("gen-9")), &no_refs()).await.unwrap_err();
+        assert!(err.to_string().contains("insufficient"), "{err}");
+        assert!(received(&server, "/v3/files").await.is_empty());
     }
 }

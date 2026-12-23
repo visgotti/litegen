@@ -1,7 +1,8 @@
 // Fal.ai video generation provider
 // API Reference: https://fal.ai/docs/documentation/model-apis/inference/queue
 // Queue API: POST https://queue.fal.run/{endpoint} → poll status → fetch result
-// Carried models: LTX Video, LTX-2.3, and FLUX 3 video (standard, drafts, Max)
+// Carried models: LTX Video, LTX-2.3, LTX-2.5 (Pro, Fast), FLUX 3 video (standard, drafts, Max,
+// extend) and FLUX 3.1 video (and its fast mode)
 
 use crate::providers::auth::Authorize;
 use async_trait::async_trait;
@@ -23,7 +24,7 @@ use crate::types::*;
 /// What litegen itself sends in a submit body; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] = &[
     "prompt", "duration", "resolution", "fps", "aspect_ratio", "seed", "image_url", "start_image_url", "end_image_url",
-    "keyframes",
+    "keyframes", "image_urls", "video_url",
 ];
 
 /// FLUX 3's clip lengths: "duration … 5 … 20", in whole seconds.
@@ -38,7 +39,8 @@ const FLUX_3_FPS: u32 = 24;
 
 /// Fal.ai video generation provider.
 ///
-/// Routes to model-specific Fal endpoints for LTX Video, LTX-2.3 and FLUX 3.
+/// Routes to model-specific Fal endpoints for LTX Video, LTX-2.3, LTX-2.5,
+/// FLUX 3 and FLUX 3.1.
 ///
 /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> — Verbatim: "The request
 ///   moves through three states before completion" (`IN_QUEUE`, `IN_PROGRESS`, `COMPLETED`); an
@@ -58,13 +60,16 @@ pub struct FalVideoProvider {
 /// fal endpoints are per-model, and their schemas differ sharply — sending a
 /// field the schema does not define is not harmless. LTX Video's base endpoint
 /// takes no `duration` or `aspect_ratio`; LTX-2.3 and FLUX 3 take both, only
-/// LTX-2.3 takes `fps`, and FLUX 3's drafts take no `resolution`. FLUX 3 also
-/// has first-last and keyframe endpoints, each with its own image fields.
+/// the LTX-2 models take `fps`, and FLUX 3's drafts take no `resolution`. FLUX
+/// 3 also has first-last and keyframe endpoints, each with its own image
+/// fields, FLUX 3.1 a reference endpoint, and FLUX 3 extend-video a clip to
+/// continue.
 ///
 /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id={id}>
 ///   — each endpoint publishes its own OpenAPI document.
 struct EndpointSpec {
-    /// Endpoint used when no reference image is supplied.
+    /// Endpoint used when no reference image is supplied: for a model that
+    /// continues a clip (`source`), its one endpoint.
     text_to_video: &'static str,
     /// Endpoint used when a reference image is supplied, if the model has a
     /// distinct image-to-video variant.
@@ -77,6 +82,11 @@ struct EndpointSpec {
     /// The endpoint keyframes go to, as `keyframes` `[{frame_index,
     /// image_url}]` counted at `keyframe_fps`. `None` when the model has none.
     keyframes_to_video: Option<&'static str>,
+    /// The endpoint reference images go to, as one `image_urls` list. `None`
+    /// when the model has none.
+    reference_to_video: Option<&'static str>,
+    /// The source clip an `extend` model continues, sent as `video_url`.
+    source: Option<SourceClip>,
     keyframe_fps: u32,
     /// The resolutions fal prices on the first-last and keyframe endpoints,
     /// when fewer than on text and image. Empty when they are the same.
@@ -93,7 +103,55 @@ struct EndpointSpec {
     /// The `fps` values the endpoint accepts; any other value is rejected
     /// before submitting. Empty = the endpoint takes no `fps`.
     fps_values: &'static [u32],
+    /// What a longer clip is limited to. `None` when length sets no limit.
+    long_clips: Option<LongClips>,
 }
+
+/// A clip an endpoint continues: an MP4 of at most this many bytes. How long
+/// it may be, where fal says, is the row's `max_duration_s`, checked before
+/// anything is reserved.
+struct SourceClip {
+    max_bytes: u64,
+}
+
+/// The only resolutions and frame rates an endpoint makes a clip of more than
+/// `over` seconds at.
+struct LongClips {
+    over: u32,
+    resolutions: &'static [&'static str],
+    fps: &'static [u32],
+}
+
+/// What the arms below leave out: no last frame, keyframes, references or
+/// source clip, and no field but the prompt.
+const PLAIN: EndpointSpec = EndpointSpec {
+    text_to_video: "",
+    image_to_video: "",
+    first_last_to_video: None,
+    end_image_on_image_to_video: false,
+    keyframes_to_video: None,
+    reference_to_video: None,
+    source: None,
+    keyframe_fps: 0,
+    framed_resolutions: &[],
+    supports_prompt: true,
+    supports_duration: false,
+    supports_aspect_ratio: false,
+    duration_values: &[],
+    supports_resolution: false,
+    fps_values: &[],
+    long_clips: None,
+};
+
+/// FLUX 3's and 3.1's shared fields: a length of 5 to 20 s, a resolution and
+/// an aspect ratio.
+const FLUX_3: EndpointSpec =
+    EndpointSpec { supports_duration: true, supports_aspect_ratio: true, duration_values: FLUX_3_SECONDS, supports_resolution: true, ..PLAIN };
+
+/// LTX-2.5's shared fields. The last frame goes to image-to-video as
+/// `end_image_url`.
+const LTX_2_5: EndpointSpec =
+    EndpointSpec { end_image_on_image_to_video: true, supports_duration: true, supports_aspect_ratio: true, supports_resolution: true, ..PLAIN };
 
 /// The endpoint shape a request's images choose ([`FalVideoProvider::route`]).
 enum Shape {
@@ -106,6 +164,8 @@ enum Shape {
     /// Keyframes: each one's frame on the vendor's clock, in the order the
     /// request lists them.
     Keyframes(Vec<u32>),
+    /// Reference images, on the reference endpoint.
+    References,
 }
 
 /// The frames a request sends, as the fields of the endpoint it goes to.
@@ -117,6 +177,9 @@ enum Frames {
     FirstLast { first: Option<String>, last: Option<String> },
     /// `keyframes`: `(frame_index, image_url)`, in frame order.
     Keyframes(Vec<(u32, String)>),
+    /// `image_urls`: the references, in the order the request lists them (the
+    /// prompt names them "image 1", "image 2").
+    References(Vec<String>),
 }
 
 impl Frames {
@@ -141,6 +204,7 @@ impl Frames {
                     pinned.into_iter().map(|(frame_index, image_url)| json!({ "frame_index": frame_index, "image_url": image_url })).collect(),
                 );
             }
+            Frames::References(urls) => body["image_urls"] = json!(urls),
         }
     }
 }
@@ -206,7 +270,6 @@ impl FalVideoProvider {
     /// `None` for an id with no arm: refused, not sent to LTX Video (L13).
     fn resolve_spec(model: &str) -> Option<EndpointSpec> {
         Some(match model {
-            // Kling Video v1 standard — image-to-video only; takes `duration`.
             // LTX-2.3 (Pro). Text-to-video, or image-to-video (which requires
             // `image_url`) when a start frame is supplied. Both take prompt,
             // duration (integer enum 6 | 8 | 10), resolution (1080p | 1440p |
@@ -217,34 +280,44 @@ impl FalVideoProvider {
             "fal/ltx-2.3" => EndpointSpec {
                 text_to_video: "fal-ai/ltx-2.3/text-to-video",
                 image_to_video: "fal-ai/ltx-2.3/image-to-video",
-                first_last_to_video: None,
-                end_image_on_image_to_video: false,
-                keyframes_to_video: None,
-                keyframe_fps: 0,
-                framed_resolutions: &[],
-                supports_prompt: true,
                 supports_duration: true,
                 supports_aspect_ratio: true,
                 duration_values: &[6, 8, 10],
                 supports_resolution: true,
                 fps_values: &[24, 25, 48, 50],
+                ..PLAIN
+            },
+            // LTX-2.5, in two tiers. Both take prompt, duration, resolution,
+            // aspect_ratio, fps, generate_audio and camera_motion, and
+            // image-to-video also `end_image_url`; no seed. Fast's lengths:
+            // "At 720p and 1080p, 24 or 25 FPS supports up to 20 seconds,
+            // while 48 or 50 FPS supports up to 10 seconds. At 1440p and 2160p,
+            // all frame rates support up to 10 seconds."
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/text-to-video/pro> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/image-to-video/pro> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/text-to-video/fast> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/image-to-video/fast> (2026-12-23)
+            "fal/ltx-2.5-pro" => EndpointSpec {
+                text_to_video: "lightricks/ltx-2.5/text-to-video/pro",
+                image_to_video: "lightricks/ltx-2.5/image-to-video/pro",
+                duration_values: &[6, 8, 10],
+                fps_values: &[24, 25, 50],
+                ..LTX_2_5
+            },
+            "fal/ltx-2.5-fast" => EndpointSpec {
+                text_to_video: "lightricks/ltx-2.5/text-to-video/fast",
+                image_to_video: "lightricks/ltx-2.5/image-to-video/fast",
+                duration_values: &[6, 8, 10, 12, 14, 16, 18, 20],
+                fps_values: &[24, 25, 48, 50],
+                long_clips: Some(LongClips { over: 10, resolutions: &["720p", "1080p"], fps: &[24, 25] }),
+                ..LTX_2_5
             },
             // LTX Video — the base endpoint is text-to-video only and has no
             // `image_url`; image-to-video is a separate endpoint.
             "fal/video" => EndpointSpec {
                 text_to_video: "fal-ai/ltx-video",
                 image_to_video: "fal-ai/ltx-video/image-to-video",
-                first_last_to_video: None,
-                end_image_on_image_to_video: false,
-                keyframes_to_video: None,
-                keyframe_fps: 0,
-                framed_resolutions: &[],
-                supports_prompt: true,
-                supports_duration: false,
-                supports_aspect_ratio: false,
-                duration_values: &[],
-                supports_resolution: false,
-                fps_values: &[],
+                ..PLAIN
             },
             // FLUX 3 video (Black Forest Labs). Text, a first frame, first and
             // last frames, and keyframes each have their own endpoint, and
@@ -260,16 +333,10 @@ impl FalVideoProvider {
                 text_to_video: "blackforestlabs/flux-3/text-to-video",
                 image_to_video: "blackforestlabs/flux-3/image-to-video",
                 first_last_to_video: Some("blackforestlabs/flux-3/first-last-frame-to-video"),
-                end_image_on_image_to_video: false,
                 keyframes_to_video: Some("blackforestlabs/flux-3/keyframes-to-video"),
                 keyframe_fps: FLUX_3_FPS,
                 framed_resolutions: &["720p", "1080p"],
-                supports_prompt: true,
-                supports_duration: true,
-                supports_aspect_ratio: true,
-                duration_values: FLUX_3_SECONDS,
-                supports_resolution: true,
-                fps_values: &[],
+                ..FLUX_3
             },
             // FLUX 3 drafts: the same four endpoints' /draft twins, "draft
             // video (720p)", with no `resolution` field.
@@ -279,36 +346,63 @@ impl FalVideoProvider {
                 text_to_video: "blackforestlabs/flux-3/text-to-video/draft",
                 image_to_video: "blackforestlabs/flux-3/image-to-video/draft",
                 first_last_to_video: Some("blackforestlabs/flux-3/first-last-frame-to-video/draft"),
-                end_image_on_image_to_video: false,
                 keyframes_to_video: Some("blackforestlabs/flux-3/keyframes-to-video/draft"),
                 keyframe_fps: FLUX_3_FPS,
-                framed_resolutions: &[],
-                supports_prompt: true,
-                supports_duration: true,
-                supports_aspect_ratio: true,
-                duration_values: FLUX_3_SECONDS,
                 supports_resolution: false,
-                fps_values: &[],
+                ..FLUX_3
             },
             // FLUX 3 Max has no first-last endpoint: image-to-video takes the
             // last frame as `end_image_url` ("string | null"). It is 720p |
-            // 1080p, priced on every endpoint, and takes a `seed`.
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/image-to-video> (2026-11-04)
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/keyframes-to-video> (2026-11-04)
+            // 1080p | 2K | 4K, each priced on every endpoint, and takes a
+            // `seed`.
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/image-to-video> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/keyframes-to-video> (2026-12-23)
             "fal/flux-3-max-video" => EndpointSpec {
                 text_to_video: "blackforestlabs/flux-3-max/text-to-video",
                 image_to_video: "blackforestlabs/flux-3-max/image-to-video",
-                first_last_to_video: None,
                 end_image_on_image_to_video: true,
                 keyframes_to_video: Some("blackforestlabs/flux-3-max/keyframes-to-video"),
                 keyframe_fps: FLUX_3_FPS,
-                framed_resolutions: &[],
-                supports_prompt: true,
-                supports_duration: true,
-                supports_aspect_ratio: true,
-                duration_values: FLUX_3_SECONDS,
-                supports_resolution: true,
-                fps_values: &[],
+                ..FLUX_3
+            },
+            // FLUX 3.1 and its fast mode: text, an opening frame, or up to 8
+            // reference images, each with its own endpoint and the same fields.
+            // The reference endpoint also takes `video_urls` and `audio_urls`,
+            // which litegen has no input for.
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/text-to-video> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/image-to-video> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/reference-to-video> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/reference-to-video> (2026-12-23)
+            // @see <https://fal.ai/models/blackforestlabs/flux-3.1/reference-to-video/llms.txt> (2026-12-23)
+            "fal/flux-3.1-video" => EndpointSpec {
+                text_to_video: "blackforestlabs/flux-3.1/text-to-video",
+                image_to_video: "blackforestlabs/flux-3.1/image-to-video",
+                reference_to_video: Some("blackforestlabs/flux-3.1/reference-to-video"),
+                ..FLUX_3
+            },
+            "fal/flux-3.1-video-fast" => EndpointSpec {
+                text_to_video: "blackforestlabs/flux-3.1/fast/text-to-video",
+                image_to_video: "blackforestlabs/flux-3.1/fast/image-to-video",
+                reference_to_video: Some("blackforestlabs/flux-3.1/fast/reference-to-video"),
+                ..FLUX_3
+            },
+            // FLUX 3 extend-video, litegen's `extend` task: "Extend a video,
+            // continuing from the source clip's final frames". The source is
+            // "MP4, under 50 MB and under 15 seconds"; the draft's, "at most 50
+            // MiB". The draft takes no `resolution`.
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video/draft> (2026-12-23)
+            // @see <https://fal.ai/models/blackforestlabs/flux-3/extend-video/llms.txt> (2026-12-23)
+            "fal/flux-3-extend-video" => EndpointSpec {
+                text_to_video: "blackforestlabs/flux-3/extend-video",
+                source: Some(SourceClip { max_bytes: 50_000_000 - 1 }),
+                ..FLUX_3
+            },
+            "fal/flux-3-extend-video-draft" => EndpointSpec {
+                text_to_video: "blackforestlabs/flux-3/extend-video/draft",
+                source: Some(SourceClip { max_bytes: 50 * 1024 * 1024 }),
+                supports_resolution: false,
+                ..FLUX_3
             },
             _ => return None,
         })
@@ -323,8 +417,27 @@ impl FalVideoProvider {
         }
     }
 
+    /// The clip an `extend` model continues, as a `data:` URI: fal takes one
+    /// as a file input, and a clip litegen stores isn't reachable from fal in
+    /// every deployment. A source the endpoint doesn't take is refused here,
+    /// before any call: only its bytes say what it is.
+    /// @see <https://fal.ai/docs/documentation/model-apis/fal-cdn> (2026-12-23) — Verbatim: "Models
+    ///   also accept base64-encoded data URIs"
+    fn source_uri(model: &str, takes: &SourceClip, extras: &VideoExtras) -> Result<String, ProviderError> {
+        use base64::Engine;
+        let refuse = |why: String| ProviderError::InvalidRequest(format!("{model}: {why}"));
+        let source = extras.source.as_ref().ok_or_else(|| refuse("needs a source_video to continue".into()))?;
+        if !source.content_type.starts_with("video/mp4") {
+            return Err(refuse(format!("takes an MP4 source, not {}", source.content_type)));
+        }
+        if source.bytes.len() as u64 > takes.max_bytes {
+            return Err(refuse(format!("takes a source of at most 50 MB; this one is {} MB", source.bytes.len() / 1_000_000)));
+        }
+        Ok(format!("data:video/mp4;base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes)))
+    }
+
     /// The endpoint a request goes to, chosen by its images' roles:
-    /// keyframes, a first and a last frame, one image, or none. What the
+    /// keyframes, references, a first and a last frame, one image, or none. What the
     /// model's endpoints can't take, or fal doesn't price, is refused here.
     /// One copy: the `preflight` the quote runs and the submit both ask it,
     /// so a request is refused at both or at neither, in the same words.
@@ -333,10 +446,11 @@ impl FalVideoProvider {
     fn route(model: &str, spec: &EndpointSpec, extras: &VideoExtras, roles: &[&str], keyframe_times: &[Option<f64>]) -> Result<(&'static str, Shape), ProviderError> {
         let refuse = |why: String| ProviderError::InvalidRequest(format!("{model}: {why}"));
         let keyframes = roles.contains(&"keyframe");
+        let references = roles.contains(&"reference");
         let last = roles.contains(&"last_frame");
         // The start frame is any other image: `first_frame`, or `init` on the
         // rows that took one before first_frame existed.
-        let first = roles.iter().any(|r| *r != "keyframe" && *r != "last_frame");
+        let first = roles.iter().any(|r| Self::starts_the_clip(r));
         // fal prices FLUX 3's first-last and keyframe endpoints at fewer
         // resolutions than text and image.
         let priced = |endpoint: &'static str| match extras.resolution.as_deref() {
@@ -364,6 +478,12 @@ impl FalVideoProvider {
                 return Err(refuse(format!("two keyframes fall on frame {} at {} fps", w[0], spec.keyframe_fps)));
             }
             (priced(endpoint)?, Shape::Keyframes(at))
+        } else if references {
+            let endpoint = spec.reference_to_video.ok_or_else(|| refuse("takes no reference images".into()))?;
+            if first || last {
+                return Err(refuse("reference images don't mix with a first or last frame".into()));
+            }
+            (endpoint, Shape::References)
         } else if last {
             if !first {
                 return Err(refuse("a last frame needs a first frame".into()));
@@ -387,19 +507,33 @@ impl FalVideoProvider {
         if let Some(fps) = extras.fps.filter(|_| !spec.fps_values.is_empty()) {
             Self::one_of(model, "fps", f64::from(fps), spec.fps_values)?;
         }
+        // An unasked resolution or fps is the row's default, which long clips take.
+        if let Some(long) = spec.long_clips.as_ref().filter(|long| extras.duration_seconds > f64::from(long.over)) {
+            let resolution = extras.resolution.as_deref().is_none_or(|r| long.resolutions.contains(&r));
+            if !resolution || !extras.fps.is_none_or(|fps| long.fps.contains(&fps)) {
+                let fps: Vec<String> = long.fps.iter().map(u32::to_string).collect();
+                return Err(refuse(format!("makes clips over {} s only at {} and {} fps", long.over, long.resolutions.join(" or "), fps.join(" or "))));
+            }
+        }
         Ok(routed)
+    }
+
+    /// Whether an image of this role opens the clip: `first_frame`, or `init`.
+    fn starts_the_clip(role: &str) -> bool {
+        !matches!(role, "keyframe" | "last_frame" | "reference")
     }
 
     /// The materialized images as the fields of the endpoint [`Self::route`]
     /// chose; it refuses nothing (`route` did).
     fn frames(shape: Shape, materialized: &MaterializedRequest) -> Frames {
         let url = |pick: fn(&str) -> bool| materialized.refs.iter().filter(|r| pick(&r.role)).find_map(Self::image_url);
-        let first = || url(|role| role != "keyframe" && role != "last_frame");
+        let first = || url(Self::starts_the_clip);
         let last = || url(|role| role == "last_frame");
         match shape {
             Shape::Text => Frames::None,
             Shape::Image => Frames::Image { first: first(), last: last() },
             Shape::FirstLast => Frames::FirstLast { first: first(), last: last() },
+            Shape::References => Frames::References(materialized.refs.iter().filter(|r| r.role == "reference").filter_map(Self::image_url).collect()),
             Shape::Keyframes(at) => {
                 let mut pinned: Vec<(u32, String)> = materialized
                     .refs
@@ -489,6 +623,7 @@ impl VideoProvider for FalVideoProvider {
         let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
         let (endpoint, shape) = Self::route(&model.id, &spec, extras, &roles, &times)?;
         let frames = Self::frames(shape, materialized);
+        let source = spec.source.as_ref().map(|takes| Self::source_uri(&model.id, takes, extras)).transpose()?;
         // fal names the model by its endpoint: a mapping replaces the path.
         let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint);
         let url = format!("{}/{}", self.api_base(), endpoint);
@@ -530,6 +665,9 @@ impl VideoProvider for FalVideoProvider {
         }
 
         frames.write(&mut body);
+        if let Some(uri) = source {
+            body["video_url"] = Value::String(uri);
+        }
 
         // `extra` adds the endpoint's own knobs; it cannot replace a field
         // litegen sets (rule 11), which lax mode would otherwise let it.
@@ -1511,6 +1649,177 @@ mod tests {
         assert!(t2v.get("resolution").is_none(), "{t2v}");
         assert_eq!(t2v["duration"], json!(5), "{t2v}");
         assert_eq!(body_at(&received, "/blackforestlabs/flux-3/first-last-frame-to-video/draft")["end_image_url"], "https://cdn.example/z.png");
+    }
+
+    /// FLUX 3.1 Video on fal and its fast mode pick their endpoint from the
+    /// images: none is text-to-video, a first frame image-to-video (as
+    /// `image_url`), references reference-to-video (as one `image_urls` list,
+    /// in order). Every one takes duration, resolution, aspect_ratio and
+    /// safety_tolerance; none takes a seed or an audio switch.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/text-to-video> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/image-to-video> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/reference-to-video> (2026-12-23)
+    #[tokio::test]
+    async fn flux_3_1_video_on_fal_picks_its_endpoint_from_the_images() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r" }))).mount(&server).await;
+        let p = make_provider(&server.uri());
+        for (id, base) in [("fal/flux-3.1-video", "blackforestlabs/flux-3.1"), ("fal/flux-3.1-video-fast", "blackforestlabs/flux-3.1/fast")] {
+            let schema = ref_schema(id);
+            let mut e = make_extras();
+            e.duration_seconds = 12.0;
+            e.resolution = Some("2160p".into());
+            e.aspect_ratio = Some("9:21".into());
+            e.extra = Some(json!({ "safety_tolerance": 4, "image_urls": ["https://elsewhere.example/x.png"] }));
+            p.generate(&schema, &make_base("a canyon", id), &e, &empty_materialized()).await.unwrap_or_else(|err| panic!("{id} text: {err:?}"));
+            let first = with_refs(vec![frame("first_frame", "https://cdn.example/a.png", None)]);
+            p.generate(&schema, &make_base("a canyon", id), &make_extras(), &first).await.unwrap_or_else(|err| panic!("{id} image: {err:?}"));
+            let two = with_refs(vec![frame("reference", "https://cdn.example/r1.png", None), frame("reference", "https://cdn.example/r2.png", None)]);
+            let handle = p.generate(&schema, &make_base("image 1 meets image 2", id), &make_extras(), &two).await.unwrap_or_else(|err| panic!("{id} references: {err:?}"));
+            assert_eq!(serde_json::from_str::<Value>(&handle.provider_job_id).unwrap()["endpoint"], format!("{base}/reference-to-video"), "{id}");
+            let received = server.received_requests().await.unwrap();
+            assert_eq!(
+                body_at(&received, &format!("/{base}/text-to-video")),
+                json!({ "prompt": "a canyon", "duration": 12, "resolution": "2160p", "aspect_ratio": "9:21", "safety_tolerance": 4 }),
+                "{id}"
+            );
+            assert_eq!(
+                body_at(&received, &format!("/{base}/image-to-video")),
+                json!({ "prompt": "a canyon", "duration": 5, "resolution": "720p", "image_url": "https://cdn.example/a.png" }),
+                "{id}"
+            );
+            assert_eq!(
+                body_at(&received, &format!("/{base}/reference-to-video")),
+                json!({ "prompt": "image 1 meets image 2", "duration": 5, "resolution": "720p", "image_urls": ["https://cdn.example/r1.png", "https://cdn.example/r2.png"] }),
+                "{id}"
+            );
+        }
+        // The validator keeps frames and references apart; so does the adapter, as a backstop, and a model
+        // with no reference endpoint takes none.
+        let sent = server.received_requests().await.unwrap().len();
+        for (id, refs) in [
+            ("fal/flux-3.1-video", vec![frame("first_frame", "https://cdn.example/a.png", None), frame("reference", "https://cdn.example/r.png", None)]),
+            ("fal/flux-3.1-video", vec![frame("first_frame", "https://cdn.example/a.png", None), frame("last_frame", "https://cdn.example/z.png", None)]),
+            ("fal/flux-3-video", vec![frame("reference", "https://cdn.example/r.png", None)]),
+        ] {
+            let err = p.generate(&ref_schema(id), &make_base("x", id), &make_extras(), &with_refs(refs)).await.expect_err(id);
+            assert!(matches!(err, ProviderError::InvalidRequest(_)), "{id}: {err:?}");
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), sent, "nothing more was sent");
+    }
+
+    fn clip(bytes: Vec<u8>, content_type: &str) -> crate::providers::VideoSource {
+        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, fps: Some(24.0), vendor_job_id: None }
+    }
+
+    /// FLUX 3's extend-video on fal continues a source clip: the clip goes as
+    /// `video_url`, a `data:` URI ("URL or data URI of the source MP4"), with
+    /// the length, resolution, shape and audio of what is added. The draft twin
+    /// has no `resolution`.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video/draft> (2026-12-23)
+    #[tokio::test]
+    async fn flux_3_extend_video_on_fal_sends_the_source_clip_inline() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r" }))).mount(&server).await;
+        let p = make_provider(&server.uri());
+        let extras = || VideoExtras { source: Some(clip(b"MP4".to_vec(), "video/mp4")), direction: Some("forward".into()), ..make_extras() };
+        let id = "fal/flux-3-extend-video";
+        let mut e = extras();
+        e.duration_seconds = 8.0;
+        e.resolution = Some("1080p".into());
+        e.aspect_ratio = Some("16:9".into());
+        e.audio = Some(false);
+        e.extra = Some(json!({ "safety_tolerance": 1, "video_url": "https://elsewhere.example/x.mp4" }));
+        let handle = p.generate(&ref_schema(id), &make_base("the robot sits down", id), &e, &empty_materialized()).await.expect("extend");
+        assert_eq!((handle.provider.as_str(), handle.model.as_str()), ("fal", id));
+        let draft = "fal/flux-3-extend-video-draft";
+        p.generate(&ref_schema(draft), &make_base("the robot sits down", draft), &extras(), &empty_materialized()).await.expect("draft");
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(
+            body_at(&received, "/blackforestlabs/flux-3/extend-video"),
+            json!({
+                "prompt": "the robot sits down", "video_url": "data:video/mp4;base64,TVA0", "duration": 8, "resolution": "1080p",
+                "aspect_ratio": "16:9", "generate_audio": false, "safety_tolerance": 1,
+            })
+        );
+        assert_eq!(
+            body_at(&received, "/blackforestlabs/flux-3/extend-video/draft"),
+            json!({ "prompt": "the robot sits down", "video_url": "data:video/mp4;base64,TVA0", "duration": 5 })
+        );
+    }
+
+    /// "MP4, under 50 MB": a source of another kind, a larger one, and none at
+    /// all are refused before any call.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video> (2026-12-23)
+    #[tokio::test]
+    async fn flux_3_extend_video_on_fal_refuses_a_source_it_does_not_take() {
+        let server = MockServer::start().await;
+        let p = make_provider(&server.uri());
+        for id in ["fal/flux-3-extend-video", "fal/flux-3-extend-video-draft"] {
+            for (source, says) in [
+                (Some(clip(b"GIF".to_vec(), "image/gif")), "takes an MP4 source"),
+                (Some(clip(vec![0; 52_428_801], "video/mp4")), "MB"),
+                (None, "needs a source_video"),
+            ] {
+                let e = VideoExtras { source, ..make_extras() };
+                let err = p.generate(&ref_schema(id), &make_base("x", id), &e, &empty_materialized()).await.expect_err(says);
+                assert!(matches!(&err, ProviderError::InvalidRequest(why) if why.contains(says)), "{id} ({says}): {err:?}");
+            }
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing was sent");
+    }
+
+    /// LTX-2.5 on fal: text-to-video, or image-to-video with a start frame and
+    /// a last frame as `end_image_url`, on the Pro or the Fast endpoint;
+    /// integers for duration and fps. Fast makes clips over 10 s only "At 720p
+    /// and 1080p, 24 or 25 FPS", so the rest is refused before any call.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/image-to-video/pro> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/text-to-video/fast> (2026-12-23)
+    #[tokio::test]
+    async fn ltx_2_5_on_fal_sends_its_frames_and_keeps_long_clips_small() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r" }))).mount(&server).await;
+        let p = make_provider(&server.uri());
+        for (id, tier) in [("fal/ltx-2.5-pro", "pro"), ("fal/ltx-2.5-fast", "fast")] {
+            let mut e = make_extras();
+            e.duration_seconds = 10.0;
+            e.fps = Some(50);
+            e.resolution = Some("720p".into());
+            e.audio = Some(false);
+            e.extra = Some(json!({ "camera_motion": "dolly_in" }));
+            p.generate(&ref_schema(id), &make_base("a canyon", id), &e, &empty_materialized()).await.unwrap_or_else(|err| panic!("{id} text: {err:?}"));
+            let mut six = make_extras();
+            six.duration_seconds = 6.0;
+            let ends = with_refs(vec![frame("last_frame", "https://cdn.example/z.png", None), frame("first_frame", "https://cdn.example/a.png", None)]);
+            p.generate(&ref_schema(id), &make_base("a canyon", id), &six, &ends).await.unwrap_or_else(|err| panic!("{id} image: {err:?}"));
+            let received = server.received_requests().await.unwrap();
+            assert_eq!(
+                body_at(&received, &format!("/lightricks/ltx-2.5/text-to-video/{tier}")),
+                json!({ "prompt": "a canyon", "duration": 10, "fps": 50, "resolution": "720p", "generate_audio": false, "camera_motion": "dolly_in" }),
+                "{id}"
+            );
+            assert_eq!(
+                body_at(&received, &format!("/lightricks/ltx-2.5/image-to-video/{tier}")),
+                json!({ "prompt": "a canyon", "duration": 6, "resolution": "1080p", "image_url": "https://cdn.example/a.png", "end_image_url": "https://cdn.example/z.png" }),
+                "{id}"
+            );
+        }
+        let sent = server.received_requests().await.unwrap().len();
+        let id = "fal/ltx-2.5-fast";
+        for (resolution, fps, ok) in [(None, None, true), (Some("720p"), Some(24), true), (Some("1440p"), None, false), (Some("2160p"), Some(24), false), (Some("1080p"), Some(48), false)] {
+            let mut e = make_extras();
+            e.duration_seconds = 20.0;
+            e.resolution = resolution.map(str::to_string);
+            e.fps = fps;
+            let got = p.generate(&ref_schema(id), &make_base("a canyon", id), &e, &empty_materialized()).await;
+            match (got, ok) {
+                (Ok(_), true) => {}
+                (Err(ProviderError::InvalidRequest(why)), false) => assert!(why.contains("clips over 10 s only at 720p or 1080p and 24 or 25 fps"), "{why}"),
+                (got, _) => panic!("20 s at {resolution:?} {fps:?}: {got:?}"),
+            }
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), sent + 2, "only the two it makes were sent");
     }
 
     /// F10: no arm serves an endpoint the catalog does not carry.

@@ -2,30 +2,34 @@ models:
   # Tencent TokenHub (大模型服务平台 TokenHub): Tencent's model hub, where
   # Tencent moves every Hunyuan model ("腾讯混元大模型相关功能将逐步迁移至 TokenHub。
   # 迁移后，原平台将不再新增模型能力，并停止支持新购模型服务。用户已购买的模型服务可继续
-  # 使用" — the old platform keeps serving existing buyers, so the `hunyuan`
-  # provider stays for them; new Hunyuan models and new customers are here).
-  # One TokenHub API key for every model: "鉴权方式为请求头 Authorization: Bearer
-  # YOUR_API_KEY". Host https://tokenhub.tencentmaas.com (`api_base`).
-  # Carried: Tencent's own generation models. Third-party models TokenHub
-  # resells (Kling, Vidu, Seedream, MiniMax, PixVerse, Tripo, Rodin, Hi3D) are
-  # skipped: litegen calls those vendors direct (scripts/model-drift/providers/tokenhub.mjs).
+  # 使用"). Of the old platform only its video product is left, for those who
+  # bought it: the `hunyuan` provider.
+  # One TokenHub API key for every model:
+  # "鉴权方式为请求头 Authorization: Bearer YOUR_API_KEY". Host
+  # https://tokenhub.tencentmaas.com (`api_base`).
+  # Carried: Tencent's own image, video and 3D models, and the ones TokenHub
+  # resells (Kling, Vidu, Seedream, MiniMax, HiDream, PixVerse, MAGI) beside
+  # each vendor's direct rows. What it lists that has no row, and why, is in
+  # scripts/model-drift/providers/tokenhub.mjs.
   # Prices are in CNY ("按 Token 计费", 10 ¥ per million tokens, at the price
-  # table's per-output token counts), converted at the ECB reference rate for
-  # 2026-11-03 (1 CNY = 0.14987 USD, via
-  # https://api.frankfurter.dev/v1/latest?base=CNY&symbols=USD).
+  # table's per-output token counts; 3D in credits, "1积分对应0.12元"), all converted
+  # at one rate, the ECB reference rate for 2026-11-03 (1 CNY = 0.14987 USD, via
+  # https://api.frankfurter.dev/v1/latest?base=CNY&symbols=USD; 0.14911 for
+  # 2026-12-22, 0.5% less).
   # @see https://cloud.tencent.com/document/product/1729/105925 (the migration notice; 2026-11-09)
-  # @see https://cloud.tencent.com/document/product/1823/130051 (model list; 2026-11-09)
-  # @see https://cloud.tencent.com/document/product/1823/130055 (prices; 2026-11-09)
+  # @see https://cloud.tencent.com/document/product/1823/135745 (authentication; 2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130051 (model list; 2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130055 (prices; 2026-12-23)
 
   # Hy-Image-3.5-preview: POST /v1/wand/hunyuan-image/v35-generation, a
-  # synchronous call ("两个模型均为同步调用：一次请求直接返回生成结果，无需提交任务与轮询")
+  # synchronous call ("三个模型均为同步调用：一次请求直接返回生成结果，无需提交任务与轮询")
   # in an OpenAI Chat-style `messages` shape; the answer's
   # choices[0].delta.image.url is the image ("业务侧判断是否成功建议依据
   # choices[0].delta.image.url 是否存在"), a signed COS link valid 12 h, which the
-  # adapter downloads. Its sibling hy-image-v3 is not carried: TokenHub retires
-  # it on 2026-11-12 ("Hy-Image-3.0（2026-11-12 下线）", the model list and the
-  # price table cited above).
-  # @see https://cloud.tencent.com/document/product/1823/135745 (2026-11-09)
+  # adapter downloads. Its sibling hy-image-v3 is not carried: TokenHub retired
+  # it on 2026-11-12 (the model list and the price table cited above say so).
+  # Its release is the next row.
+  # @see https://cloud.tencent.com/document/product/1823/135745 (2026-12-23)
   - id: tokenhub/hy-image-v3.5-preview
     provider: tokenhub
     media_type: image
@@ -51,9 +55,9 @@ models:
     # tokenizer does.
     prompt: { required: true, max_length: 8192 }
     params:
-      # size: "生成尺寸，格式 ${宽}x${高}。约束：1. 宽、高均为正整数，取值范围 [256, 8192]。
-      # 2. 宽 × 高（面积）不超过 16777216，即最高支持 4096×4096（4K）。… 传入具体值时强制按
-      # 指定尺寸出图" — an exact size; 4K is reached only this way.
+      # size: "生成尺寸，格式 ${宽}x${高}。 … 宽、高均为正整数，取值范围 [256, 8192]。 … 宽 ×
+      # 高（面积）不超过 16777216，即最高支持 4096×4096（4K）。 … 传入具体值时强制按指定尺寸出图" —
+      # an exact size; 4K is reached only this way.
       size:
         kind: size
         mode: freeform
@@ -62,8 +66,8 @@ models:
         min_height: 256
         max_height: 8192
         max_pixels: 16777216
-      # resolution → generate_max_pixels: "支持 3 个枚举档位：1048576（1K，1024×1024）、
-      # 2359296（1.5K，默认）、4194304（2K）… 仅在未传 size 时生效". Alone it gives a
+      # resolution → generate_max_pixels: "支持 3 个枚举档位：1048576（1K，1024×1024）、2359296（1.5K，默认）、4194304（2K）",
+      # "仅在未传 size 时生效". Alone it gives a
       # square image ("只传 generate_max_pixels：默认 1:1 比例"); with neither, the
       # model picks the shape from the prompt at the 1.5K tier ("都不传：由模型基于
       # prompt 语义自主决定（默认走 1.5K 档）").
@@ -99,16 +103,85 @@ models:
       footnote: { kind: string, max_length: 16 }
     tags: [text-to-image, image-to-image]
 
-  # Kling Omni, resold: POST /v1/wand/kling/omni-video for text and frames alike
-  # (`contents`: the prompt, then first_frame / last_frame; `settings` as the
-  # other Kling rows, aspect_ratio "无首帧且无参考视频时必填"). refer_image, videos,
-  # elements and voices are not offered: the guide gives no refer_image count for
-  # V3 Omni or O1, and the reference-video prices need inputs litegen does not send.
+  # Hy-Image-3.5: POST /v1/wand/hunyuan-image/generation, the preview's shape
+  # with two fields more: `task_type` ("text2image 表示文生图，image2image 表示参考生图或编辑。
+  # 带参考图时请显式传 image2image。") and `generation_mode` ("两者必须匹配，否则返回参数错误").
+  # The adapter asks for one image ("allow_auto_multi … 省略本字段或传 false 都不会自动生成
+  # 组图") and sends a ratio as an exact size at its tier, since there is no ratio
+  # field ("传入 size 时强制按指定尺寸出图").
+  # @see https://cloud.tencent.com/document/product/1823/135745 (2026-12-23)
+  - id: tokenhub/hy-image-v3.5
+    provider: tokenhub
+    media_type: image
+    display_name: Hy-Image 3.5
+    description: "Tencent Hunyuan Image 3.5 on TokenHub — text-to-image, edits from up to 5 images and transparent backgrounds, at 1K or 2K."
+    docs_url: https://cloud.tencent.com/document/product/1823/135745
+    # "Hy-Image-3.5 | 文生图、图生图，标准图 | 1K | 10 元/百万 tokens | 15,000 tokens/张 | 0.15 元/张", 2K
+    # "20,000 tokens/张 | 0.2 元/张"; "文生图、图生图，透明图" 1K "0.225元/张", 2K "0.3元/张", half as much
+    # again: $0.0225 and $0.03 (× 0.14987). An exact size is priced at the tier that
+    # holds it (1K is 2,359,296 px).
+    # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
+    pricing:
+      base_cost_usd: 0.03
+      variable_pricing:
+        - { when: { resolution: 1K }, usd: 0.0225 }
+        - { when: { size: '*', megapixels: { lte: 2.359296 } }, usd: 0.0225 }
+        - { when: { background: transparent }, multiply: 1.5 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # TokenHub documents no limit: 8192 characters, as on the preview.
+    prompt: { required: true, max_length: 8192 }
+    params:
+      # "宽、高各为 256～8192 像素，乘积不超过 4,194,304。建议直接传 16 的倍数；非对齐值就近取 16 的倍数。"
+      size:
+        kind: size
+        mode: freeform
+        min_width: 256
+        max_width: 8192
+        min_height: 256
+        max_height: 8192
+        multiple_of: 16
+        max_pixels: 4194304
+      # "generate_max_pixels … 档位为 2359296（1K）、4194304（2K，默认）", "仅在 size 省略或为空串时生效".
+      # With neither a size nor a ratio the model picks the shape from the prompt.
+      resolution: { kind: string, enum_values: ["1K", "2K"], default: "2K" }
+      # A ratio goes as the largest size of that shape at the tier. Not with `size`.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"]
+      # The mode "transparent_normal … 输出一张透明背景图片".
+      background: { kind: string, enum_values: [transparent] }
+      # "取值 0～9223372036854775807。省略、null 或 0 时随机分配。" A fixed seed starts at 1.
+      seed: { kind: seed, min: 1, max: 9223372036854775807 }
+    # "单条 user 消息只保留前 5 张参考图"; "公网 HTTP(S) 直链或完整的图片 Base64 data URI", ≤ 20 MiB each.
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 5 }
+    # footnote: "图片右下角的自定义明水印，最多 16 个 Unicode 字符". generation_mode's four one-image
+    # modes: the *_realistic ones make an image from text, the *_edit ones work on
+    # images (the adapter refuses the rest); left out, "由模型自动判断生成模式", which may
+    # pick a transparent one (priced half as much again). Not `multi` (a set of
+    # images) nor transparent_local_edit.
+    extra_allowlist: [footnote, generation_mode]
+    extra_params:
+      footnote: { kind: string, max_length: 16 }
+      generation_mode: { kind: string, enum_values: [single_realistic, single_non_realistic, single_non_local_edit, single_local_edit] }
+    tags: [text-to-image, image-to-image, transparent]
+
+  # Kling Omni, resold: POST /v1/wand/kling/omni-video for text, frames and
+  # reference images alike (`contents`: the prompt, first_frame, each refer_image
+  # with an id a prompt names it by (@image_1), last_frame; `settings` as the
+  # other Kling rows). "V3 Omni / O1 在无首帧且无参考视频时必填" (aspect_ratio): the adapter
+  # sends the row's 16:9 when a request without a first frame names none.
+  # Videos, elements and voices are not offered: litegen sends no such input.
+  # @see https://cloud.tencent.com/document/product/1823/135742 (2026-12-23)
   - id: tokenhub/kling-video-v3-omni
     provider: tokenhub
     media_type: video
     display_name: Kling Video 3.0 Omni (TokenHub)
-    description: Kling 3.0 Omni through Tencent TokenHub — text or first/last frames, native audio, multi-shot, up to 4K.
+    description: "Kling 3.0 Omni through Tencent TokenHub — text, first/last frames and up to 7 reference images, native audio, multi-shot, up to 4K."
     docs_url: https://cloud.tencent.com/document/product/1823/135742
     # "Kling-Video-V3-omni | 无参考视频 - 无声 | 720P | 60,000 tokens/秒 | 0.6 元/秒", 1080P 0.8, 4K 3;
     # "无参考视频 - 有声" 720P 0.8, 1080P 1, 4K 3: $0.0899 / $0.1199 / $0.4496 silent,
@@ -132,30 +205,33 @@ models:
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["16:9", "9:16", "1:1"]
-        # "注意：图生视频无 aspect_ratio 参数，画幅由输入图片决定。" — a frame sets the shape (E5).
-        # @see https://cloud.tencent.com/document/product/1823/135742 (2026-11-11)
-        frames_set_shape: without_references
+        # "V3 Omni / O1 在无首帧且无参考视频时必填": the ratio is for a request without a first
+        # frame, which sets the shape, beside references too.
+        # @see https://cloud.tencent.com/document/product/1823/135742 (2026-12-23)
+        frames_set_shape: always
         default: "16:9"
+    # "参考图与元素数量：无参考视频时总数 ≤ 7".
     ref_inputs:
-      max_total: 2
+      max_total: 7
       default_role: first_frame
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         # A last frame needs a first: tokenhub.rs refuses one alone on every route ("a last_frame needs a first_frame").
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        reference: { required: false, min_count: 0, max_count: 7 }
     # "multi_shot | 否 | 仅 V3 Omni。是否生成多镜头视频，默认 true。"
     extra_allowlist: [multi_shot]
     extra_params:
       # From the comment above ("默认 true").
       multi_shot: { kind: bool, default: true }
-    tags: [text-to-video, image-to-video]
+    tags: [text-to-video, image-to-video, reference-to-video]
 
   - id: tokenhub/kling-video-o1
     provider: tokenhub
     media_type: video
     display_name: Kling Video O1 (TokenHub)
-    description: Kling O1 through Tencent TokenHub — text or first/last frames, 3–10 s, 720p or 1080p.
+    description: "Kling O1 through Tencent TokenHub — text, first/last frames or up to 7 reference images, 3–10 s, 720p or 1080p."
     docs_url: https://cloud.tencent.com/document/product/1823/135742
     # "Kling-Video-O1 | 无参考视频 | 720P | 60,000 tokens/秒 | 0.6 元/秒", 1080P 0.8: $0.0899 /
     # $0.1199 per s; 5 s at 720p = $0.4495.
@@ -167,48 +243,111 @@ models:
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 2500 }
     params:
-      # "O1：3~10（O1 仅用首帧且无其他参考时仅支持 5 / 10）" — a first frame alone is refused
-      # at any other length. No audio ("O1：original / off": original needs a
+      # "O1：3~10（O1 仅用首帧且无其他参考时仅支持 5 / 10）" — a first frame with no other image is
+      # refused at any other length. No audio ("O1：original / off": original needs a
       # reference video).
       duration_seconds: { kind: int, min: 3, max: 10, default: 5 }
       resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["16:9", "9:16", "1:1"]
-        # "注意：图生视频无 aspect_ratio 参数，画幅由输入图片决定。" — a frame sets the shape (E5).
-        # @see https://cloud.tencent.com/document/product/1823/135742 (2026-11-11)
-        frames_set_shape: without_references
+        # "V3 Omni / O1 在无首帧且无参考视频时必填": the ratio is for a request without a first
+        # frame, which sets the shape, beside references too.
+        # @see https://cloud.tencent.com/document/product/1823/135742 (2026-12-23)
+        frames_set_shape: always
         default: "16:9"
+    # "参考图与元素数量：无参考视频时总数 ≤ 7". "O1 使用首尾帧时不可再加参考图与元素": tokenhub.rs
+    # refuses references beside a first and a last frame.
     ref_inputs:
-      max_total: 2
+      max_total: 7
       default_role: first_frame
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         # A last frame needs a first: tokenhub.rs refuses one alone on every route ("a last_frame needs a first_frame").
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        reference: { required: false, min_count: 0, max_count: 7 }
     extra_allowlist: []
-    tags: [text-to-video, image-to-video]
+    tags: [text-to-video, image-to-video, reference-to-video]
 
   # ── Seedream, resold on TokenHub ─────────────────────────────────────────────
   # The models bytedance/dola-seedream-5-0-* serve on BytePlus, through
   # TokenHub's key and bill: POST /v1/wand/si-image/generation, synchronous, in
   # Ark's image shape (data[].url | b64_json; litegen asks for b64_json).
-  # `size` is a tier "可选值：1K、1.5K、2K" ("默认值：2K"; the shape then follows the
-  # prompt) or "宽 x 高 … 总像素取值范围：[1280x720（921600）, 2048x2048x1.1025
-  # （4624220）] 宽高比取值范围：[1/16, 16]" — "不可混用", so litegen's `resolution`
-  # and `size` are not sent together. seedream-image-v5.0-lite is not carried:
-  # TokenHub retires it on 2026-11-24.
-  # @see https://cloud.tencent.com/document/product/1823/136609 (2026-11-09)
-  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-11-09)
+  # `size` is a tier ("默认值：2K 可选值：1K、1.5K、2K"; the shape then follows the
+  # prompt) or "宽 x 高 … 总像素取值范围：[1280x720（921600）,
+  # 2048x2048x1.1025（4624220）] 宽高比取值范围：[1/16, 16]" — "不可混用", so litegen's
+  # `resolution` and `size` are not sent together. seedream-image-v5.0-lite is not carried:
+  # TokenHub retired it on 2026-11-24.
+  # @see https://cloud.tencent.com/document/product/1823/136609 (2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
+  - id: tokenhub/seedream-image-v5.5
+    provider: tokenhub
+    media_type: image
+    display_name: Seedream 5.5 (TokenHub)
+    description: "ByteDance Seedream 5.5 through Tencent TokenHub — text-to-image and edits from up to 10 images, transparent backgrounds."
+    docs_url: https://cloud.tencent.com/document/product/1823/136609
+    # "Seedream-Image-v5.5 | 文生图、图生图 | 92.1w≤ 输出图分辨率 ≤ 261w | … | 输入图：0.05 元/张；
+    # 输出图：0.13 元/张", "261w＜输出图分辨率 ≤ 463w" 输出图 0.23 元/张: $0.0195 / $0.0345, + $0.0075 for
+    # every input image. The default 2K (2048² = 4.19 MP) is the dearer; 1K and
+    # 1.5K the cheaper.
+    pricing:
+      base_cost_usd: 0.0345
+      variable_pricing:
+        - { when: { resolution: 1K }, usd: 0.0195 }
+        - { when: { resolution: 1.5K }, usd: 0.0195 }
+        - { when: { size: '*', megapixels: { gt: 2.61 } }, usd: 0.0345 }
+        - { when: { size: '*', megapixels: { lte: 2.61 } }, usd: 0.0195 }
+        - { when: { references: 1 }, add_usd: 0.0075 }
+        - { when: { references: 2 }, add_usd: 0.015 }
+        - { when: { references: 3 }, add_usd: 0.0225 }
+        - { when: { references: 4 }, add_usd: 0.03 }
+        - { when: { references: 5 }, add_usd: 0.0375 }
+        - { when: { references: 6 }, add_usd: 0.045 }
+        - { when: { references: 7 }, add_usd: 0.0525 }
+        - { when: { references: 8 }, add_usd: 0.06 }
+        - { when: { references: 9 }, add_usd: 0.0675 }
+        - { when: { references: 10 }, add_usd: 0.075 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "文本提示词，长度 ≤ 600 字符。"
+    prompt: { required: true, max_length: 600 }
+    params:
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K"], default: "2K" }
+      size:
+        kind: size
+        mode: freeform
+        min_width: 240
+        max_width: 8601
+        min_height: 240
+        max_height: 8601
+        min_pixels: 921600
+        max_pixels: 4624220
+        max_aspect: 16.0
+      output_format: { kind: string, enum_values: [png, jpeg] }
+      # Not `auto` ("仅 seedream-image-v5.5支持"): litegen's `background` is one or the other.
+      background: { kind: string, enum_values: [transparent, opaque] }
+    # "seedream-image-v5.5、seedream-image-v5.0-pro、seedream-image-v5.0-flash 支持最多10 张".
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    # Not optimize_prompt_options: "fast … seedream-image-v5.5 … 当前不支持", so its one mode is the default.
+    extra_allowlist: [watermark]
+    extra_params:
+      # "是否在生成的图片中添加水印。"
+      watermark: { kind: bool }
+    tags: [text-to-image, image-to-image, transparent]
+
   - id: tokenhub/seedream-image-v5.0-pro
     provider: tokenhub
     media_type: image
     display_name: Seedream 5.0 Pro (TokenHub)
     description: ByteDance Seedream 5.0 Pro through Tencent TokenHub — text-to-image and edits from up to 10 images.
     docs_url: https://cloud.tencent.com/document/product/1823/136609
-    # "Seedream-Image-v5.0-pro | 文生图、参考生图 | 输出图≤261万像素 | … 30,000 tokens/张 … 0.3 元/
-    # 张", ">261万像素 … 0.6 元/张", "输入图片首张免费，第二张起0.02 元/张": $0.045 / $0.0899,
+    # "Seedream-Image-v5.0-pro | 文生图、参考生图 | 输出图≤261万像素 | … 30,000 tokens/张 …
+    # 0.3 元/张", ">261万像素 … 0.6 元/张", "输入图片首张免费，第二张起0.02 元/张": $0.045 / $0.0899,
     # + $0.003 per input image from the second. The default 2K (2048² = 4.19 MP)
     # is the > 2.61 MP price, $0.0899; 1K and 1.5K are $0.045.
     pricing:
@@ -242,13 +381,12 @@ models:
         min_pixels: 921600
         max_pixels: 4624220
         max_aspect: 16.0
-      # "图像格式 … 可选值：png jpeg"
+      # "图像格式 … 可选值： png jpeg"
       output_format: { kind: string, enum_values: [png, jpeg] }
-      # "图片透明通道 … transparent … opaque … 模型支持：seedream-image-v5.0-pro seedream-image-v5.0-flash"
+      # "图片透明通道 … transparent：透明背景模式 … opaque：不透明背景模式 … 模型支持 ： seedream-image-v5.0-pro seedream-image-v5.0-flash"
       background: { kind: string, enum_values: [transparent, opaque] }
-    # "图片 images：seedream-image-v5.0-pro、seedream-image-v5.0-flash 支持最多10 张，
-    # seedream-image-v5.0-lite 支持最多14 张， 支持 URL 和 Base64格式。" — sent as data
-    # URIs (Lite, with its 14, is not carried).
+    # "图片 images：seedream-image-v5.5、seedream-image-v5.0-pro、seedream-image-v5.0-flash 支持最多10 张 …
+    # 支持 URL 和 Base64格式。" — sent as data URIs.
     ref_inputs:
       max_total: 10
       default_role: init
@@ -309,9 +447,10 @@ models:
   # records the accepted task (so a timeout is never sent again), polls within
   # litegen's deadline, and downloads the result (late delivery picks it up).
   # Kling: POST /v1/wand/kling-image/generation ({code, data: {task_id}}), GET
-  # …/kling-image/tasks/{task_id} ("task_status … submitted（已提交）、processing（处理中）、
-  # succeed（成功）、failed（失败）", data.task_result.images[].url); images are raw
-  # base64 ("无须添加 data:image/png;base64, 前缀"). One image is asked for (`n: 1`).
+  # …/kling-image/tasks/{task_id} (task_status
+  # "submitted（已提交）、processing（处理中）、succeed（成功）、failed（失败）",
+  # data.task_result.images[].url); images are raw base64 ("无须添加 data:image/png;base64, 前缀").
+  # One image is asked for (`n: 1`).
   # @see https://cloud.tencent.com/document/product/1823/138803 (2026-11-09)
   # @see https://cloud.tencent.com/document/product/1823/130055 (2026-11-09)
   - id: tokenhub/kling-image-v3
@@ -415,10 +554,112 @@ models:
     extra_allowlist: []
     tags: [text-to-image, image-to-image]
 
+  # Kling Image 4.0: POST /v1/wand/kling-image/image-generation, and
+  # /long-image-generation for its long images: `contents` (the prompt, then each
+  # image with an id a prompt names it by, @image_1) and `settings`, answered
+  # {code, data: {id, status}} and polled where the others are ("data[].status …
+  # submitted（已提交）、processing（处理中）、succeeded（成功）、failed（失败）",
+  # data[].outputs[].url).
+  # @see https://cloud.tencent.com/document/product/1823/138803 (2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
+  - id: tokenhub/kling-image-v4
+    provider: tokenhub
+    media_type: image
+    display_name: Kling Image 4.0 (TokenHub)
+    description: "Kling Image 4.0 through Tencent TokenHub — text-to-image or up to 10 reference images, 2K or 4K."
+    docs_url: https://cloud.tencent.com/document/product/1823/138803
+    # "Kling-Image-v4 | … | 单图/组图-2K | … | 40000 tokens/张（参考图 2000 tokens/张） | 0.4 元/张（参考图 0.02 元/张）", 4K
+    # "0.6 元/张": $0.0599 / $0.0899, + $0.003 for each reference image. Its 8K (1.0 元/张)
+    # is not offered: a PNG that size can pass the 64 MiB litegen downloads.
+    pricing:
+      base_cost_usd: 0.0599
+      variable_pricing:
+        - { when: { resolution: 4K }, usd: 0.0899 }
+        - { when: { references: 1 }, add_usd: 0.003 }
+        - { when: { references: 2 }, add_usd: 0.006 }
+        - { when: { references: 3 }, add_usd: 0.009 }
+        - { when: { references: 4 }, add_usd: 0.012 }
+        - { when: { references: 5 }, add_usd: 0.015 }
+        - { when: { references: 6 }, add_usd: 0.018 }
+        - { when: { references: 7 }, add_usd: 0.021 }
+        - { when: { references: 8 }, add_usd: 0.024 }
+        - { when: { references: 9 }, add_usd: 0.027 }
+        - { when: { references: 10 }, add_usd: 0.03 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "纯英文 ≤ 50000 字符，纯非英文 ≤ 21000 字符" — litegen counts characters, so the
+    # non-English bound holds for any prompt. Beside 8 images or more Kling's own page
+    # allows 4,200; tokenhub.rs refuses a longer one.
+    prompt: { required: true, max_length: 21000 }
+    params:
+      # "可选值：16:9、9:16、1:1、4:3、3:4、3:2、2:3、21:9、auto。默认值 auto。" Unset is auto.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9"]
+      # "可选值：2k（默认）、4k、8k。"
+      resolution: { kind: string, enum_values: ["2K", "4K"], default: "2K" }
+    # "图片与主体合计最多 10 个"; .jpg / .jpeg / .png, ≤ 30 MB, ≥ 300 px a side, 2:5 to 5:2.
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    # Not result_type: series (several images) nor elements (TokenHub's subject library).
+    extra_allowlist: []
+    tags: [text-to-image, image-to-image]
+
+  # One long page: "ecommerce 为电商详情页（搭配 refer_image 商品参考图），webpage 为网页设计（支持
+  # style_refer_image 风格参考图与 subject_refer_image 主体参考图）". The images say which:
+  # product photos (init) make a detail page, anything else a web page.
+  - id: tokenhub/kling-image-v4-long
+    provider: tokenhub
+    media_type: image
+    display_name: Kling Image 4.0 Long (TokenHub)
+    description: "One long page from Kling 4.0 through Tencent TokenHub — a product detail page from 1 to 3 product photos, or a web page design from a prompt and, if sent, a style image and a subject image. Takes several minutes."
+    docs_url: https://cloud.tencent.com/document/product/1823/138803
+    # "长图·网页设计-1K | … | 3.5 元/张（参考图 0.02 元/张）", "长图·电商详情页-短-1K" 1.5, "-中-1K" 3 (the
+    # default length), "-长-1K" 5: $0.5245, $0.2248, $0.4496, $0.7494, + $0.003 for each
+    # image. Its 2K is not offered: a page that long can pass the 64 MiB litegen
+    # downloads.
+    pricing:
+      base_cost_usd: 0.5245
+      variable_pricing:
+        - { when: { references.init: '*' }, usd: 0.4496 }
+        - { when: { references.init: '*', extra.length: short }, usd: 0.2248 }
+        - { when: { references.init: '*', extra.length: long }, usd: 0.7494 }
+        - { when: { references: 1 }, add_usd: 0.003 }
+        - { when: { references: 2 }, add_usd: 0.006 }
+        - { when: { references: 3 }, add_usd: 0.009 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "纯英文 ≤ 166000 字符，纯非英文 ≤ 71000 字符": the non-English bound.
+    prompt: { required: true, max_length: 71000 }
+    params:
+      # "可选值：1k（默认）、2k。" (see the price above)
+      resolution: { kind: string, enum_values: ["1K"], default: "1K" }
+    # "skill=ecommerce 时，refer_image 必填，必须提供 1~3 张商品参考图；请勿使用 style_refer_image /
+    # subject_refer_image"; a style and a subject image are at most one each
+    # (Kling's own page: "Supports at most 1 image").
+    # @see https://cloud.tencent.com/document/product/1823/138803 (2026-12-23)
+    # @see https://kling.ai/document-api/api/image/4-0/long-image-generation/create-long-image-generation.md (2026-12-23)
+    ref_inputs:
+      max_total: 3
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 3 }
+        style: { required: false, min_count: 0, max_count: 1, not_with: [init] }
+        subject: { required: false, min_count: 0, max_count: 1, not_with: [init] }
+    # "length … short（约 2~5 功能页）、medium（约 6~10 功能页，默认）、long（约 11~18 功能页）；仅
+    # skill=ecommerce 生效": tokenhub.rs refuses it without product photos.
+    extra_allowlist: [length]
+    extra_params:
+      length: { kind: string, enum_values: [short, medium, long], default: medium }
+    tags: [text-to-image, image-to-image]
+
   # Vidu: POST /v1/wand/vidu-image/generation ({task_id, state}), GET
   # …/vidu-image/tasks/{task_id} ("state … created / queueing / processing /
-  # success / failed", creations[].url); images as data URIs ("格式要求：
-  # data:image/<图片格式>;base64,<Base64 编码>").
+  # success / failed", creations[].url); images as data URIs
+  # ("格式要求：data:image/<图片格式>;base64,<Base64 编码>").
   # @see https://cloud.tencent.com/document/product/1823/135746 (2026-11-09)
   - id: tokenhub/vidu-image-q2
     provider: tokenhub
@@ -463,14 +704,228 @@ models:
     extra_allowlist: []
     tags: [text-to-image, image-to-image]
 
+  # ── MiniMax H3-Image, resold on TokenHub ─────────────────────────────────────
+  # The models minimax/MiniMax-H3-Image* serve direct, through TokenHub's key and
+  # bill: POST /v1/wand/minimax-image/generation, or …/edits with images
+  # (images[].image_url), synchronous ("一次请求直接返回生成结果，无需提交任务与轮询");
+  # data[0].url is the image. `size`, or `area` with an optional ratio. One image
+  # is asked for (`n` "默认 1").
+  # @see https://cloud.tencent.com/document/product/1823/140911 (2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
+  - id: tokenhub/minimax-image-h3
+    provider: tokenhub
+    media_type: image
+    display_name: MiniMax H3-Image (TokenHub)
+    description: "MiniMax H3-Image through Tencent TokenHub — text-to-image and edits from up to 3 images, up to 4K."
+    docs_url: https://cloud.tencent.com/document/product/1823/140911
+    # "Minimax-Image-H3 | … | 文生图 1K | … | 0.1430 元/张", 2K 0.1531, 4K 0.4522; "图生图（输入 1 张 ）" 0.1744,
+    # 0.1747, 0.4809; "图生图（输入 3 张 ）" 0.2346, 0.2746, 0.5211: × 0.14987. An exact size is
+    # priced at the tier that holds it.
+    pricing:
+      base_cost_usd: 0.0678
+      variable_pricing:
+        - { when: { resolution: 1K }, usd: 0.0214 }
+        - { when: { resolution: 2K }, usd: 0.0229 }
+        - { when: { size: '*', megapixels: { lte: 1.048576 } }, usd: 0.0214 }
+        - { when: { size: '*', megapixels: { gt: 1.048576, lte: 4.194304 } }, usd: 0.0229 }
+        - { when: { references: 1 }, usd: 0.0721 }
+        - { when: { references: 1, resolution: 1K }, usd: 0.0261 }
+        - { when: { references: 1, resolution: 2K }, usd: 0.0262 }
+        - { when: { references: 1, size: '*', megapixels: { lte: 1.048576 } }, usd: 0.0261 }
+        - { when: { references: 1, size: '*', megapixels: { gt: 1.048576, lte: 4.194304 } }, usd: 0.0262 }
+        - { when: { references: { gte: 2 } }, usd: 0.0781 }
+        - { when: { references: { gte: 2 }, resolution: 1K }, usd: 0.0352 }
+        - { when: { references: { gte: 2 }, resolution: 2K }, usd: 0.0412 }
+        - { when: { references: { gte: 2 }, size: '*', megapixels: { lte: 1.048576 } }, usd: 0.0352 }
+        - { when: { references: { gte: 2 }, size: '*', megapixels: { gt: 1.048576, lte: 4.194304 } }, usd: 0.0412 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "图片的文本描述，最长 32000 个字符（按 Unicode 字符计，不含首尾空白），为空或只含空白时返回 400。"
+    prompt: { required: true, max_length: 32000 }
+    params:
+      # "面积（宽 × 高）在 655,360 ~ 20,000,000 像素之间，宽高比在 1:3 ~ 3:1 之间，均含边界"; up to 4096 × 4096
+      # here, the largest area with a price. Not with a tier or a ratio ("此时不能再传
+      # aspect_ratio 或 area").
+      size:
+        kind: size
+        mode: freeform
+        min_width: 468
+        max_width: 7094
+        min_height: 468
+        max_height: 7094
+        min_pixels: 655360
+        max_pixels: 16777216
+        max_aspect: 3.0
+      # `area`: "支持1K, 2K, 4K ,默认 4K … 分别为 1024 × 1024、2048 × 2048、4096 × 4096 像素，宽高由服务端按宽高比计算".
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "4K" }
+      # "X:Y：X、Y 为 1 ~ 300 的整数，宽高比在 1:3 ~ 3:1 之间（含边界）". Unset is auto, which follows the
+      # prompt and the images.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "5:4", "4:5", "3:2", "2:3", "16:9", "9:16", "2:1", "1:2", "21:9", "9:21", "3:1", "1:3"]
+      # "输出图片格式，支持 "jpeg"、"png"、"webp"，默认 "jpeg"。"
+      output_format: { kind: string, enum_values: [jpeg, png, webp], default: jpeg }
+    # "参考图列表，1～16张": up to three here, the most with a price; two are charged as three.
+    ref_inputs:
+      max_total: 3
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 3 }
+    extra_allowlist: [output_compression, aigc_watermark, disable_prompt_enhanced]
+    extra_params:
+      # "输出图片压缩质量，范围 [0, 100]，默认95 … 仅对 jpeg/webp 格式有效。"
+      output_compression: { kind: int, min: 0, max: 100, default: 95 }
+      # "是否为生成图叠加 AIGC 可见水印。false：不加水印（默认）"
+      aigc_watermark: { kind: bool, default: false }
+      # "是否关闭 Prompt 增强 … false：开启增强（默认）"; off, "模型只读取约前 4096 个 token".
+      disable_prompt_enhanced: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image]
+
+  - id: tokenhub/minimax-image-h3-highspeed
+    provider: tokenhub
+    media_type: image
+    display_name: MiniMax H3-Image Highspeed (TokenHub)
+    description: "MiniMax H3-Image Highspeed through Tencent TokenHub — faster text-to-image and edits from up to 3 images, up to 4K."
+    docs_url: https://cloud.tencent.com/document/product/1823/140911
+    # "Minimax-Image-H3-Highspeed | … | 文生图 1K | … | 0.2319 元/张", 2K 0.2380, 4K 0.8550; "图生图（输入 1 张
+    # ）" 0.2978, 0.3011, 0.8998; "图生图（输入 3 张 ）" 0.3982, 0.4003, 1.0146: × 0.14987.
+    pricing:
+      base_cost_usd: 0.1281
+      variable_pricing:
+        - { when: { resolution: 1K }, usd: 0.0348 }
+        - { when: { resolution: 2K }, usd: 0.0357 }
+        - { when: { size: '*', megapixels: { lte: 1.048576 } }, usd: 0.0348 }
+        - { when: { size: '*', megapixels: { gt: 1.048576, lte: 4.194304 } }, usd: 0.0357 }
+        - { when: { references: 1 }, usd: 0.1349 }
+        - { when: { references: 1, resolution: 1K }, usd: 0.0446 }
+        - { when: { references: 1, resolution: 2K }, usd: 0.0451 }
+        - { when: { references: 1, size: '*', megapixels: { lte: 1.048576 } }, usd: 0.0446 }
+        - { when: { references: 1, size: '*', megapixels: { gt: 1.048576, lte: 4.194304 } }, usd: 0.0451 }
+        - { when: { references: { gte: 2 } }, usd: 0.1521 }
+        - { when: { references: { gte: 2 }, resolution: 1K }, usd: 0.0597 }
+        - { when: { references: { gte: 2 }, resolution: 2K }, usd: 0.06 }
+        - { when: { references: { gte: 2 }, size: '*', megapixels: { lte: 1.048576 } }, usd: 0.0597 }
+        - { when: { references: { gte: 2 }, size: '*', megapixels: { gt: 1.048576, lte: 4.194304 } }, usd: 0.06 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "图片的文本描述，最长 32000 个字符（按 Unicode 字符计，不含首尾空白），为空或只含空白时返回 400。"
+    prompt: { required: true, max_length: 32000 }
+    params:
+      # "面积（宽 × 高）在 655,360 ~ 20,000,000 像素之间，宽高比在 1:3 ~ 3:1 之间，均含边界"; up to 4096 × 4096
+      # here, the largest area with a price. Not with a tier or a ratio ("此时不能再传
+      # aspect_ratio 或 area").
+      size:
+        kind: size
+        mode: freeform
+        min_width: 468
+        max_width: 7094
+        min_height: 468
+        max_height: 7094
+        min_pixels: 655360
+        max_pixels: 16777216
+        max_aspect: 3.0
+      # `area`: "支持1K, 2K, 4K ,默认 4K … 分别为 1024 × 1024、2048 × 2048、4096 × 4096 像素，宽高由服务端按宽高比计算".
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "4K" }
+      # "X:Y：X、Y 为 1 ~ 300 的整数，宽高比在 1:3 ~ 3:1 之间（含边界）". Unset is auto, which follows the
+      # prompt and the images.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "5:4", "4:5", "3:2", "2:3", "16:9", "9:16", "2:1", "1:2", "21:9", "9:21", "3:1", "1:3"]
+      # "输出图片格式，支持 "jpeg"、"png"、"webp"，默认 "jpeg"。"
+      output_format: { kind: string, enum_values: [jpeg, png, webp], default: jpeg }
+    # "参考图列表，1～16张": up to three here, the most with a price; two are charged as three.
+    ref_inputs:
+      max_total: 3
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 3 }
+    extra_allowlist: [output_compression, aigc_watermark, disable_prompt_enhanced]
+    extra_params:
+      # "输出图片压缩质量，范围 [0, 100]，默认95 … 仅对 jpeg/webp 格式有效。"
+      output_compression: { kind: int, min: 0, max: 100, default: 95 }
+      # "是否为生成图叠加 AIGC 可见水印。false：不加水印（默认）"
+      aigc_watermark: { kind: bool, default: false }
+      # "是否关闭 Prompt 增强 … false：开启增强（默认）"; off, "模型只读取约前 4096 个 token".
+      disable_prompt_enhanced: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image]
+
+  # ── HiDream-O1, resold on TokenHub ───────────────────────────────────────────
+  # HiDream.ai's image models: POST /v1/wand/hidream-image/images/generations, and
+  # …/images/edits for the edit model; synchronous, data[0].url. "生图耗时通常为 30~120
+  # 秒，请将客户端超时时间设置为不低于 300 秒": the gateway ends a vendor call at
+  # `vendor_timeout_seconds` (120 by default), so raise it for these.
+  # @see https://cloud.tencent.com/document/product/1823/140689 (2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
+  - id: tokenhub/hidream-image-o1-1.5
+    provider: tokenhub
+    media_type: image
+    display_name: HiDream O1 Image 1.5 (TokenHub)
+    description: "HiDream-O1-Image-1.5 through Tencent TokenHub — text-to-image in seven sizes of about 2K. A slow call (30 to 120 s)."
+    docs_url: https://cloud.tencent.com/document/product/1823/140689
+    # "HiDream-O1-Image-1.5 | 文生图 | 不区分 | 10 元/百万 tokens | 60000 tokens/张 | 0.6 元/张": $0.0899.
+    pricing: { base_cost_usd: 0.0899 }
+    capabilities: { text_to_image: true }
+    # "生成图片使用的文本提示词，长度 ≤ 5000 字符。"
+    prompt: { required: true, max_length: 5000 }
+    params:
+      # "支持 7 档 … 传 auto 或不传时由模型自适应决定输出尺寸。"
+      size:
+        kind: size
+        mode: enum
+        values: [[2048,2048],[2304,1728],[1728,2304],[2560,1440],[1440,2560],[2496,1664],[1664,2496]]
+      # The same seven by their ratios. Not with `size`.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"]
+    extra_allowlist: []
+    tags: [text-to-image]
+
+  - id: tokenhub/hidream-image-o1-1.5-edit
+    provider: tokenhub
+    media_type: image
+    display_name: HiDream O1 Image Edit 1.5 (TokenHub)
+    description: "HiDream-O1-Image-Edit-1.5 through Tencent TokenHub — edits an image, or combines up to 6, from an instruction. A slow call (30 to 120 s)."
+    docs_url: https://cloud.tencent.com/document/product/1823/140689
+    # "HiDream-O1-Image-Edit-1.5 | 图生图 | 不区分 | … | 0.65 元/张，输入图片首张免费 第二张起 0.02 元/张": $0.0974,
+    # + $0.003 for each image from the second.
+    pricing:
+      base_cost_usd: 0.0974
+      variable_pricing:
+        - { when: { references: 2 }, add_usd: 0.003 }
+        - { when: { references: 3 }, add_usd: 0.006 }
+        - { when: { references: 4 }, add_usd: 0.009 }
+        - { when: { references: 5 }, add_usd: 0.012 }
+        - { when: { references: 6 }, add_usd: 0.015 }
+    capabilities: { image_to_image: true }
+    prompt: { required: true, max_length: 5000 }
+    params:
+      size:
+        kind: size
+        mode: enum
+        values: [[2048,2048],[2304,1728],[1728,2304],[2560,1440],[1440,2560],[2496,1664],[1664,2496]]
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"]
+    # "参考图片列表，支持 1~6 张。支持 URL 或 Base64" (sent as data URIs, as TokenHub's other
+    # guides specify; not verified live). ≤ 20 MB, 1:4 to 4:1.
+    ref_inputs:
+      max_total: 6
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 6 }
+    extra_allowlist: []
+    tags: [image-to-image]
+
   # Hy-Video 1.5 (hy-video-v1.5): POST /v1/wand/hunyuan-video/generation, then
   # GET /v1/wand/hunyuan-video/tasks/{task_id} ("任务状态统一为：queued（等待调度）/
   # running（生成中）/ succeeded（成功）/ failed（失败）"); the video is videos[].url, a
   # signed COS link. Text-to-video without an image, image-to-video with one
-  # ("携带 image 或 image_url 即图生视频，否则为文生视频"). The model list spells the
-  # retired per-second version "hy-video-1.5" (offline 2026-09-21); the guide's
-  # "取值：hy-video-v1.5" is the token-billed one litegen calls.
-  # @see https://cloud.tencent.com/document/product/1823/137202 (2026-11-09)
+  # ("携带 image 或 image_url 即图生视频，否则为文生视频"). The guide's
+  # "取值：hy-video-v1.5" is the token-billed version litegen calls; the model
+  # list still names the older credit-billed one, which ended 2026-09-30.
+  # @see https://cloud.tencent.com/document/product/1823/137202 (2026-12-23)
+  # @see https://cloud.tencent.com/announce/detail/2442 (the older version's end; 2026-08-26)
   - id: tokenhub/hy-video-v1.5
     provider: tokenhub
     media_type: video
@@ -501,8 +956,8 @@ models:
         # The quote above: a frame sets the shape (E5).
         # @see https://cloud.tencent.com/document/product/1823/137202 (2026-11-11)
         frames_set_shape: without_references
-    # image: "图片（单张）… 图片格式：jpg/jpeg/png，图片大小≤10MB … Base64：格式要求：
-    # data:image/<图片格式>;base64,<Base64 编码>" — sent as a data URI.
+    # image: "图片（单张）… 图片格式：jpg/jpeg/png，图片大小≤10MB …
+    # 格式要求：data:image/<图片格式>;base64,<Base64 编码>" — sent as a data URI.
     ref_inputs:
       max_total: 1
       default_role: first_frame
@@ -558,7 +1013,7 @@ models:
     params:
       # "视频时长（秒）。取值：4 ~ 15 的整数，默认 5。"
       duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
-      # "视频分辨率。Lite 取值：768P、1080P、2K、4K" (no default given; "超出当前模型档位的
+      # "视频分辨率。 Lite 取值：768P、1080P、2K、4K" (no default given; "超出当前模型档位的
       # resolution 会在提交阶段直接返回 400").
       resolution: { kind: string, enum_values: ["768P", "1080P", "2K", "4K"], default: "768P" }
       # "画面宽高比。取值：21:9、16:9、4:3、1:1、3:4、9:16、adaptive（默认）" — unset is
@@ -593,12 +1048,12 @@ models:
   # failed", "data[].outputs[].url"). The rules are TokenHub's tables, which
   # differ from Kling's own in places: "V2.6 使用首尾帧生成时仅支持 720p、audio=native
   # 时仅支持 1080p；V2.5 Turbo 使用首尾帧生成时仅支持 1080p". The prompt "可包含正向与负向
-  # 描述" (no negative_prompt). Frames are data URIs ("Base64：… 格式要求：
-  # data:image/<图片格式>;base64"), jpg/jpeg/png, ≥ 300 px, 1:2.5 to 2.5:1.
+  # 描述" (no negative_prompt). Frames are data URIs
+  # ("格式要求：data:image/<图片格式>;base64"), jpg/jpeg/png, ≥ 300 px, 1:2.5 to 2.5:1.
   # Prices: 10 ¥ per million tokens at the price table's tokens per second,
   # × 0.14987 USD/CNY; a clip bills per second of output.
-  # @see https://cloud.tencent.com/document/product/1823/135742 (2026-11-09)
-  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-11-09)
+  # @see https://cloud.tencent.com/document/product/1823/135742 (2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
   - id: tokenhub/kling-video-v2.5-turbo
     provider: tokenhub
     media_type: video
@@ -615,7 +1070,7 @@ models:
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 2500 }
     params:
-      # "V2.6 / V2.5 Turbo：5 / 10。默认值：5。"
+      # "V2.6 / V2.5 Turbo：5 / 10 … 其余模型默认 5 秒"
       duration_seconds: { kind: int, min: 5, max: 10, default: 5, values: [5, 10] }
       resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
       # Text-to-video only ("图生视频无 aspect_ratio 参数，画幅由输入图片决定").
@@ -758,19 +1213,30 @@ models:
     extra_allowlist: []
     tags: [text-to-video, image-to-video]
 
+  # The v4 models take reference images at the omni endpoint
+  # (/v1/wand/kling/omni-video, as the V3 Omni row above), beside frames too:
+  # "参考图片 ≤ 10 张", and Kling's own page counts the frames among the ten
+  # ("Maximum number of images: 10"). They always make sound there and take no
+  # audio switch ("v4 / v4-flash：native / original（默认 native）").
+  # @see https://cloud.tencent.com/document/product/1823/135742 (2026-12-23)
+  # @see https://kling.ai/document-api/api/video/4-0/video-omni/create-omni-video.md (2026-12-23)
   - id: tokenhub/kling-video-v4
     provider: tokenhub
     media_type: video
     display_name: Kling Video 4.0 (TokenHub)
-    description: Kling 4.0 through Tencent TokenHub — text or first/last frames, 3–30 s, 21:9.
+    description: "Kling 4.0 through Tencent TokenHub — text, first/last frames and up to 10 reference images; 3–30 s, up to 4K, HDR, 21:9."
     docs_url: https://cloud.tencent.com/document/product/1823/135742
-    # "Kling-Video-v4 | 无参考视频 | 720P | 100000 tokens/秒 | 1 元/秒", 1080P 1.5: $0.1499 /
-    # $0.2248 per s; the default is 1080p ("默认值：v4 为 1080p"), so 5 s = $1.124.
+    # "Kling-Video-v4 | 无参考视频 | 720P | … | 1 元/秒", 1080P "1.5 元/秒（HDR+0.3 元/秒）", 4K "3.5 元/秒（HDR+0.5
+    # 元/秒）": $0.1499 / $0.2248 / $0.5245 per s, HDR $0.2698 / $0.5995; the default is 1080p
+    # ("默认值：v4 为 1080p"), so 5 s = $1.124.
     pricing:
       base_cost_usd: 1.124
       variable_pricing:
         - { per_second_usd: 0.2248 }
         - { when: { resolution: 720p }, per_second_usd: 0.1499 }
+        - { when: { resolution: 4k }, per_second_usd: 0.5245 }
+        - { when: { extra.dynamic_range: hdr }, per_second_usd: 0.2698 }
+        - { when: { extra.dynamic_range: hdr, resolution: 4k }, per_second_usd: 0.5995 }
     capabilities: { text_to_video: true, image_to_video: true }
     # "v4：纯英文 ≤ 26000 字符，纯非英文 ≤ 11000 字符" — litegen counts characters, so
     # the non-English bound holds for any prompt.
@@ -778,37 +1244,81 @@ models:
     params:
       # "v4：3~30 整数"
       duration_seconds: { kind: int, min: 3, max: 30, default: 5 }
-      resolution: { kind: string, enum_values: [720p, 1080p], default: 1080p }
+      # "v4 / v3：720p / 1080p / 4k"
+      resolution: { kind: string, enum_values: [720p, 1080p, 4k], default: 1080p }
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["21:9", "16:9", "9:16", "1:1"]
-        # "注意：图生视频无 aspect_ratio 参数，画幅由输入图片决定。" — a frame sets the shape (E5).
-        # @see https://cloud.tencent.com/document/product/1823/135742 (2026-11-11)
+        # "注意：图生视频无 aspect_ratio 参数，画幅由输入图片决定。" — a frame sets the shape (E5), but
+        # beside references the omni endpoint takes a ratio ("默认 adaptive").
+        # @see https://cloud.tencent.com/document/product/1823/135742 (2026-12-23)
         frames_set_shape: without_references
     ref_inputs:
-      max_total: 2
+      max_total: 10
       default_role: first_frame
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         # A last frame needs a first: tokenhub.rs refuses one alone on every route ("a last_frame needs a first_frame").
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        reference: { required: false, min_count: 0, max_count: 10 }
+    # "dynamic_range | 仅 v4 | … sdr（默认）/ hdr。仅当 resolution 为 1080p 或 4k 时支持 hdr": tokenhub.rs
+    # refuses hdr at 720p. Sent inside `settings`.
+    extra_allowlist: [dynamic_range]
+    extra_params:
+      dynamic_range: { kind: string, enum_values: [sdr, hdr], default: sdr }
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  - id: tokenhub/kling-video-v4-flash
+    provider: tokenhub
+    media_type: video
+    display_name: Kling Video 4.0 Flash (TokenHub)
+    description: "Kling 4.0 Flash through Tencent TokenHub — text, a first frame and up to 10 reference images; 3–20 s at 720p, with sound."
+    docs_url: https://cloud.tencent.com/document/product/1823/135742
+    # "Kling-Video-v4-flash | 无参考视频 | 720P | … | 60000 tokens/秒 | 0.6 元/秒": $0.0899 per s; 5 s =
+    # $0.4495.
+    pricing:
+      base_cost_usd: 0.4495
+      variable_pricing:
+        - { per_second_usd: 0.0899 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "v4 / v4-flash 长度限制同文生视频": as Kling 4.0.
+    prompt: { required: true, max_length: 11000 }
+    params:
+      # "v4-flash：3~20 整数"
+      duration_seconds: { kind: int, min: 3, max: 20, default: 5 }
+      # "v4-flash：720p"
+      resolution: { kind: string, enum_values: [720p], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "16:9", "9:16", "1:1"]
+        # As Kling 4.0 above.
+        # @see https://cloud.tencent.com/document/product/1823/135742 (2026-12-23)
+        frames_set_shape: without_references
+    # "v4-flash：prompt / first_frame"; "v4-flash 不支持 middle_frame / last_frame / voice".
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 10 }
     extra_allowlist: []
-    tags: [text-to-video, image-to-video]
+    tags: [text-to-video, image-to-video, reference-to-video, fast]
 
   # ── MiniMax video, resold on TokenHub ────────────────────────────────────────
   # The models minimax/* serve direct, through TokenHub's key and bill. v2.3 and
   # v2.3-fast take flat fields at POST /v1/wand/minimax-video/generation
   # (first_frame_image, last_frame_image; answer {task_id, base_resp}; polled at
-  # GET …/minimax-video/tasks/{task_id}: "Processing / Success / Fail",
-  # content.url); H3 and H3-Max take a `content` list at POST
+  # GET …/minimax-video/tasks/{task_id}: "Preparing / Queueing / Processing /
+  # Success / Fail", content.url); the H3 models take a `content` list at POST
   # /v1/wand/minimax-video-v2/generation (a text part, then image_url parts with
   # role first_frame | last_frame | reference_image; polled at
-  # …/minimax-video-v2/tasks/{task_id}: task.status "queued / running /
-  # succeeded / failed / cancelled"). Frames and references are not mixed (the
-  # guide's text-to-video, image-to-video and reference sections are separate).
-  # @see https://cloud.tencent.com/document/product/1823/135737 (2026-11-09)
-  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-11-09)
+  # …/minimax-video-v2/tasks/{task_id} as one `task` object: task.status "queued /
+  # running / succeeded / failed / cancelled", task.content.url). Frames and
+  # references are not mixed ("图生视频与多模态参考生互斥").
+  # @see https://cloud.tencent.com/document/product/1823/135737 (2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
   - id: tokenhub/minimax-video-v2.3
     provider: tokenhub
     media_type: video
@@ -823,9 +1333,9 @@ models:
         - { when: { duration_seconds: 10 }, usd: 0.5995 }
         - { when: { resolution: 1080P }, usd: 0.5245 }
     capabilities: { text_to_video: true, image_to_video: true }
-    # The guide's 文生视频 "v2.3（扁平参数）" table: "prompt | 是 | string | 文本提示词，
-    # ≤ 2000 字符。支持 [指令] 运镜语法"; its 图生视频 "v2.3 / v2.3-fast（扁平参数）" table:
-    # "prompt | 否 | string | 文本提示词，≤ 2000 字符。" So a request with neither a
+    # The guide's 文生视频 "v2.3（扁平参数）" table requires a prompt ("文本提示词，≤ 2000
+    # 字符。支持 [指令] 运镜语法"); its 图生视频 "v2.3 / v2.3-fast（扁平参数）" table does not
+    # ("prompt | 否 | string | 文本提示词，≤ 2000 字符。"). So a request with neither a
     # prompt nor a first frame is refused at validation, before anything is quoted
     # or reserved; the adapter (`minimax_flat_body`) refuses it too.
     # @see https://cloud.tencent.com/document/product/1823/135737 (2026-11-13)
@@ -906,7 +1416,7 @@ models:
     # "text 必须非空，最多 7000 个字符"
     prompt: { required: true, max_length: 7000 }
     params:
-      # "h3：4 ~ 15 的整数" (required: litegen always sends one)
+      # "h3 / h3-highspeed / h3-lite：4 ~ 15 的整数" (required: litegen always sends one)
       duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
       # "h3：768P / 2K" (required; 768P when none is asked)
       resolution: { kind: string, enum_values: [768P, 2K], default: 768P }
@@ -942,22 +1452,33 @@ models:
     provider: tokenhub
     media_type: video
     display_name: MiniMax H3 Max (TokenHub)
-    description: MiniMax H3 Max through Tencent TokenHub — text or first/last frames, 5–15 s at 480P or 768P.
+    description: "MiniMax H3 Max through Tencent TokenHub — text, first/last frames or up to 9 reference images; 5–15 s at 480P or 768P."
     docs_url: https://cloud.tencent.com/document/product/1823/135737
-    # "MiniMax-Video-H3-Max | 文 / 图生视频 | 480P | … 0.33 元/秒", 768P 0.5: $0.0495 /
-    # $0.0749 per s; 5 s at 768P = $0.3745. Priced for text and frames only, so no
-    # reference role.
+    # "MiniMax-Video-H3-Max | 文 / 图生视频 | 480P | … 输出视频0.33 元/秒，输入图片前2张免费，第三张起 0.5 元/张", 768P
+    # 0.5: $0.0495 / $0.0749 per s, + $0.0749 per image from the 3rd; 5 s at 768P =
+    # $0.3745. References are this guide's
+    # ("minimax-video-h3、minimax-video-h3-highspeed、minimax-video-h3-lite 与 minimax-video-h3-max 均支持");
+    # the overview page still says text and frames only
+    # (document/product/1823/135738, 2026-12-09).
     pricing:
       base_cost_usd: 0.3745
       variable_pricing:
         - { per_second_usd: 0.0749 }
         - { when: { resolution: 480P }, per_second_usd: 0.0495 }
+        - { when: { references: 3 }, add_usd: 0.0749 }
+        - { when: { references: 4 }, add_usd: 0.1498 }
+        - { when: { references: 5 }, add_usd: 0.2247 }
+        - { when: { references: 6 }, add_usd: 0.2996 }
+        - { when: { references: 7 }, add_usd: 0.3745 }
+        - { when: { references: 8 }, add_usd: 0.4494 }
+        - { when: { references: 9 }, add_usd: 0.5243 }
     capabilities: { text_to_video: true, image_to_video: true }
+    # "text 必须非空，最多 7000 个字符"
     prompt: { required: true, max_length: 7000 }
     params:
       # "h3-max：5 ~ 15 的整数（不支持 4 秒）"
       duration_seconds: { kind: int, min: 5, max: 15, default: 5 }
-      # "h3-max：仅 480P / 768P"
+      # "h3-highspeed / h3-lite / h3-max：仅 480P / 768P，不支持 2K"
       resolution: { kind: string, enum_values: [480P, 768P], default: 768P }
       aspect_ratio:
         kind: aspect_ratio
@@ -965,24 +1486,130 @@ models:
         default: "16:9"
         # "图生视频恒为 adaptive（宽高比由输入图片决定）；显式传入 … 不会报错，但会被忽略并按
         # adaptive 处理。" (E5)
-        # @see https://cloud.tencent.com/document/product/1823/135737 (2026-11-11)
+        # @see https://cloud.tencent.com/document/product/1823/135737 (2026-12-23)
         frames_set_shape: without_references
+    # "首帧 ≤ 1 张、尾帧 ≤ 1 张"; "参考图 ≤ 9 张" (role reference_image). Data URIs.
     ref_inputs:
-      max_total: 2
+      max_total: 9
       default_role: first_frame
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         # A last frame needs a first: tokenhub.rs refuses one alone on every route ("a last_frame needs a first_frame").
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
-    # aigc_watermark, and prompt_expansion_mode ("仅 minimax-video-h3-max 生效 … disabled /
-    # balanced / quality"), sent as extra.prompt_expansion_mode.
+        # Frames or references, not both, as on minimax-video-h3.
+        reference: { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
+    # aigc_watermark, and prompt_expansion_mode ("仅 minimax-video-h3-max 生效 … 可用选项：disabled,
+    # balanced, quality"), sent as extra.prompt_expansion_mode.
     extra_allowlist: [aigc_watermark, prompt_expansion_mode]
     extra_params:
-      # From the comment above, and MiniMax's video-v2 schema (drift snapshot minimax/video-v2.txt).
+      # "是否添加 AIGC 标识水印。默认值：false。"
       aigc_watermark: { kind: bool }
+      # "balanced 表示均衡扩写且为默认值"
       prompt_expansion_mode: { kind: string, enum_values: ["disabled", "balanced", "quality"], default: "balanced" }
-    tags: [text-to-video, image-to-video]
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  - id: tokenhub/minimax-video-h3-highspeed
+    provider: tokenhub
+    media_type: video
+    display_name: MiniMax H3 Highspeed (TokenHub)
+    description: "MiniMax H3 Highspeed through Tencent TokenHub — text, first/last frames or up to 9 reference images; 4–15 s at 480P or 768P."
+    docs_url: https://cloud.tencent.com/document/product/1823/135737
+    # "MiniMax-Video-H3-Highspeed | … | 480P | … 输出视频0.26元/秒，输入图片前5张免费，第六张起0.2元/张", 768P 0.4:
+    # $0.039 / $0.0599 per s, + $0.03 per image from the 6th; 5 s at 768P = $0.2995.
+    pricing:
+      base_cost_usd: 0.2995
+      variable_pricing:
+        - { per_second_usd: 0.0599 }
+        - { when: { resolution: 480P }, per_second_usd: 0.039 }
+        - { when: { references: 6 }, add_usd: 0.03 }
+        - { when: { references: 7 }, add_usd: 0.06 }
+        - { when: { references: 8 }, add_usd: 0.09 }
+        - { when: { references: 9 }, add_usd: 0.12 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "text 必须非空，最多 7000 个字符"
+    prompt: { required: true, max_length: 7000 }
+    params:
+      # "h3 / h3-highspeed / h3-lite：4 ~ 15 的整数"
+      duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
+      # "h3-highspeed / h3-lite / h3-max：仅 480P / 768P，不支持 2K"
+      resolution: { kind: string, enum_values: [480P, 768P], default: 768P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+        default: "16:9"
+        # "图生视频恒为 adaptive（宽高比由输入图片决定）；显式传入 … 不会报错，但会被忽略并按
+        # adaptive 处理。" (E5)
+        # @see https://cloud.tencent.com/document/product/1823/135737 (2026-12-23)
+        frames_set_shape: without_references
+    # "首帧 ≤ 1 张、尾帧 ≤ 1 张"; "参考图 ≤ 9 张" (role reference_image). Data URIs.
+    ref_inputs:
+      max_total: 9
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: tokenhub.rs refuses one alone on every route ("a last_frame needs a first_frame").
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, not both, as on minimax-video-h3.
+        reference: { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
+    extra_allowlist: [aigc_watermark]
+    extra_params:
+      # "是否添加 AIGC 标识水印。默认值：false。"
+      aigc_watermark: { kind: bool }
+    tags: [text-to-video, image-to-video, reference-to-video, fast]
+
+  - id: tokenhub/minimax-video-h3-lite
+    provider: tokenhub
+    media_type: video
+    display_name: MiniMax H3 Lite (TokenHub)
+    description: "MiniMax H3 Lite through Tencent TokenHub, the cheapest H3 — text, first/last frames or up to 9 reference images; 4–15 s at 480P or 768P."
+    docs_url: https://cloud.tencent.com/document/product/1823/135737
+    # "MiniMax-Video-H3-Lite | … | 480P | … 输出视频0.16元/秒，输入图片前5张免费，第六张起0.13元/张", 768P 0.26: $0.024
+    # / $0.039 per s, + $0.0195 per image from the 6th; 5 s at 768P = $0.195.
+    pricing:
+      base_cost_usd: 0.195
+      variable_pricing:
+        - { per_second_usd: 0.039 }
+        - { when: { resolution: 480P }, per_second_usd: 0.024 }
+        - { when: { references: 6 }, add_usd: 0.0195 }
+        - { when: { references: 7 }, add_usd: 0.039 }
+        - { when: { references: 8 }, add_usd: 0.0585 }
+        - { when: { references: 9 }, add_usd: 0.078 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "text 必须非空，最多 7000 个字符"
+    prompt: { required: true, max_length: 7000 }
+    params:
+      # "h3 / h3-highspeed / h3-lite：4 ~ 15 的整数"
+      duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
+      # "h3-highspeed / h3-lite / h3-max：仅 480P / 768P，不支持 2K"
+      resolution: { kind: string, enum_values: [480P, 768P], default: 768P }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+        default: "16:9"
+        # "图生视频恒为 adaptive（宽高比由输入图片决定）；显式传入 … 不会报错，但会被忽略并按
+        # adaptive 处理。" (E5)
+        # With references the 16:9 above goes when none is asked: "minimax-video-h3-lite
+        # 不支持 adaptive，须显式指定上述具体比例之一".
+        # @see https://cloud.tencent.com/document/product/1823/135737 (2026-12-23)
+        frames_set_shape: without_references
+    # "首帧 ≤ 1 张、尾帧 ≤ 1 张"; "参考图 ≤ 9 张" (role reference_image). Data URIs.
+    ref_inputs:
+      max_total: 9
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: tokenhub.rs refuses one alone on every route ("a last_frame needs a first_frame").
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, not both, as on minimax-video-h3.
+        reference: { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
+    extra_allowlist: [aigc_watermark]
+    extra_params:
+      # "是否添加 AIGC 标识水印。默认值：false。"
+      aigc_watermark: { kind: bool }
+    tags: [text-to-video, image-to-video, reference-to-video]
 
   # ── PixVerse video, resold on TokenHub ───────────────────────────────────────
   # The models pixverse/* serve direct, through TokenHub's key and bill:
@@ -991,9 +1618,11 @@ models:
   # (image_references[]), with PixVerse's own fields (quality, seed,
   # generate_audio_switch) and answer ({ErrCode, ErrMsg, Resp: {video_id}});
   # polled at GET /v1/wand/pixverse/tasks/{video_id} ("Resp.status … 1 成功 / 5 生成中 /
-  # 6 已删除 / 7 审核失败 / 8 生成失败", Resp.url).
-  # @see https://cloud.tencent.com/document/product/1823/135325 (2026-11-09)
-  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-11-09)
+  # 6 已删除 / 7 审核失败 / 8 生成失败", Resp.url). TokenHub's own defaults moved ("quality …
+  # 默认值：720p", "文生视频默认 9:16，参考生视频默认 16:9"); the adapter sends each row's.
+  # pixverse-video-v7 is not carried: the price table does not list it.
+  # @see https://cloud.tencent.com/document/product/1823/135325 (2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
   - id: tokenhub/pixverse-video-v6.0
     provider: tokenhub
     media_type: video
@@ -1018,7 +1647,7 @@ models:
     params:
       # generate_audio_switch: "true=有声 … false=静音。默认值：false。"
       audio: { kind: bool, default: false }
-      # "v6.0/c1：1~15。默认值：5。"
+      # "v6.0 / v6.0-max / c1：1~15"
       duration_seconds: { kind: int, min: 1, max: 15, default: 5 }
       # quality: "360p / 540p / 720p / 1080p" (required: 540p when none is asked).
       resolution: { kind: string, enum_values: [360p, 540p, 720p, 1080p], default: 540p }
@@ -1046,11 +1675,62 @@ models:
         # Frames or references, not both: image-to-video, start-end-to-video and reference-to-video are separate
         # endpoints (tokenhub.rs refuses the mix too: "first/last frames or reference images, not both").
         reference: { required: false, min_count: 0, max_count: 7, not_with: [first_frame, last_frame] }
-    extra_allowlist: [camera_movement, generate_multi_clip_switch]
+    # "多镜头开关，仅 pixverse-video-v6.0 / pixverse-video-v7 的文生视频、图生视频支持；首尾帧、参考生不支持。"
+    # (tokenhub.rs refuses it there).
+    extra_allowlist: [generate_multi_clip_switch]
     extra_params:
-      # From PixVerse's OpenAPI (drift snapshot pixverse/image-to-video.txt); camera_movement stays untyped.
-      generate_multi_clip_switch: { kind: bool }
+      # "true=多镜头（系统智能分镜），false=单镜头。默认值：false。"
+      generate_multi_clip_switch: { kind: bool, default: false }
     tags: [text-to-video, image-to-video, reference-to-video]
+
+  - id: tokenhub/pixverse-video-v6.0-max
+    provider: tokenhub
+    media_type: video
+    display_name: PixVerse V6 Max (TokenHub)
+    description: "PixVerse V6 Max through Tencent TokenHub — finer detail and motion than V6, from text or one image; 1–15 s, 360p–1080p, optional sound."
+    docs_url: https://cloud.tencent.com/document/product/1823/135325
+    # "PixVerse-Video-v6-max | 无声 | 540p | … 0.26397 元/秒" (360p 0.17598, 720p 0.32263, 1080p 0.64526); "有声" 540p 0.32263 (360p 0.26397, 720p 0.43995, 1080p 0.82124), × 0.14987 per second; 5 s at 540p silent = $0.198.
+    pricing:
+      base_cost_usd: 0.198
+      variable_pricing:
+        - { per_second_usd: 0.0396 }
+        - { when: { resolution: 360p }, per_second_usd: 0.0264 }
+        - { when: { resolution: 720p }, per_second_usd: 0.0484 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.0967 }
+        - { when: { audio: true }, per_second_usd: 0.0484 }
+        - { when: { resolution: 360p, audio: true }, per_second_usd: 0.0396 }
+        - { when: { resolution: 720p, audio: true }, per_second_usd: 0.0659 }
+        - { when: { resolution: 1080p, audio: true }, per_second_usd: 0.1231 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "文本提示词 … 取值范围：≤ 5000 字符" (required on every endpoint).
+    prompt: { required: true, max_length: 5000 }
+    params:
+      # generate_audio_switch: "true=有声 … false=静音。默认值：false。"
+      audio: { kind: bool, default: false }
+      # "v6.0 / v6.0-max / c1：1~15"
+      duration_seconds: { kind: int, min: 1, max: 15, default: 5 }
+      # "v5.6 / v6.0 / v6.0-max / c1：360p / 540p / 720p / 1080p" (required: 540p when none is asked).
+      resolution: { kind: string, enum_values: [360p, 540p, 720p, 1080p], default: 540p }
+      # Text-to-video only here; an image sets the shape.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "4:3", "1:1", "3:4", "9:16", "2:3", "3:2", "21:9"]
+        default: "16:9"
+        # "图生视频、首尾帧生视频不支持该参数，输出画幅跟随输入图片比例。" (E5)
+        # @see https://cloud.tencent.com/document/product/1823/135325 (2026-12-23)
+        frames_set_shape: without_references
+      # "随机种子。取值范围：0 ~ 2147483647；不传或传 0 时使用随机数。"
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    # "pixverse-video-v6.0-max 仅支持文生视频与图生视频（可选原生音频），不支持首尾帧、参考生 …": one
+    # first frame, sent as a data URI.
+    ref_inputs:
+      max_total: 1
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video]
 
   - id: tokenhub/pixverse-video-c1
     provider: tokenhub
@@ -1076,7 +1756,7 @@ models:
     params:
       # generate_audio_switch: "true=有声 … false=静音。默认值：false。"
       audio: { kind: bool, default: false }
-      # "v6.0/c1：1~15。默认值：5。"
+      # "v6.0 / v6.0-max / c1：1~15"
       duration_seconds: { kind: int, min: 1, max: 15, default: 5 }
       # quality: "360p / 540p / 720p / 1080p" (required: 540p when none is asked).
       resolution: { kind: string, enum_values: [360p, 540p, 720p, 1080p], default: 540p }
@@ -1103,7 +1783,7 @@ models:
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         # Frames or references, not both, as on pixverse-video-v6.0 (tokenhub.rs refuses the mix too).
         reference: { required: false, min_count: 0, max_count: 7, not_with: [first_frame, last_frame] }
-    extra_allowlist: [camera_movement]
+    extra_allowlist: []
     tags: [text-to-video, image-to-video, reference-to-video]
 
   - id: tokenhub/pixverse-video-v5.6
@@ -1157,7 +1837,7 @@ models:
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         # Frames or references, not both, as on pixverse-video-v6.0 (tokenhub.rs refuses the mix too).
         reference: { required: false, min_count: 0, max_count: 7, not_with: [first_frame, last_frame] }
-    extra_allowlist: [camera_movement]
+    extra_allowlist: []
     tags: [text-to-video, image-to-video, reference-to-video]
 
   # ── Vidu video, resold on TokenHub ───────────────────────────────────────────
@@ -1168,8 +1848,8 @@ models:
   # polled at GET /v1/wand/vidu/tasks/{task_id} ("state … created / queueing /
   # processing / success / failed", creations[].url). The endpoint follows the
   # images (as video/vidu.rs picks it); each row's duration range is valid on
-  # every endpoint it reaches. Images are data URIs ("格式要求：
-  # data:image/<图片格式>;base64,"). References go in the images form (litegen sends
+  # every endpoint it reaches. Images are data URIs
+  # ("格式要求：data:image/<图片格式>;base64,"). References go in the images form (litegen sends
   # no `subjects`), "支持1张-3张图片输入" (q4-preview: "参考图最多 15 张"), with a prompt
   # "直接参考方式 ≤ 2000 字符"; audio on references "非主体调用时仅 q3 支持".
   # Prices: per second of output (10 ¥ per million tokens), × 0.14987.
@@ -1460,8 +2140,8 @@ models:
     display_name: Vidu Q2 Turbo (TokenHub)
     description: Vidu Q2 Turbo through Tencent TokenHub — a first frame or first/last frames, 1–10 s.
     docs_url: https://cloud.tencent.com/document/product/1823/135756
-    # "Vidu-Video-q2.0-turbo | 图生视频 - 首尾帧 | 540P | … 第1秒0.1875元，后续每秒+0.0625元", 720P "第1秒
-    # 0.25元，第2秒0.3125元，后续每秒+0.3125元" (0.3125 × s − 0.0625), 1080P 1.0938 + 0.3125;
+    # "Vidu-Video-q2.0-turbo | 图生视频 - 首尾帧 | 540P | … 第1秒0.1875元，后续每秒+0.0625元", 720P
+    # "第1秒0.25元，第2秒0.3125元，后续每秒+0.3125元" (0.3125 × s − 0.0625), 1080P 1.0938 + 0.3125;
     # "音画同出功能+0.46875元". 5 s at 720p = $0.2246.
     pricing:
       base_cost_usd: 0.2246
@@ -1492,45 +2172,325 @@ models:
     extra_allowlist: []
     tags: [image-to-video]
 
-  # YouTu image-to-video (腾讯优图, Tencent's own): the model hunyuan/hunyuan-video-i2v
-  # calls on the old platform (SubmitImageToVideoGeneralJob), on TokenHub's
-  # OpenAI-style video API: POST /v1/api/video/submit {model, image, …} →
-  # {id, status: queued}; POST /v1/api/video/query {model, id} → {status,
-  # progress, data: {url}}. "请求的具体参数与原接口一致 … 参数统一以小写下划线形式呈现": the old
-  # action's Image / Prompt / Resolution / Fps as image / prompt / resolution / fps.
-  # @see https://cloud.tencent.com/document/product/1823/135716 (2026-11-09)
-  # @see https://cloud.tencent.com/document/api/1616/124465 (the action's fields; 2026-09-11)
-  - id: tokenhub/yt-video-2.0
+  # YouTu image-to-video (yt-video-2.0) was here until 2026-12-23: TokenHub
+  # stopped taking its jobs on 2026-09-30 ("HY、YT系列视频生成旧版本模型将于 北京时间 2026 年
+  # 9 月 30 日 00:00 起 正式下线，停止发起任务调用"), though its price page still lists it.
+  # @see https://cloud.tencent.com/announce/detail/2442 (2026-08-26; read 2026-12-23)
+
+  # MAGI v2, resold: POST /v1/wand/magi-video/generation with `parts` (one text,
+  # then the reference images) and camelCase fields, answered {id}; polled at GET
+  # /v1/wand/magi-video/tasks/{id} ("queued / processing / succeeded / failed /
+  # canceled"), output.videoUrl valid 60 minutes.
+  # @see https://cloud.tencent.com/document/product/1823/142075 (2026-12-23)
+  - id: tokenhub/magi-video-v2
     provider: tokenhub
     media_type: video
-    display_name: YouTu Video 2.0 (TokenHub)
-    description: Tencent YouTu image-to-video on TokenHub — 5 s at 480p, 720p or 1080p.
-    docs_url: https://cloud.tencent.com/document/product/1823/135716
-    # "YT-Video-2.0 | 1.0 | 按次计算消耗。480p：2 积分/次 720p/1080p：5 积分/次": ¥2 = $0.2997 at
-    # 480p, ¥5 = $0.7494 at 720p (the default) and 1080p.
+    display_name: MAGI Video 2 (TokenHub)
+    description: "MAGI v2 through Tencent TokenHub — text and up to 10 reference images to 4–30 s of 1080p video with sound."
+    docs_url: https://cloud.tencent.com/document/product/1823/142075
+    # "MAGI-Video-v2 | 不区分 | 1080P | 10元/百万 tokens | 50000 tokens/秒 | 0.5 元/秒": $0.0749 per s,
+    # with sound or without; 5 s = $0.3745.
+    # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
     pricing:
-      base_cost_usd: 0.7494
+      base_cost_usd: 0.3745
       variable_pricing:
-        - { when: { resolution: 480p }, usd: 0.2997 }
-    capabilities: { text_to_video: false, image_to_video: true }
-    # The action's Prompt: "最多支持200个 utf-8 字符" (optional).
-    prompt: { required: false, max_length: 200 }
+        - { per_second_usd: 0.0749 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "文本提示词 … 单条 ≤ 15000 字符。整个 parts 中有且仅有一条非空文本。"
+    prompt: { required: true, max_length: 15000 }
     params:
-      # A 5 s clip; no duration field.
-      duration_seconds: { kind: float, min: 5.0, max: 5.0, default: 5.0 }
-      # Resolution "480p | 720p | 1080p" (no documented default: 720p is sent).
-      resolution: { kind: string, enum_values: ["480p", "720p", "1080p"], default: "720p" }
-      # Fps "16 | 24 | 30" (default 30).
-      fps: { kind: int, min: 16, max: 30, default: 30, values: [16, 24, 30] }
+      # "generateAudio … 是否生成音频，默认 true。"
+      audio: { kind: bool, default: true }
+      # "输出视频时长，单位秒，正整数。支持 4 ~ 30 秒。" (required: 5 when none is asked)
+      duration_seconds: { kind: int, min: 4, max: 30, default: 5 }
+      # "当前仅支持 1080p，省略时默认 1080p。"
+      resolution: { kind: string, enum_values: [1080p], default: 1080p }
+      # "画面宽高比，格式 宽:高，两侧各 1 ~ 5 位数字且不含前导零，例如 16:9、9:16、1:1。" Required, so the
+      # 16:9 goes when none is asked; the common ratios of any it takes.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9"]
+        default: "16:9"
+      # "传 0 ~ 4294967295 表示固定种子"
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    # "参考素材使用公网 HTTPS URL 传入", so an uploaded image is published at litegen's own
+    # URL first; "参考图最多 10 张 … 暂不支持首帧 / 尾帧参数". Reference videos and audio are not
+    # offered.
+    ref_inputs:
+      max_total: 10
+      default_role: reference
+      provider_format: { form: url }
+      data_uri: false
+      roles:
+        reference: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [enhancePrompt]
+    extra_params:
+      # "是否开启提示词增强。true 开启，false 关闭；不传时使用模型默认配置。"
+      enhancePrompt: { kind: bool }
+    tags: [text-to-video, reference-to-video]
+
+  # ── 3D: Tencent's Hy3D ───────────────────────────────────────────────────────
+  # POST /v1/api/3d/submit {model, …} → {id, status: queued}; POST
+  # /v1/api/3d/query {model, id} → a status
+  # ("completed：任务成功，failed：任务失败，in_progress：执行中，queued：等待中") and the files in
+  # data[]. Every job returns a GLB, which litegen makes the other containers
+  # from; `output_formats` declares the ones of Tencent's own it can hand out
+  # too. Priced in credits: "1积分对应0.12元", × 0.14987.
+  # Not carried: Hy3D 3.1, 3.0 and the tools of their generation, which TokenHub
+  # retires on 2027-01-04, and the tools that work on an existing mesh.
+  # @see https://cloud.tencent.com/document/product/1823/141364 (2026-12-23)
+  # @see https://cloud.tencent.com/document/product/1823/130055 (2026-12-23)
+  # @see https://cloud.tencent.com/announce/detail/2617 (the 2027-01-04 retirement; 2026-12-11)
+  - id: tokenhub/hy-3d-3.6
+    provider: tokenhub
+    media_type: model3d
+    display_name: Hy3D 3.6 (TokenHub)
+    description: >-
+      Tencent Hunyuan3D 3.6 on TokenHub: a textured mesh or a white model from
+      text, from one image, or from up to eight views of one subject (front
+      required), with textures up to 8K. Views go to Tencent by link: send public
+      image URLs. GLB, and Tencent's own FBX or USDZ when one is asked for.
+    docs_url: https://cloud.tencent.com/document/product/1823/141364
+    # Credits (积分/次): text "generate_type=Normal 且 tex_res=2K" and 4K 50, 8K 65,
+    # "generate_type=Geometry" 30; an image or views 45, 60, 25. 50 × ¥0.12 × 0.14987 =
+    # $0.8992; 45 = $0.8093; + 15 for 8K = $0.2698; 30 = $0.5395; 25 = $0.4496.
+    pricing:
+      base_cost_usd: 0.8992
+      variable_pricing:
+        - { when: { references: '*' }, usd: 0.8093 }
+        - { when: { texture_resolution: 8192 }, add_usd: 0.2698 }
+        - { when: { texture: false }, usd: 0.5395 }
+        - { when: { texture: false, references: '*' }, usd: 0.4496 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # "最多支持1024个 utf-8 字符"; "prompt 和 image_base64/image_url 不能同时存在": tokenhub.rs refuses a
+    # prompt beside images.
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        # "默认返回 OBJ、GLB 格式 … 可选值：OBJ、GLB、STL、FBX、USDZ。 注意：一次只能指定一种额外导出的目标格式，默认的基础格式
+        # 文件仍会一并返回。" Its OBJ comes as a zip, so litegen makes that and STL from
+        # the GLB; it asks for one of Tencent's fbx and usdz.
+        enum_values: [glb, fbx, usdz]
+        max_items: 1
+        default: [glb]
+        # Not usdz: a request for both would get one of them.
+        returned_together: [glb, fbx]
+        label: Output formats
+        description: "Mesh containers. Tencent returns a glb, and its own fbx or usdz when one is asked for; litegen derives the rest."
+      texture: { kind: bool, default: true, label: Textures, description: "Sends generate_type: Normal (textured) or Geometry (a white model, cheaper)." }
+      # "enable_pbr … 默认 false … generate_type=Geometry 时不生效".
+      pbr: { kind: bool, default: false, label: PBR materials, description: "Sends `enable_pbr`. Needs textures." }
+      # "默认：2000000 … 该参数为建议值，范围是 [1000, 2000000]。" litegen always sends a count,
+      # 500,000 unless told, and stops at 1,300,000: its mesh reader takes a file of at
+      # most 128 MiB and 4,000,000 vertices, three to an unshared face.
+      target_polycount:
+        kind: int
+        min: 1000
+        max: 1300000
+        default: 500000
+        label: Target polycount
+        description: "Sends `face_count`, a target Tencent may miss."
+      # "tex_res … 支持 2k、4k、8k，默认 4k。"
+      texture_resolution: { kind: int, values: [2048, 4096, 8192], default: 4096, label: Texture resolution, description: "Sends `tex_res`: 2k, 4k or 8k. 8K costs more." }
+    # One image: "单边分辨率在 [128, 5000] 范围内", by link (≤ 10 MB) or inline ("image_base64 …
+    # 大小≤6m"). Views by link alone (view_image_url): the front as image_url, the
+    # others "back … left … right … top … bottom … left_front：左前45°视图 right_front：右前45°视图",
+    # each "以物体自身朝向为准", the subject's own side, as litegen names them.
+    ref_inputs:
+      max_total: 8
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [style, seam_less, tex_fmt, bake_lighting, ao_strength]
+    extra_params:
+      # "支持 qinghuaci、china_style、sculpture、cartoon、cyberpunk。 仅文本输入支持": refused with images.
+      style: { kind: string, enum_values: [qinghuaci, china_style, sculpture, cartoon, cyberpunk] }
+      # "true：优先减少接缝，false：优先保留细节，默认 false。"
+      seam_less: { kind: bool, default: false }
+      # "支持 png、jpeg、jpg、webp，默认 jpeg。" Not png at 8K: with 192 MiB of pixels to a
+      # texture, the file can pass the 128 MiB litegen reads back, so tokenhub.rs
+      # refuses the pair.
+      tex_fmt: { kind: string, enum_values: [jpeg, png, webp], default: jpeg }
+      # "是否将输入图中的光照效果烘焙到贴图，默认为 false。"
+      bake_lighting: { kind: bool, default: false }
+      # "AO（环境光遮蔽）强度，范围为 [0, 1]，默认为 0。 仅多图输入且 generate_type=Normal 时支持": refused
+      # without views besides the front.
+      ao_strength: { kind: float, min: 0, max: 1, default: 0 }
+    tags: [3d, mesh, hunyuan, multiview]
+
+  - id: tokenhub/hy-3d-3.6-flash
+    provider: tokenhub
+    media_type: model3d
+    display_name: Hy3D 3.6 Flash (TokenHub)
+    description: >-
+      Tencent Hunyuan3D 3.6 Flash on TokenHub, the faster and cheaper 3.6: a
+      textured mesh or a white model from text, from one image, or from up to
+      eight views of one subject (front required), with textures up to 4K. Views
+      go to Tencent by link: send public image URLs. GLB, and Tencent's own FBX or
+      USDZ when one is asked for.
+    docs_url: https://cloud.tencent.com/document/product/1823/142355
+    # Credits: text 30, "generate_type=Geometry" 15; an image or views 25 and 10.
+    # 30 × ¥0.12 × 0.14987 = $0.5395; 25 = $0.4496; 15 = $0.2698; 10 = $0.1798.
+    pricing:
+      base_cost_usd: 0.5395
+      variable_pricing:
+        - { when: { references: '*' }, usd: 0.4496 }
+        - { when: { texture: false }, usd: 0.2698 }
+        - { when: { texture: false, references: '*' }, usd: 0.1798 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # "prompt、image_url/image_base64、multi_view_images 互斥，只能提供其一。"
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        # As Hy3D 3.6.
+        enum_values: [glb, fbx, usdz]
+        max_items: 1
+        default: [glb]
+        returned_together: [glb, fbx]
+        label: Output formats
+        description: "Mesh containers. Tencent returns a glb, and its own fbx or usdz when one is asked for; litegen derives the rest."
+      texture: { kind: bool, default: true, label: Textures, description: "Sends generate_type: Normal (textured) or Geometry (a white model, cheaper)." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: "Sends `enable_pbr`. Needs textures." }
+      # Bounds as on Hy3D 3.6.
+      target_polycount:
+        kind: int
+        min: 1000
+        max: 1300000
+        default: 500000
+        label: Target polycount
+        description: "Sends `face_count`, a target Tencent may miss unless extra.face_strict_mode is on."
+      # "tex_res … 支持 2k、4k，默认 4k。"
+      texture_resolution: { kind: int, values: [2048, 4096], default: 4096, label: Texture resolution, description: "Sends `tex_res`: 2k or 4k." }
+    # As Hy3D 3.6, except that the front is one of multi_view_images ("front：正视图").
+    ref_inputs:
+      max_total: 8
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+    # Not render_preview (a picture of a multi-view white model).
+    extra_allowlist: [style, seam_less, tex_fmt, bake_lighting, ao_strength, face_strict_mode]
+    extra_params:
+      # "支持 qinghuaci、china_style、sculpture、cartoon、cyberpunk。 仅文本输入支持": refused with images.
+      style: { kind: string, enum_values: [qinghuaci, china_style, sculpture, cartoon, cyberpunk] }
+      # "true：优先减少接缝，false：优先保留细节，默认 false。"
+      seam_less: { kind: bool, default: false }
+      # "支持 png、jpeg、jpg、webp，默认 jpeg。"
+      tex_fmt: { kind: string, enum_values: [jpeg, png, webp], default: jpeg }
+      # "是否将输入图中的光照效果烘焙到贴图，默认为 false。"
+      bake_lighting: { kind: bool, default: false }
+      # "AO（环境光遮蔽）强度，范围为 [0, 1]，默认为 0。 仅多图输入且 generate_type=Normal 时支持": refused
+      # without views besides the front.
+      ao_strength: { kind: float, min: 0, max: 1, default: 0 }
+      # "是否按照目标面数强制生成，否则模型会根据几何误差调整面数。"
+      face_strict_mode: { kind: bool }
+    tags: [3d, mesh, hunyuan, multiview, fast]
+
+  # PolyGen 3.0: one image to a low-poly mesh with clean topology. The answer's
+  # data[0] has glb_url, fbx_url, obj_url and image_url (a render), valid a day.
+  - id: tokenhub/hy-3d-polygen-image-3.0
+    provider: tokenhub
+    media_type: model3d
+    display_name: Hy3D PolyGen Image 3.0 (TokenHub)
+    description: >-
+      Tencent Hy3D PolyGen 3.0 on TokenHub: one image to a low-poly mesh of 100
+      to 60,000 faces with an even wireframe, in triangles or quads (quads come in
+      the fbx and obj). The image goes to Tencent by link.
+    docs_url: https://cloud.tencent.com/document/product/1823/141535
+    # "Hy3D Polygen Image 3.0 | 10积分/次": ¥1.2 = $0.1798.
+    pricing: { base_cost_usd: 0.1798 }
+    capabilities: { image_to_3d: true }
+    # No prompt field.
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_formats:
+        kind: string_array
+        # One job returns all three; an obj is taken from it only for quads, which
+        # litegen's own, made from the triangles of the glb, would lose.
+        enum_values: [glb, fbx, obj]
+        max_items: 1
+        default: [glb]
+        returned_together: [glb, fbx]
+        label: Output formats
+        description: "Mesh containers. Tencent returns a glb, an fbx and an obj; litegen derives the rest from the glb."
+      # "面数范围100 ~ 60000，默认为 20000" (quads count two: "5000 约得 2500 个四边面").
+      target_polycount:
+        kind: int
+        min: 100
+        max: 60000
+        default: 20000
+        label: Target polycount
+        description: "Sends `num_of_faces`, in triangles."
+      # "polygon_type … 默认为 triangle。 可选： triangle quadrilateral … glb_url 为三角面，原生四边面请用 fbx_url 或 obj_url".
+      topology: { kind: string, enum_values: [triangle, quad], default: triangle, label: Topology, description: "Quads come in the fbx and obj; the glb holds each as two triangles." }
+    # "图片 url，必须为 jpeg/jpg/png/webp 格式，分辨率大于128*128，小于 4096*4096，大小小于10MB。" A link only, so
+    # an upload is published at litegen's own URL first.
     ref_inputs:
       max_total: 1
-      default_role: first_frame
-      provider_format: { form: base64 }
+      default_role: init
+      provider_format: { form: url }
+      data_uri: false
       roles:
-        first_frame: { required: true, min_count: 1, max_count: 1 }
-    # logo_add (the action's LogoAdd).
-    extra_allowlist: [logo_add]
-    extra_params:
-      # From the comment above (the action's LogoAdd, an *int64 in hunyuan/vclm-*.txt).
-      logo_add: { kind: int }
-    tags: [image-to-video]
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [3d, mesh, hunyuan, low-poly]
+
+  - id: tokenhub/hy-3d-polygen-flash-image-3.0
+    provider: tokenhub
+    media_type: model3d
+    display_name: Hy3D PolyGen Flash Image 3.0 (TokenHub)
+    description: >-
+      Tencent Hy3D PolyGen Flash 3.0 on TokenHub, the faster and cheaper
+      PolyGen: one image to a low-poly mesh of 100 to 60,000 faces, in triangles
+      or quads (quads come in the fbx and obj). The image goes to Tencent by link.
+    docs_url: https://cloud.tencent.com/document/product/1823/141651
+    # "Hy3D Polygen Flash Image 3.0 | 8积分/次": ¥0.96 = $0.1439.
+    pricing: { base_cost_usd: 0.1439 }
+    capabilities: { image_to_3d: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_formats:
+        kind: string_array
+        # As PolyGen Image 3.0.
+        enum_values: [glb, fbx, obj]
+        max_items: 1
+        default: [glb]
+        returned_together: [glb, fbx]
+        label: Output formats
+        description: "Mesh containers. Tencent returns a glb, an fbx and an obj; litegen derives the rest from the glb."
+      target_polycount:
+        kind: int
+        min: 100
+        max: 60000
+        default: 20000
+        label: Target polycount
+        description: "Sends `num_of_faces`, in triangles."
+      topology: { kind: string, enum_values: [triangle, quad], default: triangle, label: Topology, description: "Quads come in the fbx and obj; the glb holds each as two triangles." }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      data_uri: false
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [3d, mesh, hunyuan, low-poly, fast]

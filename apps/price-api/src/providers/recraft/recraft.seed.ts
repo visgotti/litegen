@@ -5,6 +5,36 @@ import { SeedModel } from '../types';
 
 export const seed: SeedModel[] = [
   {
+    id: "recraft/enhance-details",
+    displayName: "Recraft Enhance Details",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.21 }],
+  },
+  {
+    id: "recraft/erase-region",
+    displayName: "Recraft Erase Region",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.002 }],
+  },
+  {
+    id: "recraft/generate-background",
+    displayName: "Recraft Generate Background",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.04 }],
+  },
+  {
+    id: "recraft/inpaint",
+    displayName: "Recraft Inpaint",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.04 }],
+  },
+  {
+    id: "recraft/outpaint",
+    displayName: "Recraft Outpaint",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.04 }],
+  },
+  {
     id: "recraft/recraftv2",
     displayName: "Recraft V2",
     mediaType: MediaType.IMAGE,
@@ -29,16 +59,16 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.08 }],
   },
   {
+    id: "recraft/recraftv4",
+    displayName: "Recraft V4",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.04 }],
+  },
+  {
     id: "recraft/recraftv4_1",
     displayName: "Recraft V4.1",
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.035 }],
-  },
-  {
-    id: "recraft/recraftv4_1_flash",
-    displayName: "Recraft V4.1 Flash",
-    mediaType: MediaType.IMAGE,
-    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.007 }],
   },
   {
     id: "recraft/recraftv4_1_flash_v2",
@@ -59,10 +89,82 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.3 }],
   },
   {
+    id: "recraft/recraftv4_1_utility",
+    displayName: "Recraft V4.1 Utility",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.035 }],
+  },
+  {
+    id: "recraft/recraftv4_1_utility_pro",
+    displayName: "Recraft V4.1 Utility Pro",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.21 }],
+  },
+  {
+    id: "recraft/recraftv4_1_utility_pro_vector",
+    displayName: "Recraft V4.1 Utility Pro Vector",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.3 }],
+  },
+  {
+    id: "recraft/recraftv4_1_utility_vector",
+    displayName: "Recraft V4.1 Utility Vector",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.08 }],
+  },
+  {
     id: "recraft/recraftv4_1_vector",
     displayName: "Recraft V4.1 Vector",
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.08 }],
+  },
+  {
+    id: "recraft/recraftv4_pro",
+    displayName: "Recraft V4 Pro",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.25 }],
+  },
+  {
+    id: "recraft/recraftv4_pro_vector",
+    displayName: "Recraft V4 Pro Vector",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.3 }],
+  },
+  {
+    id: "recraft/recraftv4_styles",
+    displayName: "Recraft V4 Styles",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.035 }],
+  },
+  {
+    id: "recraft/recraftv4_styles_pro",
+    displayName: "Recraft V4 Styles Pro",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.1 }],
+  },
+  {
+    id: "recraft/recraftv4_styles_pro_vector",
+    displayName: "Recraft V4 Styles Pro Vector",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.12 }],
+  },
+  {
+    id: "recraft/recraftv4_styles_vector",
+    displayName: "Recraft V4 Styles Vector",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.05 }],
+  },
+  {
+    id: "recraft/recraftv4_vector",
+    displayName: "Recraft V4 Vector",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.08 }],
+  },
+  {
+    id: "recraft/remix",
+    displayName: "Recraft Remix",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.04 }],
   },
   {
     id: "recraft/remove-background",
@@ -73,6 +175,30 @@ export const seed: SeedModel[] = [
   {
     id: "recraft/replace-background",
     displayName: "Recraft Replace Background",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.04 }],
+  },
+  {
+    id: "recraft/upscale-creative",
+    displayName: "Recraft Creative Upscale",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.25 }],
+  },
+  {
+    id: "recraft/upscale-crisp",
+    displayName: "Recraft Crisp Upscale",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.004 }],
+  },
+  {
+    id: "recraft/vectorize",
+    displayName: "Recraft Vectorize",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.01 }],
+  },
+  {
+    id: "recraft/vectorize-pro",
+    displayName: "Recraft Vectorizer Pro",
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.04 }],
   },

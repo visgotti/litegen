@@ -20,6 +20,735 @@
 /v1/users/me
 
 {
+  "POST /v1/images/creativeUpscale (application/json)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "upscale": {
+            "enum": [
+              "upscale4mp",
+              "upscale16mp"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_url"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/creativeUpscale (multipart/form-data)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "upscale": {
+            "enum": [
+              "upscale4mp",
+              "upscale16mp"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/crispUpscale (application/json)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "upscale": {
+            "enum": [
+              "upscale4mp",
+              "upscale16mp"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_url"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/crispUpscale (multipart/form-data)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "upscale": {
+            "enum": [
+              "upscale4mp",
+              "upscale16mp"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/enhance (application/json)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "refinement": {
+            "default": "moderate",
+            "enum": [
+              "subtle",
+              "moderate"
+            ],
+            "type": "string"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_url"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/enhance (multipart/form-data)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "refinement": {
+            "default": "moderate",
+            "enum": [
+              "subtle",
+              "moderate"
+            ],
+            "type": "string"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/eraseRegion (application/json)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image_url": {
+            "type": "string"
+          },
+          "mask_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_url",
+          "mask_url"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/eraseRegion (multipart/form-data)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image": {
+            "format": "binary",
+            "type": "string"
+          },
+          "mask": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/generateBackground (application/json)": {
+    "allOf": [
+      {
+        "allOf": [
+          {
+            "properties": {
+              "controls": {
+                "properties": {
+                  "artistic_level": {
+                    "type": "integer"
+                  },
+                  "background_color": {
+                    "properties": {
+                      "rgb": {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "std": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "weight": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "colors": {
+                    "items": {
+                      "properties": {
+                        "rgb": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "type": "array"
+                        },
+                        "std": {
+                          "items": {
+                            "type": "number"
+                          },
+                          "type": "array"
+                        },
+                        "weight": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "no_text": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "image_format": {
+                "enum": [
+                  "webp",
+                  "png"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "enum": [
+                  "recraftv2",
+                  "recraftv2_raster",
+                  "recraftv2_vector",
+                  "recraftv3",
+                  "recraftv3_raster",
+                  "recraftv3_vector",
+                  "recraftv4",
+                  "recraftv4_raster",
+                  "recraftv4_vector",
+                  "recraftv4_pro",
+                  "recraftv4_pro_raster",
+                  "recraftv4_pro_vector",
+                  "recraftv4_1",
+                  "recraftv4_1_raster",
+                  "recraftv4_1_vector",
+                  "recraftv4_1_pro",
+                  "recraftv4_1_pro_raster",
+                  "recraftv4_1_pro_vector",
+                  "recraftv4_1_utility",
+                  "recraftv4_1_utility_raster",
+                  "recraftv4_1_utility_vector",
+                  "recraftv4_1_utility_pro",
+                  "recraftv4_1_utility_pro_raster",
+                  "recraftv4_1_utility_pro_vector",
+                  "recraftv4_styles",
+                  "recraftv4_styles_raster",
+                  "recraftv4_styles_vector",
+                  "recraftv4_styles_pro",
+                  "recraftv4_styles_pro_raster",
+                  "recraftv4_styles_pro_vector"
+                ],
+                "type": "string"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "negative_prompt": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "random_seed": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "response_format": {
+                "enum": [
+                  "url",
+                  "b64_json",
+                  "multipart"
+                ],
+                "type": "string"
+              },
+              "style": {
+                "type": "string"
+              },
+              "style_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "style_match": {
+                "enum": [
+                  "regular",
+                  "precise",
+                  "flexible"
+                ],
+                "type": "string"
+              },
+              "text_layout": {
+                "items": {
+                  "properties": {
+                    "bbox": {
+                      "items": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "bbox"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "zdr": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "image_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "image_url"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      {
+        "properties": {
+          "mask_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mask_url"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/generateBackground (multipart/form-data)": {
+    "allOf": [
+      {
+        "properties": {
+          "controls": {
+            "properties": {
+              "artistic_level": {
+                "type": "integer"
+              },
+              "background_color": {
+                "properties": {
+                  "rgb": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "std": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "weight": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "colors": {
+                "items": {
+                  "properties": {
+                    "rgb": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "std": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "weight": {
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "no_text": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "enum": [
+              "recraftv2",
+              "recraftv2_raster",
+              "recraftv2_vector",
+              "recraftv3",
+              "recraftv3_raster",
+              "recraftv3_vector",
+              "recraftv4",
+              "recraftv4_raster",
+              "recraftv4_vector",
+              "recraftv4_pro",
+              "recraftv4_pro_raster",
+              "recraftv4_pro_vector",
+              "recraftv4_1",
+              "recraftv4_1_raster",
+              "recraftv4_1_vector",
+              "recraftv4_1_pro",
+              "recraftv4_1_pro_raster",
+              "recraftv4_1_pro_vector",
+              "recraftv4_1_utility",
+              "recraftv4_1_utility_raster",
+              "recraftv4_1_utility_vector",
+              "recraftv4_1_utility_pro",
+              "recraftv4_1_utility_pro_raster",
+              "recraftv4_1_utility_pro_vector",
+              "recraftv4_styles",
+              "recraftv4_styles_raster",
+              "recraftv4_styles_vector",
+              "recraftv4_styles_pro",
+              "recraftv4_styles_pro_raster",
+              "recraftv4_styles_pro_vector"
+            ],
+            "type": "string"
+          },
+          "n": {
+            "type": "integer"
+          },
+          "negative_prompt": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "random_seed": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "style": {
+            "type": "string"
+          },
+          "style_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "style_match": {
+            "enum": [
+              "regular",
+              "precise",
+              "flexible"
+            ],
+            "type": "string"
+          },
+          "text_layout": {
+            "items": {
+              "properties": {
+                "bbox": {
+                  "items": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "bbox"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image": {
+            "format": "binary",
+            "type": "string"
+          },
+          "mask": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    ]
+  },
   "POST /v1/images/generations (application/json)": {
     "allOf": [
       {
@@ -523,6 +1252,1492 @@
       }
     ]
   },
+  "POST /v1/images/imageToImage (application/json)": {
+    "allOf": [
+      {
+        "allOf": [
+          {
+            "properties": {
+              "controls": {
+                "properties": {
+                  "artistic_level": {
+                    "type": "integer"
+                  },
+                  "background_color": {
+                    "properties": {
+                      "rgb": {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "std": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "weight": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "colors": {
+                    "items": {
+                      "properties": {
+                        "rgb": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "type": "array"
+                        },
+                        "std": {
+                          "items": {
+                            "type": "number"
+                          },
+                          "type": "array"
+                        },
+                        "weight": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "no_text": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "image_format": {
+                "enum": [
+                  "webp",
+                  "png"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "enum": [
+                  "recraftv2",
+                  "recraftv2_raster",
+                  "recraftv2_vector",
+                  "recraftv3",
+                  "recraftv3_raster",
+                  "recraftv3_vector",
+                  "recraftv4",
+                  "recraftv4_raster",
+                  "recraftv4_vector",
+                  "recraftv4_pro",
+                  "recraftv4_pro_raster",
+                  "recraftv4_pro_vector",
+                  "recraftv4_1",
+                  "recraftv4_1_raster",
+                  "recraftv4_1_vector",
+                  "recraftv4_1_pro",
+                  "recraftv4_1_pro_raster",
+                  "recraftv4_1_pro_vector",
+                  "recraftv4_1_utility",
+                  "recraftv4_1_utility_raster",
+                  "recraftv4_1_utility_vector",
+                  "recraftv4_1_utility_pro",
+                  "recraftv4_1_utility_pro_raster",
+                  "recraftv4_1_utility_pro_vector",
+                  "recraftv4_styles",
+                  "recraftv4_styles_raster",
+                  "recraftv4_styles_vector",
+                  "recraftv4_styles_pro",
+                  "recraftv4_styles_pro_raster",
+                  "recraftv4_styles_pro_vector"
+                ],
+                "type": "string"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "negative_prompt": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "random_seed": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "response_format": {
+                "enum": [
+                  "url",
+                  "b64_json",
+                  "multipart"
+                ],
+                "type": "string"
+              },
+              "style": {
+                "type": "string"
+              },
+              "style_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "style_match": {
+                "enum": [
+                  "regular",
+                  "precise",
+                  "flexible"
+                ],
+                "type": "string"
+              },
+              "text_layout": {
+                "items": {
+                  "properties": {
+                    "bbox": {
+                      "items": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "bbox"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "zdr": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "image_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "image_url"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      {
+        "properties": {
+          "strength": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "strength"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/imageToImage (multipart/form-data)": {
+    "allOf": [
+      {
+        "allOf": [
+          {
+            "properties": {
+              "controls": {
+                "properties": {
+                  "artistic_level": {
+                    "type": "integer"
+                  },
+                  "background_color": {
+                    "properties": {
+                      "rgb": {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "std": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "weight": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "colors": {
+                    "items": {
+                      "properties": {
+                        "rgb": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "type": "array"
+                        },
+                        "std": {
+                          "items": {
+                            "type": "number"
+                          },
+                          "type": "array"
+                        },
+                        "weight": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "no_text": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "image_format": {
+                "enum": [
+                  "webp",
+                  "png"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "enum": [
+                  "recraftv2",
+                  "recraftv2_raster",
+                  "recraftv2_vector",
+                  "recraftv3",
+                  "recraftv3_raster",
+                  "recraftv3_vector",
+                  "recraftv4",
+                  "recraftv4_raster",
+                  "recraftv4_vector",
+                  "recraftv4_pro",
+                  "recraftv4_pro_raster",
+                  "recraftv4_pro_vector",
+                  "recraftv4_1",
+                  "recraftv4_1_raster",
+                  "recraftv4_1_vector",
+                  "recraftv4_1_pro",
+                  "recraftv4_1_pro_raster",
+                  "recraftv4_1_pro_vector",
+                  "recraftv4_1_utility",
+                  "recraftv4_1_utility_raster",
+                  "recraftv4_1_utility_vector",
+                  "recraftv4_1_utility_pro",
+                  "recraftv4_1_utility_pro_raster",
+                  "recraftv4_1_utility_pro_vector",
+                  "recraftv4_styles",
+                  "recraftv4_styles_raster",
+                  "recraftv4_styles_vector",
+                  "recraftv4_styles_pro",
+                  "recraftv4_styles_pro_raster",
+                  "recraftv4_styles_pro_vector"
+                ],
+                "type": "string"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "negative_prompt": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "random_seed": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "response_format": {
+                "enum": [
+                  "url",
+                  "b64_json",
+                  "multipart"
+                ],
+                "type": "string"
+              },
+              "style": {
+                "type": "string"
+              },
+              "style_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "style_match": {
+                "enum": [
+                  "regular",
+                  "precise",
+                  "flexible"
+                ],
+                "type": "string"
+              },
+              "text_layout": {
+                "items": {
+                  "properties": {
+                    "bbox": {
+                      "items": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "bbox"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "zdr": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "image": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
+      {
+        "properties": {
+          "strength": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "strength"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/inpaint (application/json)": {
+    "allOf": [
+      {
+        "allOf": [
+          {
+            "properties": {
+              "controls": {
+                "properties": {
+                  "artistic_level": {
+                    "type": "integer"
+                  },
+                  "background_color": {
+                    "properties": {
+                      "rgb": {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "std": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "weight": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "colors": {
+                    "items": {
+                      "properties": {
+                        "rgb": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "type": "array"
+                        },
+                        "std": {
+                          "items": {
+                            "type": "number"
+                          },
+                          "type": "array"
+                        },
+                        "weight": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "no_text": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "image_format": {
+                "enum": [
+                  "webp",
+                  "png"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "enum": [
+                  "recraftv2",
+                  "recraftv2_raster",
+                  "recraftv2_vector",
+                  "recraftv3",
+                  "recraftv3_raster",
+                  "recraftv3_vector",
+                  "recraftv4",
+                  "recraftv4_raster",
+                  "recraftv4_vector",
+                  "recraftv4_pro",
+                  "recraftv4_pro_raster",
+                  "recraftv4_pro_vector",
+                  "recraftv4_1",
+                  "recraftv4_1_raster",
+                  "recraftv4_1_vector",
+                  "recraftv4_1_pro",
+                  "recraftv4_1_pro_raster",
+                  "recraftv4_1_pro_vector",
+                  "recraftv4_1_utility",
+                  "recraftv4_1_utility_raster",
+                  "recraftv4_1_utility_vector",
+                  "recraftv4_1_utility_pro",
+                  "recraftv4_1_utility_pro_raster",
+                  "recraftv4_1_utility_pro_vector",
+                  "recraftv4_styles",
+                  "recraftv4_styles_raster",
+                  "recraftv4_styles_vector",
+                  "recraftv4_styles_pro",
+                  "recraftv4_styles_pro_raster",
+                  "recraftv4_styles_pro_vector"
+                ],
+                "type": "string"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "negative_prompt": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "random_seed": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "response_format": {
+                "enum": [
+                  "url",
+                  "b64_json",
+                  "multipart"
+                ],
+                "type": "string"
+              },
+              "style": {
+                "type": "string"
+              },
+              "style_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "style_match": {
+                "enum": [
+                  "regular",
+                  "precise",
+                  "flexible"
+                ],
+                "type": "string"
+              },
+              "text_layout": {
+                "items": {
+                  "properties": {
+                    "bbox": {
+                      "items": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "bbox"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "zdr": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "image_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "image_url"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      {
+        "properties": {
+          "mask_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mask_url"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/inpaint (multipart/form-data)": {
+    "allOf": [
+      {
+        "properties": {
+          "controls": {
+            "properties": {
+              "artistic_level": {
+                "type": "integer"
+              },
+              "background_color": {
+                "properties": {
+                  "rgb": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "std": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "weight": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "colors": {
+                "items": {
+                  "properties": {
+                    "rgb": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "std": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "weight": {
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "no_text": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "enum": [
+              "recraftv2",
+              "recraftv2_raster",
+              "recraftv2_vector",
+              "recraftv3",
+              "recraftv3_raster",
+              "recraftv3_vector",
+              "recraftv4",
+              "recraftv4_raster",
+              "recraftv4_vector",
+              "recraftv4_pro",
+              "recraftv4_pro_raster",
+              "recraftv4_pro_vector",
+              "recraftv4_1",
+              "recraftv4_1_raster",
+              "recraftv4_1_vector",
+              "recraftv4_1_pro",
+              "recraftv4_1_pro_raster",
+              "recraftv4_1_pro_vector",
+              "recraftv4_1_utility",
+              "recraftv4_1_utility_raster",
+              "recraftv4_1_utility_vector",
+              "recraftv4_1_utility_pro",
+              "recraftv4_1_utility_pro_raster",
+              "recraftv4_1_utility_pro_vector",
+              "recraftv4_styles",
+              "recraftv4_styles_raster",
+              "recraftv4_styles_vector",
+              "recraftv4_styles_pro",
+              "recraftv4_styles_pro_raster",
+              "recraftv4_styles_pro_vector"
+            ],
+            "type": "string"
+          },
+          "n": {
+            "type": "integer"
+          },
+          "negative_prompt": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "random_seed": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "style": {
+            "type": "string"
+          },
+          "style_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "style_match": {
+            "enum": [
+              "regular",
+              "precise",
+              "flexible"
+            ],
+            "type": "string"
+          },
+          "text_layout": {
+            "items": {
+              "properties": {
+                "bbox": {
+                  "items": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "bbox"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image": {
+            "format": "binary",
+            "type": "string"
+          },
+          "mask": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/outpaint (application/json)": {
+    "allOf": [
+      {
+        "allOf": [
+          {
+            "properties": {
+              "controls": {
+                "properties": {
+                  "artistic_level": {
+                    "type": "integer"
+                  },
+                  "background_color": {
+                    "properties": {
+                      "rgb": {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "std": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "weight": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "colors": {
+                    "items": {
+                      "properties": {
+                        "rgb": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "type": "array"
+                        },
+                        "std": {
+                          "items": {
+                            "type": "number"
+                          },
+                          "type": "array"
+                        },
+                        "weight": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "no_text": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "image_format": {
+                "enum": [
+                  "webp",
+                  "png"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "enum": [
+                  "recraftv2",
+                  "recraftv2_raster",
+                  "recraftv2_vector",
+                  "recraftv3",
+                  "recraftv3_raster",
+                  "recraftv3_vector",
+                  "recraftv4",
+                  "recraftv4_raster",
+                  "recraftv4_vector",
+                  "recraftv4_pro",
+                  "recraftv4_pro_raster",
+                  "recraftv4_pro_vector",
+                  "recraftv4_1",
+                  "recraftv4_1_raster",
+                  "recraftv4_1_vector",
+                  "recraftv4_1_pro",
+                  "recraftv4_1_pro_raster",
+                  "recraftv4_1_pro_vector",
+                  "recraftv4_1_utility",
+                  "recraftv4_1_utility_raster",
+                  "recraftv4_1_utility_vector",
+                  "recraftv4_1_utility_pro",
+                  "recraftv4_1_utility_pro_raster",
+                  "recraftv4_1_utility_pro_vector",
+                  "recraftv4_styles",
+                  "recraftv4_styles_raster",
+                  "recraftv4_styles_vector",
+                  "recraftv4_styles_pro",
+                  "recraftv4_styles_pro_raster",
+                  "recraftv4_styles_pro_vector"
+                ],
+                "type": "string"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "negative_prompt": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "random_seed": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "response_format": {
+                "enum": [
+                  "url",
+                  "b64_json",
+                  "multipart"
+                ],
+                "type": "string"
+              },
+              "style": {
+                "type": "string"
+              },
+              "style_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "style_match": {
+                "enum": [
+                  "regular",
+                  "precise",
+                  "flexible"
+                ],
+                "type": "string"
+              },
+              "text_layout": {
+                "items": {
+                  "properties": {
+                    "bbox": {
+                      "items": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "bbox"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "zdr": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "expand_bottom": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "expand_left": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "expand_right": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "expand_top": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "size": {
+                "enum": [
+                  "1024x1024",
+                  "1365x1024",
+                  "1024x1365",
+                  "1536x1024",
+                  "1024x1536",
+                  "1820x1024",
+                  "1024x1820",
+                  "1024x2048",
+                  "2048x1024",
+                  "1434x1024",
+                  "1024x1434",
+                  "1024x1280",
+                  "1280x1024",
+                  "1024x1707",
+                  "1707x1024",
+                  "1024x1024",
+                  "1216x896",
+                  "896x1216",
+                  "1280x832",
+                  "832x1280",
+                  "1152x896",
+                  "896x1152",
+                  "1280x896",
+                  "896x1280",
+                  "832x1344",
+                  "768x1344",
+                  "1344x768",
+                  "768x1536",
+                  "1536x768",
+                  "2048x2048",
+                  "2432x1792",
+                  "1792x2432",
+                  "2560x1664",
+                  "1664x2560",
+                  "2304x1792",
+                  "1792x2304",
+                  "2560x1792",
+                  "1792x2560",
+                  "1664x2688",
+                  "1536x2688",
+                  "2688x1536",
+                  "1536x3072",
+                  "3072x1536",
+                  "1:1",
+                  "2:1",
+                  "1:2",
+                  "3:2",
+                  "2:3",
+                  "4:3",
+                  "3:4",
+                  "5:4",
+                  "4:5",
+                  "6:10",
+                  "14:10",
+                  "10:14",
+                  "16:9",
+                  "9:16"
+                ],
+                "type": "string"
+              },
+              "zoom_out_percentage": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
+      {
+        "allOf": [
+          {
+            "properties": {
+              "controls": {
+                "properties": {
+                  "artistic_level": {
+                    "type": "integer"
+                  },
+                  "background_color": {
+                    "properties": {
+                      "rgb": {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "std": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "weight": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "colors": {
+                    "items": {
+                      "properties": {
+                        "rgb": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "type": "array"
+                        },
+                        "std": {
+                          "items": {
+                            "type": "number"
+                          },
+                          "type": "array"
+                        },
+                        "weight": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "no_text": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "image_format": {
+                "enum": [
+                  "webp",
+                  "png"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "enum": [
+                  "recraftv2",
+                  "recraftv2_raster",
+                  "recraftv2_vector",
+                  "recraftv3",
+                  "recraftv3_raster",
+                  "recraftv3_vector",
+                  "recraftv4",
+                  "recraftv4_raster",
+                  "recraftv4_vector",
+                  "recraftv4_pro",
+                  "recraftv4_pro_raster",
+                  "recraftv4_pro_vector",
+                  "recraftv4_1",
+                  "recraftv4_1_raster",
+                  "recraftv4_1_vector",
+                  "recraftv4_1_pro",
+                  "recraftv4_1_pro_raster",
+                  "recraftv4_1_pro_vector",
+                  "recraftv4_1_utility",
+                  "recraftv4_1_utility_raster",
+                  "recraftv4_1_utility_vector",
+                  "recraftv4_1_utility_pro",
+                  "recraftv4_1_utility_pro_raster",
+                  "recraftv4_1_utility_pro_vector",
+                  "recraftv4_styles",
+                  "recraftv4_styles_raster",
+                  "recraftv4_styles_vector",
+                  "recraftv4_styles_pro",
+                  "recraftv4_styles_pro_raster",
+                  "recraftv4_styles_pro_vector"
+                ],
+                "type": "string"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "negative_prompt": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "random_seed": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "response_format": {
+                "enum": [
+                  "url",
+                  "b64_json",
+                  "multipart"
+                ],
+                "type": "string"
+              },
+              "style": {
+                "type": "string"
+              },
+              "style_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "style_match": {
+                "enum": [
+                  "regular",
+                  "precise",
+                  "flexible"
+                ],
+                "type": "string"
+              },
+              "text_layout": {
+                "items": {
+                  "properties": {
+                    "bbox": {
+                      "items": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "bbox"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "zdr": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "image_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "image_url"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    ]
+  },
+  "POST /v1/images/outpaint (multipart/form-data)": {
+    "allOf": [
+      {
+        "allOf": [
+          {
+            "properties": {
+              "controls": {
+                "properties": {
+                  "artistic_level": {
+                    "type": "integer"
+                  },
+                  "background_color": {
+                    "properties": {
+                      "rgb": {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "std": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "weight": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "colors": {
+                    "items": {
+                      "properties": {
+                        "rgb": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "type": "array"
+                        },
+                        "std": {
+                          "items": {
+                            "type": "number"
+                          },
+                          "type": "array"
+                        },
+                        "weight": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "no_text": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "image_format": {
+                "enum": [
+                  "webp",
+                  "png"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "enum": [
+                  "recraftv2",
+                  "recraftv2_raster",
+                  "recraftv2_vector",
+                  "recraftv3",
+                  "recraftv3_raster",
+                  "recraftv3_vector",
+                  "recraftv4",
+                  "recraftv4_raster",
+                  "recraftv4_vector",
+                  "recraftv4_pro",
+                  "recraftv4_pro_raster",
+                  "recraftv4_pro_vector",
+                  "recraftv4_1",
+                  "recraftv4_1_raster",
+                  "recraftv4_1_vector",
+                  "recraftv4_1_pro",
+                  "recraftv4_1_pro_raster",
+                  "recraftv4_1_pro_vector",
+                  "recraftv4_1_utility",
+                  "recraftv4_1_utility_raster",
+                  "recraftv4_1_utility_vector",
+                  "recraftv4_1_utility_pro",
+                  "recraftv4_1_utility_pro_raster",
+                  "recraftv4_1_utility_pro_vector",
+                  "recraftv4_styles",
+                  "recraftv4_styles_raster",
+                  "recraftv4_styles_vector",
+                  "recraftv4_styles_pro",
+                  "recraftv4_styles_pro_raster",
+                  "recraftv4_styles_pro_vector"
+                ],
+                "type": "string"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "negative_prompt": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "random_seed": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "response_format": {
+                "enum": [
+                  "url",
+                  "b64_json",
+                  "multipart"
+                ],
+                "type": "string"
+              },
+              "style": {
+                "type": "string"
+              },
+              "style_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "style_match": {
+                "enum": [
+                  "regular",
+                  "precise",
+                  "flexible"
+                ],
+                "type": "string"
+              },
+              "text_layout": {
+                "items": {
+                  "properties": {
+                    "bbox": {
+                      "items": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "bbox"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "zdr": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "expand_bottom": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "expand_left": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "expand_right": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "expand_top": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "size": {
+                "enum": [
+                  "1024x1024",
+                  "1365x1024",
+                  "1024x1365",
+                  "1536x1024",
+                  "1024x1536",
+                  "1820x1024",
+                  "1024x1820",
+                  "1024x2048",
+                  "2048x1024",
+                  "1434x1024",
+                  "1024x1434",
+                  "1024x1280",
+                  "1280x1024",
+                  "1024x1707",
+                  "1707x1024",
+                  "1024x1024",
+                  "1216x896",
+                  "896x1216",
+                  "1280x832",
+                  "832x1280",
+                  "1152x896",
+                  "896x1152",
+                  "1280x896",
+                  "896x1280",
+                  "832x1344",
+                  "768x1344",
+                  "1344x768",
+                  "768x1536",
+                  "1536x768",
+                  "2048x2048",
+                  "2432x1792",
+                  "1792x2432",
+                  "2560x1664",
+                  "1664x2560",
+                  "2304x1792",
+                  "1792x2304",
+                  "2560x1792",
+                  "1792x2560",
+                  "1664x2688",
+                  "1536x2688",
+                  "2688x1536",
+                  "1536x3072",
+                  "3072x1536",
+                  "1:1",
+                  "2:1",
+                  "1:2",
+                  "3:2",
+                  "2:3",
+                  "4:3",
+                  "3:4",
+                  "5:4",
+                  "4:5",
+                  "6:10",
+                  "14:10",
+                  "10:14",
+                  "16:9",
+                  "9:16"
+                ],
+                "type": "string"
+              },
+              "zoom_out_percentage": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
+      {
+        "properties": {
+          "image": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    ]
+  },
   "POST /v1/images/removeBackground (application/json)": {
     "allOf": [
       {
@@ -961,6 +3176,532 @@
           "prompt"
         ],
         "type": "object"
+      },
+      {
+        "properties": {
+          "image": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/variateImage (application/json)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "enum": [
+              "recraftv2",
+              "recraftv2_raster",
+              "recraftv2_vector",
+              "recraftv3",
+              "recraftv3_raster",
+              "recraftv3_vector",
+              "recraftv4",
+              "recraftv4_raster",
+              "recraftv4_vector",
+              "recraftv4_pro",
+              "recraftv4_pro_raster",
+              "recraftv4_pro_vector",
+              "recraftv4_1",
+              "recraftv4_1_raster",
+              "recraftv4_1_vector",
+              "recraftv4_1_pro",
+              "recraftv4_1_pro_raster",
+              "recraftv4_1_pro_vector",
+              "recraftv4_1_utility",
+              "recraftv4_1_utility_raster",
+              "recraftv4_1_utility_vector",
+              "recraftv4_1_utility_pro",
+              "recraftv4_1_utility_pro_raster",
+              "recraftv4_1_utility_pro_vector",
+              "recraftv4_styles",
+              "recraftv4_styles_raster",
+              "recraftv4_styles_vector",
+              "recraftv4_styles_pro",
+              "recraftv4_styles_pro_raster",
+              "recraftv4_styles_pro_vector"
+            ],
+            "type": "string"
+          },
+          "n": {
+            "type": "integer"
+          },
+          "random_seed": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "size": {
+            "enum": [
+              "1024x1024",
+              "1365x1024",
+              "1024x1365",
+              "1536x1024",
+              "1024x1536",
+              "1820x1024",
+              "1024x1820",
+              "1024x2048",
+              "2048x1024",
+              "1434x1024",
+              "1024x1434",
+              "1024x1280",
+              "1280x1024",
+              "1024x1707",
+              "1707x1024",
+              "1024x1024",
+              "1216x896",
+              "896x1216",
+              "1280x832",
+              "832x1280",
+              "1152x896",
+              "896x1152",
+              "1280x896",
+              "896x1280",
+              "832x1344",
+              "768x1344",
+              "1344x768",
+              "768x1536",
+              "1536x768",
+              "2048x2048",
+              "2432x1792",
+              "1792x2432",
+              "2560x1664",
+              "1664x2560",
+              "2304x1792",
+              "1792x2304",
+              "2560x1792",
+              "1792x2560",
+              "1664x2688",
+              "1536x2688",
+              "2688x1536",
+              "1536x3072",
+              "3072x1536",
+              "1:1",
+              "2:1",
+              "1:2",
+              "3:2",
+              "2:3",
+              "4:3",
+              "3:4",
+              "5:4",
+              "4:5",
+              "6:10",
+              "14:10",
+              "10:14",
+              "16:9",
+              "9:16"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "size"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_url"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/variateImage (multipart/form-data)": {
+    "allOf": [
+      {
+        "properties": {
+          "image_format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "enum": [
+              "recraftv2",
+              "recraftv2_raster",
+              "recraftv2_vector",
+              "recraftv3",
+              "recraftv3_raster",
+              "recraftv3_vector",
+              "recraftv4",
+              "recraftv4_raster",
+              "recraftv4_vector",
+              "recraftv4_pro",
+              "recraftv4_pro_raster",
+              "recraftv4_pro_vector",
+              "recraftv4_1",
+              "recraftv4_1_raster",
+              "recraftv4_1_vector",
+              "recraftv4_1_pro",
+              "recraftv4_1_pro_raster",
+              "recraftv4_1_pro_vector",
+              "recraftv4_1_utility",
+              "recraftv4_1_utility_raster",
+              "recraftv4_1_utility_vector",
+              "recraftv4_1_utility_pro",
+              "recraftv4_1_utility_pro_raster",
+              "recraftv4_1_utility_pro_vector",
+              "recraftv4_styles",
+              "recraftv4_styles_raster",
+              "recraftv4_styles_vector",
+              "recraftv4_styles_pro",
+              "recraftv4_styles_pro_raster",
+              "recraftv4_styles_pro_vector"
+            ],
+            "type": "string"
+          },
+          "n": {
+            "type": "integer"
+          },
+          "random_seed": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "response_format": {
+            "enum": [
+              "url",
+              "b64_json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "size": {
+            "enum": [
+              "1024x1024",
+              "1365x1024",
+              "1024x1365",
+              "1536x1024",
+              "1024x1536",
+              "1820x1024",
+              "1024x1820",
+              "1024x2048",
+              "2048x1024",
+              "1434x1024",
+              "1024x1434",
+              "1024x1280",
+              "1280x1024",
+              "1024x1707",
+              "1707x1024",
+              "1024x1024",
+              "1216x896",
+              "896x1216",
+              "1280x832",
+              "832x1280",
+              "1152x896",
+              "896x1152",
+              "1280x896",
+              "896x1280",
+              "832x1344",
+              "768x1344",
+              "1344x768",
+              "768x1536",
+              "1536x768",
+              "2048x2048",
+              "2432x1792",
+              "1792x2432",
+              "2560x1664",
+              "1664x2560",
+              "2304x1792",
+              "1792x2304",
+              "2560x1792",
+              "1792x2560",
+              "1664x2688",
+              "1536x2688",
+              "2688x1536",
+              "1536x3072",
+              "3072x1536",
+              "1:1",
+              "2:1",
+              "1:2",
+              "3:2",
+              "2:3",
+              "4:3",
+              "3:4",
+              "5:4",
+              "4:5",
+              "6:10",
+              "14:10",
+              "10:14",
+              "16:9",
+              "9:16"
+            ],
+            "type": "string"
+          },
+          "zdr": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "size"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "image": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/vectorize (application/json)": {
+    "allOf": [
+      {
+        "allOf": [
+          {
+            "properties": {
+              "image_format": {
+                "enum": [
+                  "webp",
+                  "png"
+                ],
+                "type": "string"
+              },
+              "response_format": {
+                "enum": [
+                  "url",
+                  "b64_json",
+                  "multipart"
+                ],
+                "type": "string"
+              },
+              "upscale": {
+                "enum": [
+                  "upscale4mp",
+                  "upscale16mp"
+                ],
+                "type": "string"
+              },
+              "zdr": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "color_reduction": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "limit_num_shapes": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "max_num_colors": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "max_num_shapes": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "return_gradients": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "shape_stacking": {
+                "enum": [
+                  "cut_out",
+                  "hierarchical"
+                ],
+                "type": "string"
+              },
+              "small_shape_filter": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "strict_color_palette": {
+                "items": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "svg_compression": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "version": {
+                "enum": [
+                  "v1",
+                  "v1_pro"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
+      {
+        "properties": {
+          "image_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_url"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/images/vectorize (multipart/form-data)": {
+    "allOf": [
+      {
+        "allOf": [
+          {
+            "properties": {
+              "image_format": {
+                "enum": [
+                  "webp",
+                  "png"
+                ],
+                "type": "string"
+              },
+              "response_format": {
+                "enum": [
+                  "url",
+                  "b64_json",
+                  "multipart"
+                ],
+                "type": "string"
+              },
+              "upscale": {
+                "enum": [
+                  "upscale4mp",
+                  "upscale16mp"
+                ],
+                "type": "string"
+              },
+              "zdr": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "color_reduction": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "limit_num_shapes": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "max_num_colors": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "max_num_shapes": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "return_gradients": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "shape_stacking": {
+                "enum": [
+                  "cut_out",
+                  "hierarchical"
+                ],
+                "type": "string"
+              },
+              "small_shape_filter": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "strict_color_palette": {
+                "items": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "svg_compression": {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "version": {
+                "enum": [
+                  "v1",
+                  "v1_pro"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        ]
       },
       {
         "properties": {

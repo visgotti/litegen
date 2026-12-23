@@ -1,3 +1,340 @@
+## ideogram_4_6_generate_none_very_low_1k (/v2/image/generate/ideogram-4-6)
+8000
+## ideogram_4_6_generate_none_very_low_2k (/v2/image/generate/ideogram-4-6)
+8000
+## ideogram_4_6_generate_none_low_1k (/v2/image/generate/ideogram-4-6)
+30000
+## ideogram_4_6_generate_none_low_2k (/v2/image/generate/ideogram-4-6)
+30000
+## ideogram_4_6_generate_none_low_4k (/v2/image/generate/ideogram-4-6)
+60000
+## ideogram_4_6_generate_none_medium_1k (/v2/image/generate/ideogram-4-6)
+60000
+## ideogram_4_6_generate_none_medium_2k (/v2/image/generate/ideogram-4-6)
+60000
+## ideogram_4_6_generate_none_medium_4k (/v2/image/generate/ideogram-4-6)
+120000
+## ideogram_4_6_generate_none_high_1k (/v2/image/generate/ideogram-4-6)
+100000
+## ideogram_4_6_generate_none_high_2k (/v2/image/generate/ideogram-4-6)
+100000
+## ideogram_4_6_generate_none_high_4k (/v2/image/generate/ideogram-4-6)
+200000
+## ideogram_4_6_generate_included_very_low_1k (/v2/image/generate/ideogram-4-6)
+8000
+## ideogram_4_6_generate_included_very_low_2k (/v2/image/generate/ideogram-4-6)
+8000
+## ideogram_4_6_generate_included_low_1k (/v2/image/generate/ideogram-4-6)
+30000
+## ideogram_4_6_generate_included_low_2k (/v2/image/generate/ideogram-4-6)
+30000
+## ideogram_4_6_generate_included_low_4k (/v2/image/generate/ideogram-4-6)
+60000
+## ideogram_4_6_generate_included_medium_1k (/v2/image/generate/ideogram-4-6)
+60000
+## ideogram_4_6_generate_included_medium_2k (/v2/image/generate/ideogram-4-6)
+60000
+## ideogram_4_6_generate_included_medium_4k (/v2/image/generate/ideogram-4-6)
+200000
+## ideogram_4_6_generate_included_high_1k (/v2/image/generate/ideogram-4-6)
+220000
+## ideogram_4_6_generate_included_high_2k (/v2/image/generate/ideogram-4-6)
+220000
+## ideogram_4_6_generate_included_high_4k (/v2/image/generate/ideogram-4-6)
+600000
+## ideogram_4_6_precise_edit_very_low_1k (/v2/image/precise-edit/ideogram-4-6)
+8000
+## ideogram_4_6_precise_edit_very_low_2k (/v2/image/precise-edit/ideogram-4-6)
+8000
+## ideogram_4_6_precise_edit_low_1k (/v2/image/precise-edit/ideogram-4-6)
+30000
+## ideogram_4_6_precise_edit_low_2k (/v2/image/precise-edit/ideogram-4-6)
+30000
+## ideogram_4_6_precise_edit_low_4k (/v2/image/precise-edit/ideogram-4-6)
+60000
+## ideogram_4_6_precise_edit_medium_1k (/v2/image/precise-edit/ideogram-4-6)
+60000
+## ideogram_4_6_precise_edit_medium_2k (/v2/image/precise-edit/ideogram-4-6)
+60000
+## ideogram_4_6_precise_edit_medium_4k (/v2/image/precise-edit/ideogram-4-6)
+200000
+## ideogram_4_6_precise_edit_high_1k (/v2/image/precise-edit/ideogram-4-6)
+220000
+## ideogram_4_6_precise_edit_high_2k (/v2/image/precise-edit/ideogram-4-6)
+220000
+## ideogram_4_6_precise_edit_high_4k (/v2/image/precise-edit/ideogram-4-6)
+600000
+## ideogram_4_6_remix_none_low_1k (/v2/image/remix/ideogram-4-6)
+30000
+## ideogram_4_6_remix_none_low_2k (/v2/image/remix/ideogram-4-6)
+30000
+## ideogram_4_6_remix_none_low_4k (/v2/image/remix/ideogram-4-6)
+60000
+## ideogram_4_6_remix_none_medium_1k (/v2/image/remix/ideogram-4-6)
+60000
+## ideogram_4_6_remix_none_medium_2k (/v2/image/remix/ideogram-4-6)
+60000
+## ideogram_4_6_remix_none_medium_4k (/v2/image/remix/ideogram-4-6)
+120000
+## ideogram_4_6_remix_none_high_1k (/v2/image/remix/ideogram-4-6)
+100000
+## ideogram_4_6_remix_none_high_2k (/v2/image/remix/ideogram-4-6)
+100000
+## ideogram_4_6_remix_none_high_4k (/v2/image/remix/ideogram-4-6)
+200000
+## ideogram_4_6_remix_included_low_1k (/v2/image/remix/ideogram-4-6)
+30000
+## ideogram_4_6_remix_included_low_2k (/v2/image/remix/ideogram-4-6)
+30000
+## ideogram_4_6_remix_included_low_4k (/v2/image/remix/ideogram-4-6)
+60000
+## ideogram_4_6_remix_included_medium_1k (/v2/image/remix/ideogram-4-6)
+60000
+## ideogram_4_6_remix_included_medium_2k (/v2/image/remix/ideogram-4-6)
+60000
+## ideogram_4_6_remix_included_medium_4k (/v2/image/remix/ideogram-4-6)
+200000
+## ideogram_4_6_remix_included_high_1k (/v2/image/remix/ideogram-4-6)
+220000
+## ideogram_4_6_remix_included_high_2k (/v2/image/remix/ideogram-4-6)
+220000
+## ideogram_4_6_remix_included_high_4k (/v2/image/remix/ideogram-4-6)
+600000
+## ideogram_4_5_generate_low_1k (/v2/image/generate/ideogram-4-5)
+30000
+## ideogram_4_5_generate_low_2k (/v2/image/generate/ideogram-4-5)
+30000
+## ideogram_4_5_generate_medium_1k (/v2/image/generate/ideogram-4-5)
+60000
+## ideogram_4_5_generate_medium_2k (/v2/image/generate/ideogram-4-5)
+60000
+## ideogram_4_5_generate_high_1k (/v2/image/generate/ideogram-4-5)
+100000
+## ideogram_4_5_generate_high_2k (/v2/image/generate/ideogram-4-5)
+100000
+## ideogram_4_5_generate_very_low_1k_with_references (/v2/image/generate/ideogram-4-5)
+8000
+## ideogram_4_5_generate_very_low_2k_with_references (/v2/image/generate/ideogram-4-5)
+8000
+## ideogram_4_5_generate_low_1k_with_references (/v2/image/generate/ideogram-4-5)
+30000
+## ideogram_4_5_generate_low_2k_with_references (/v2/image/generate/ideogram-4-5)
+30000
+## ideogram_4_5_generate_medium_1k_with_references (/v2/image/generate/ideogram-4-5)
+60000
+## ideogram_4_5_generate_medium_2k_with_references (/v2/image/generate/ideogram-4-5)
+60000
+## ideogram_4_5_generate_high_1k_with_references (/v2/image/generate/ideogram-4-5)
+220000
+## ideogram_4_5_generate_high_2k_with_references (/v2/image/generate/ideogram-4-5)
+220000
+## ideogram_4_5_precise_edit_very_low_1k (/v2/image/precise-edit/ideogram-4-5)
+8000
+## ideogram_4_5_precise_edit_very_low_2k (/v2/image/precise-edit/ideogram-4-5)
+8000
+## ideogram_4_5_precise_edit_low_1k (/v2/image/precise-edit/ideogram-4-5)
+30000
+## ideogram_4_5_precise_edit_low_2k (/v2/image/precise-edit/ideogram-4-5)
+30000
+## ideogram_4_5_precise_edit_medium_1k (/v2/image/precise-edit/ideogram-4-5)
+60000
+## ideogram_4_5_precise_edit_medium_2k (/v2/image/precise-edit/ideogram-4-5)
+60000
+## ideogram_4_5_precise_edit_high_1k (/v2/image/precise-edit/ideogram-4-5)
+220000
+## ideogram_4_5_precise_edit_high_2k (/v2/image/precise-edit/ideogram-4-5)
+220000
+## ideogram_4_5_remix_none_low_1k (/v2/image/remix/ideogram-4-5)
+30000
+## ideogram_4_5_remix_none_low_2k (/v2/image/remix/ideogram-4-5)
+30000
+## ideogram_4_5_remix_none_medium_1k (/v2/image/remix/ideogram-4-5)
+60000
+## ideogram_4_5_remix_none_medium_2k (/v2/image/remix/ideogram-4-5)
+60000
+## ideogram_4_5_remix_none_high_1k (/v2/image/remix/ideogram-4-5)
+100000
+## ideogram_4_5_remix_none_high_2k (/v2/image/remix/ideogram-4-5)
+100000
+## ideogram_4_5_remix_included_low_1k (/v2/image/remix/ideogram-4-5)
+30000
+## ideogram_4_5_remix_included_low_2k (/v2/image/remix/ideogram-4-5)
+30000
+## ideogram_4_5_remix_included_medium_1k (/v2/image/remix/ideogram-4-5)
+60000
+## ideogram_4_5_remix_included_medium_2k (/v2/image/remix/ideogram-4-5)
+60000
+## ideogram_4_5_remix_included_high_1k (/v2/image/remix/ideogram-4-5)
+220000
+## ideogram_4_5_remix_included_high_2k (/v2/image/remix/ideogram-4-5)
+220000
+## ideogram_4_turbo (/v2/image/generate/ideogram-4)
+30000
+## ideogram_4_default (/v2/image/generate/ideogram-4)
+60000
+## ideogram_4_quality (/v2/image/generate/ideogram-4)
+100000
+## endpoint_generate (/v2/image/generate/ideogram-4)
+## endpoint_remix (/v2/image/remix/ideogram-4)
+## ideogram_3_flash (/v2/image/generate/ideogram-3)
+30000
+## ideogram_3_turbo (/v2/image/generate/ideogram-3)
+30000
+## ideogram_3_default (/v2/image/generate/ideogram-3)
+60000
+## ideogram_3_quality (/v2/image/generate/ideogram-3)
+90000
+## ideogram_3_turbo_character (/v2/image/generate/ideogram-3-character)
+100000
+## ideogram_3_default_character (/v2/image/generate/ideogram-3-character)
+150000
+## ideogram_3_quality_character (/v2/image/generate/ideogram-3-character)
+200000
+## endpoint_edit (/v2/image/inpaint/ideogram-3)
+## endpoint_reframe (/v2/image/reframe/ideogram-3)
+## endpoint_replace_background (/v2/image/replace-background/ideogram-3)
+## transparent_4_turbo_1k (/v2/image/generate/ideogram-4-transparent)
+30000
+## transparent_4_turbo_2k (/v2/image/generate/ideogram-4-transparent)
+30000
+## transparent_4_turbo_4k (/v2/image/generate/ideogram-4-transparent)
+190000
+## transparent_4_turbo_8k (/v2/image/generate/ideogram-4-transparent)
+350000
+## transparent_4_default_1k (/v2/image/generate/ideogram-4-transparent)
+60000
+## transparent_4_default_2k (/v2/image/generate/ideogram-4-transparent)
+60000
+## transparent_4_default_4k (/v2/image/generate/ideogram-4-transparent)
+220000
+## transparent_4_default_8k (/v2/image/generate/ideogram-4-transparent)
+380000
+## transparent_4_quality_1k (/v2/image/generate/ideogram-4-transparent)
+100000
+## transparent_4_quality_2k (/v2/image/generate/ideogram-4-transparent)
+100000
+## transparent_4_quality_4k (/v2/image/generate/ideogram-4-transparent)
+260000
+## transparent_4_quality_8k (/v2/image/generate/ideogram-4-transparent)
+420000
+## transparent_3_turbo (/v2/image/generate/ideogram-3-transparent)
+40000
+## transparent_3_default (/v2/image/generate/ideogram-3-transparent)
+70000
+## transparent_3_quality (/v2/image/generate/ideogram-3-transparent)
+100000
+## transparent_3_turbo_2x (/v2/image/generate/ideogram-3-transparent)
+160000
+## transparent_3_default_2x (/v2/image/generate/ideogram-3-transparent)
+190000
+## transparent_3_quality_2x (/v2/image/generate/ideogram-3-transparent)
+220000
+## transparent_3_turbo_4x (/v2/image/generate/ideogram-3-transparent)
+200000
+## transparent_3_default_4x (/v2/image/generate/ideogram-3-transparent)
+230000
+## transparent_3_quality_4x (/v2/image/generate/ideogram-3-transparent)
+260000
+## p_image_very_low_1k (/v2/image/generate/p-image-ideogram)
+3000
+## p_image_very_low_2k (/v2/image/generate/p-image-ideogram)
+6000
+## p_image_low_1k (/v2/image/generate/p-image-ideogram)
+7500
+## p_image_low_2k (/v2/image/generate/p-image-ideogram)
+15000
+## p_image_medium_1k (/v2/image/generate/p-image-ideogram)
+10000
+## p_image_medium_2k (/v2/image/generate/p-image-ideogram)
+20000
+## p_image_high_1k (/v2/image/generate/p-image-ideogram)
+15000
+## p_image_high_2k (/v2/image/generate/p-image-ideogram)
+30000
+## p_image_very_high_1k (/v2/image/generate/p-image-ideogram)
+33000
+## p_image_very_high_2k (/v2/image/generate/p-image-ideogram)
+66000
+## nano_banana_2_generation_1k (/v2/image/generate/nano-banana-2)
+67200
+## nano_banana_2_generation_2k (/v2/image/generate/nano-banana-2)
+100800
+## nano_banana_2_generation_4k (/v2/image/generate/nano-banana-2)
+151200
+## nano_banana_pro_generation_1k (/v2/image/generate/nano-banana-pro)
+134400
+## nano_banana_pro_generation_2k (/v2/image/generate/nano-banana-pro)
+134400
+## nano_banana_pro_generation_4k (/v2/image/generate/nano-banana-pro)
+240000
+## gpt_image_2 (/v2/image/generate/gpt-image-2)
+Text: input=5000000 output=undefined
+Image: input=8000000 output=30000000
+## gpt_image_2_5_flare (/v2/image/generate/gpt-image-2-5-flare)
+Text: input=5000000 output=undefined
+Image: input=8000000 output=30000000
+## gpt_image_2_5_sunburst (/v2/image/generate/gpt-image-2-5-sunburst)
+Text: input=5000000 output=undefined
+Image: input=8000000 output=30000000
+## gpt_image_2_6_flare (/v2/image/generate/gpt-image-2-6-flare)
+Text: input=5000000 output=undefined
+Image: input=8000000 output=30000000
+## gpt_image_2_6_sunburst (/v2/image/generate/gpt-image-2-6-sunburst)
+Text: input=5000000 output=undefined
+Image: input=8000000 output=30000000
+## background_remover (/v2/image/remove-background/ideogram-1)
+10000
+## object_remover (/v2/image/remove-object/ideogram-1)
+30000
+## ad_resizer (/v2/tool/ad-resizer)
+Text: input=5000000 output=undefined
+Image: input=8000000 output=30000000
+## describe (/v2/image/describe/ideogram-3)
+10000
+## describe_4 (/v2/image/describe/ideogram-4)
+10000
+## layerize_text (/v2/design/layerize/ideogram-3)
+90000
+## ideogram_3_reframe_turbo (/v2/image/reframe/ideogram-3)
+30000
+## ideogram_3_reframe_default (/v2/image/reframe/ideogram-3)
+60000
+## ideogram_3_reframe_quality (/v2/image/reframe/ideogram-3)
+90000
+## bria_expand_reframe (/v2/image/reframe/bria-expand)
+40000
+## topaz_text_refine_upscale (/v2/image/upscale/topaz-text-refine)
+30000
+Upscaled image: rate=30000
+## topaz_standard_v2_upscale (/v2/image/upscale/topaz-standard-2)
+30000
+Upscaled image: rate=30000
+## topaz_wonder_3_5_upscale (/v2/image/upscale/topaz-wonder-3-5)
+60000
+Upscaled image: rate=60000
+## topaz_wonder_4_upscale (/v2/image/upscale/topaz-wonder-4)
+60000
+Upscaled image: rate=60000
+## topaz_bloom_2_upscale (/v2/image/upscale/topaz-bloom-2)
+90000
+Upscaled image: rate=90000
+## topaz_redefine_upscale (/v2/image/upscale/topaz-redefine)
+60000
+Upscaled image: rate=60000
+## generate_svg_usage_text_low (/v2/svg/generate/ideogram-vector-1)
+130000
+## generate_svg_usage_text_medium (/v2/svg/generate/ideogram-vector-1)
+160000
+## generate_svg_usage_text_high (/v2/svg/generate/ideogram-vector-1)
+200000
+## generate_svg_usage_image_reference_low (/v2/svg/generate/ideogram-vector-1)
+130000
+## generate_svg_usage_image_reference_medium (/v2/svg/generate/ideogram-vector-1)
+160000
+## generate_svg_usage_image_reference_high (/v2/svg/generate/ideogram-vector-1)
+320000
+## vectorizer_usage (/v2/svg/vectorize/ideogram-vector-1)
+100000
 ## seedance_2 (/v2/video/generate/seedance-2-text-to-video)
 480p: rate=70000
 720p: rate=160000
@@ -27,3 +364,58 @@
 ## kling_4 (/v2/video/generate/kling-4)
 720p: standard=157000 video=188000 reference=94000
 1080p: standard=235000 video=282000 reference=141000
+## product_360_video (/v2/tool/product-360-video)
+## tripo_3_1_generate (/v2/3d/generate/tripo-3-1)
+Base model, untextured: price=100000
+Texture: price=100000
+Image input: price=100000
+Detailed texture quality: price=100000
+Detailed geometry quality: price=200000
+Smart low-poly: price=100000
+Parts: price=200000
+## hunyuan_3d_3_1_pro_generate (/v2/3d/generate/hunyuan-3d-3-1-pro)
+Geometry only: price=225000
+Textured model: price=375000
+PBR materials: price=150000
+Set face count: price=150000
+Extra views: price=150000
+## hunyuan_3d_3_1_rapid_generate (/v2/3d/generate/hunyuan-3d-3-1-rapid)
+Model: price=225000
+PBR materials: price=150000
+## meshy_7_5_generate (/v2/3d/generate/meshy-7-5)
+Untextured: standard=800000 ultra=1000000
+Textured, 2K or 4K texture: standard=1200000 ultra=1400000
+Textured, 8K texture: standard=1400000 ultra=1600000
+## seed3d_3_generate (/v2/3d/generate/seed3d-3)
+Low: untextured=168000 texture_4k=456000 texture_8k=600000
+Medium: untextured=216000 texture_4k=504000 texture_8k=648000
+High: untextured=408000 texture_4k=696000 texture_8k=840000
+Extra high: untextured=504000 texture_4k=792000 texture_8k=936000
+Ultra: untextured=2184000 texture_4k=2472000 texture_8k=2616000
+## entries: nano_banana_2_1_generation
+resolution_tier=1K: 0.0336 USD
+resolution_tier=2K: 0.0504 USD
+resolution_tier=4K: 0.0756 USD
+## entries: seedream_5_5_generation
+input_images=0 output_size=above_2_61_mp: 0.035 USD
+input_images=0 output_size=up_to_2_61_mp: 0.02 USD
+input_images=1 output_size=above_2_61_mp: 0.043 USD
+input_images=1 output_size=up_to_2_61_mp: 0.028 USD
+input_images=10 output_size=above_2_61_mp: 0.115 USD
+input_images=10 output_size=up_to_2_61_mp: 0.1 USD
+input_images=2 output_size=above_2_61_mp: 0.051 USD
+input_images=2 output_size=up_to_2_61_mp: 0.036 USD
+input_images=3 output_size=above_2_61_mp: 0.059 USD
+input_images=3 output_size=up_to_2_61_mp: 0.044 USD
+input_images=4 output_size=above_2_61_mp: 0.067 USD
+input_images=4 output_size=up_to_2_61_mp: 0.052 USD
+input_images=5 output_size=above_2_61_mp: 0.075 USD
+input_images=5 output_size=up_to_2_61_mp: 0.06 USD
+input_images=6 output_size=above_2_61_mp: 0.083 USD
+input_images=6 output_size=up_to_2_61_mp: 0.068 USD
+input_images=7 output_size=above_2_61_mp: 0.091 USD
+input_images=7 output_size=up_to_2_61_mp: 0.076 USD
+input_images=8 output_size=above_2_61_mp: 0.099 USD
+input_images=8 output_size=up_to_2_61_mp: 0.084 USD
+input_images=9 output_size=above_2_61_mp: 0.107 USD
+input_images=9 output_size=up_to_2_61_mp: 0.092 USD

@@ -7,7 +7,8 @@ models:
     display_name: MiniMax image-01
     docs_url: https://platform.minimax.io/docs/api-reference/image-generation-t2i
     description: MiniMax image-01 text-to-image with subject reference.
-    # "$0.0035 per image": https://platform.minimax.io/docs/pricing/overview.md (2026-09-11)
+    # image-01 and image-01-live: "$0.0035 per image" (Legacy Models).
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
     pricing: { base_cost_usd: 0.0035 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 1500 }
@@ -19,7 +20,7 @@ models:
       # "width … Only effective for `image-01`. Must be set together with
       # `height`. Range [512, 2048], must be divisible by 8"; sent as width and
       # height, without an aspect_ratio ("`aspect_ratio` takes priority").
-      # @see https://platform.minimax.io/docs/api-reference/image-generation-t2i.md (2026-11-03)
+      # @see https://platform.minimax.io/docs/api-reference/image-generation-t2i.md (2026-12-23)
       size: { kind: size, mode: freeform, min_width: 512, max_width: 2048, min_height: 512, max_height: 2048, multiple_of: 8 }
       # "seed … Using the same seed and parameters produces reproducible
       # images" (int64; litegen offers the int32 range).
@@ -36,6 +37,204 @@ models:
       prompt_optimizer: { kind: bool }
     tags: [text-to-image, image-to-image]
 
+  # image-01-live (added 2026-12-23): "Legacy image model supporting text-to-image
+  # and image-to-image generation with enhanced hand-drawn and cartoon styles",
+  # on image-01's endpoint. It has no width/height ("Only effective for
+  # `image-01`") and no 21:9 ("supported by `image-01` only").
+  # @see https://platform.minimax.io/docs/faq/models.md (2026-12-23)
+  # @see https://platform.minimax.io/docs/api-reference/image-generation-t2i.md (2026-12-23)
+  - id: minimax/image-01-live
+    provider: minimax
+    media_type: image
+    display_name: MiniMax image-01-live
+    docs_url: https://platform.minimax.io/docs/api-reference/image-generation-t2i
+    description: MiniMax image-01-live text-to-image with subject reference, in hand-drawn and cartoon styles.
+    # image-01 and image-01-live: "$0.0035 per image" (Legacy Models).
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing: { base_cost_usd: 0.0035 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true, max_length: 1500 }
+    params:
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1","16:9","4:3","3:2","2:3","3:4","9:16"]
+        default: "1:1"
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 1
+      default_role: subject
+      provider_format: { form: base64 }
+      roles:
+        subject: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [prompt_optimizer]
+    extra_params:
+      # From MiniMax's OpenAPI (drift snapshots minimax/*.txt: boolean).
+      prompt_optimizer: { kind: bool }
+    tags: [text-to-image, image-to-image]
+
+  # ─── H3 image (added 2026-12-23, model-drift) ─────────────────────────────
+  # MiniMax-H3-Image and MiniMax-H3-Image-Highspeed: "both take the same
+  # parameters and limits". Text goes to POST /v1/images/generations, reference
+  # images to POST /v1/images/edits, both answered at once with the image
+  # inline. "Not supported | Preview images, masked edits, transparent
+  # backgrounds": no mask, no `background`.
+  # @see https://platform.minimax.io/docs/api-reference/image-generation-h3-generations.md (2026-12-23)
+  # @see https://platform.minimax.io/docs/api-reference/image-generation-h3-edits.md (2026-12-23)
+  # @see https://platform.minimax.io/docs/guides/image-generation.md (2026-12-23)
+  - id: minimax/MiniMax-H3-Image
+    provider: minimax
+    media_type: image
+    display_name: MiniMax H3 Image
+    docs_url: https://platform.minimax.io/docs/api-reference/image-generation-h3-generations
+    description: MiniMax H3 Image — text-to-image and editing with up to 16 reference images, 1K to 4K or an exact size.
+    # MiniMax bills tokens and publishes an "Example total cost" per image, by
+    # output tier and reference count (the "Standard" table): text-to-image
+    # 1K $0.02179, 2K $0.02333, 4K $0.06879; "Image editing (1 reference image)"
+    # $0.02654, $0.02658, $0.07312; "Image editing (3 reference images)" $0.03563,
+    # $0.04177, $0.07914. The row bills those at list price: "Limited-Time Offer:
+    # 50% Off 4K Image Generation" is a promotion. Two references bill the
+    # figure for three, and so do more than three (up to 16), whose further
+    # input tokens are not modelled. An exact `size` bills the smallest tier
+    # that holds it: 1K to 1024 × 1024, 2K to its largest output, `3552x1184`,
+    # 4K past that.
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    # @see https://platform.minimax.io/docs/guides/image-generation.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.06879
+      variable_pricing:
+        - { when: { references: 1 }, usd: 0.07312 }
+        - { when: { references: { gte: 2 } }, usd: 0.07914 }
+        - { when: { resolution: "2K" }, usd: 0.02333 }
+        - { when: { resolution: "2K", references: 1 }, usd: 0.02658 }
+        - { when: { resolution: "2K", references: { gte: 2 } }, usd: 0.04177 }
+        - { when: { resolution: "1K" }, usd: 0.02179 }
+        - { when: { resolution: "1K", references: 1 }, usd: 0.02654 }
+        - { when: { resolution: "1K", references: { gte: 2 } }, usd: 0.03563 }
+        - { when: { size: '*', megapixels: { lte: 4.205568 } }, usd: 0.02333 }
+        - { when: { size: '*', megapixels: { lte: 4.205568 }, references: 1 }, usd: 0.02658 }
+        - { when: { size: '*', megapixels: { lte: 4.205568 }, references: { gte: 2 } }, usd: 0.04177 }
+        - { when: { size: '*', megapixels: { lte: 1.048576 } }, usd: 0.02179 }
+        - { when: { size: '*', megapixels: { lte: 1.048576 }, references: 1 }, usd: 0.02654 }
+        - { when: { size: '*', megapixels: { lte: 1.048576 }, references: { gte: 2 } }, usd: 0.03563 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "up to 32000 characters (counted as Unicode characters, excluding leading
+    # and trailing whitespace); an empty or whitespace-only prompt returns 400."
+    prompt: { required: true, max_length: 32000 }
+    params:
+      # `area`: "Output area level, default `4K`", with "target areas of 1024 ×
+      # 1024, 2048 × 2048 and 4096 × 4096 pixels". litegen sends its own default.
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "4K" }
+      # "X and Y are integers from 1 to 300 and the ratio is between 1:3 and 3:1
+      # (bounds inclusive), e.g. `16:9`, `3:4`, `21:9`, `3:1`"; unset, MiniMax
+      # picks one ("`auto`: decided by prompt enhancement based on the content").
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1","16:9","9:16","4:3","3:4","3:2","2:3","5:4","4:5","2:1","1:2","21:9","9:21","3:1","1:3"]
+      # "The area (width × height) must be between 655,360 and 20,000,000 pixels
+      # and the aspect ratio between 1:3 and 3:1, bounds inclusive; otherwise 400
+      # is returned, and the size is never scaled or rounded." No edge under 468
+      # or over 7745 fits both. It goes alone: "Setting `aspect_ratio` or `area`
+      # while `size` is `WIDTHxHEIGHT` returns 400", so the adapter refuses one
+      # beside a tier or a ratio.
+      size: { kind: size, mode: freeform, min_width: 468, max_width: 7745, min_height: 468, max_height: 7745, min_pixels: 655360, max_pixels: 20000000, max_aspect: 3.0 }
+      # "Output image format, default `jpeg`."
+      output_format: { kind: string, enum_values: [jpeg, png, webp], default: jpeg }
+    # "Reference images, 1 to 16", in the order the prompt counts them; each "a
+    # public URL" or a data URI, "[128, 8192] px" a side.
+    ref_inputs:
+      max_total: 16
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 16 }
+    # disable_prompt_enhanced: "When `true`, the original `prompt` is used and the
+    # request must specify the aspect ratio" — a size or an aspect_ratio — and only
+    # for text-to-image; the adapter refuses it without a shape or with an image.
+    # output_compression: "Only applies to `jpeg` / `webp` and is ignored for `png`".
+    extra_allowlist: [disable_prompt_enhanced, output_compression]
+    extra_params:
+      # From MiniMax's OpenAPI (drift snapshot minimax/h3-image-generations.txt).
+      disable_prompt_enhanced: { kind: bool, default: false }
+      output_compression: { kind: int, min: 0, max: 100, default: 95 }
+    tags: [text-to-image, image-to-image]
+
+  - id: minimax/MiniMax-H3-Image-Highspeed
+    provider: minimax
+    media_type: image
+    display_name: MiniMax H3 Image Highspeed
+    docs_url: https://platform.minimax.io/docs/api-reference/image-generation-h3-generations
+    description: MiniMax H3 Image Highspeed — H3 Image's faster tier; text-to-image and editing with up to 16 reference images, 1K to 4K or an exact size.
+    # MiniMax bills tokens and publishes an "Example total cost" per image, by
+    # output tier and reference count (the "Highspeed" table): text-to-image
+    # 1K $0.03529, 2K $0.03622, 4K $0.13001; "Image editing (1 reference image)"
+    # $0.04525, $0.04576, $0.13673; "Image editing (3 reference images)" $0.06037,
+    # $0.06069, $0.15407. The row bills those at list price: "Limited-Time Offer:
+    # 50% Off 4K Image Generation" is a promotion. Two references bill the
+    # figure for three, and so do more than three (up to 16), whose further
+    # input tokens are not modelled. An exact `size` bills the smallest tier
+    # that holds it: 1K to 1024 × 1024, 2K to its largest output, `3552x1184`,
+    # 4K past that.
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    # @see https://platform.minimax.io/docs/guides/image-generation.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.13001
+      variable_pricing:
+        - { when: { references: 1 }, usd: 0.13673 }
+        - { when: { references: { gte: 2 } }, usd: 0.15407 }
+        - { when: { resolution: "2K" }, usd: 0.03622 }
+        - { when: { resolution: "2K", references: 1 }, usd: 0.04576 }
+        - { when: { resolution: "2K", references: { gte: 2 } }, usd: 0.06069 }
+        - { when: { resolution: "1K" }, usd: 0.03529 }
+        - { when: { resolution: "1K", references: 1 }, usd: 0.04525 }
+        - { when: { resolution: "1K", references: { gte: 2 } }, usd: 0.06037 }
+        - { when: { size: '*', megapixels: { lte: 4.205568 } }, usd: 0.03622 }
+        - { when: { size: '*', megapixels: { lte: 4.205568 }, references: 1 }, usd: 0.04576 }
+        - { when: { size: '*', megapixels: { lte: 4.205568 }, references: { gte: 2 } }, usd: 0.06069 }
+        - { when: { size: '*', megapixels: { lte: 1.048576 } }, usd: 0.03529 }
+        - { when: { size: '*', megapixels: { lte: 1.048576 }, references: 1 }, usd: 0.04525 }
+        - { when: { size: '*', megapixels: { lte: 1.048576 }, references: { gte: 2 } }, usd: 0.06037 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "up to 32000 characters (counted as Unicode characters, excluding leading
+    # and trailing whitespace); an empty or whitespace-only prompt returns 400."
+    prompt: { required: true, max_length: 32000 }
+    params:
+      # `area`: "Output area level, default `4K`", with "target areas of 1024 ×
+      # 1024, 2048 × 2048 and 4096 × 4096 pixels". litegen sends its own default.
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "4K" }
+      # "X and Y are integers from 1 to 300 and the ratio is between 1:3 and 3:1
+      # (bounds inclusive), e.g. `16:9`, `3:4`, `21:9`, `3:1`"; unset, MiniMax
+      # picks one ("`auto`: decided by prompt enhancement based on the content").
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1","16:9","9:16","4:3","3:4","3:2","2:3","5:4","4:5","2:1","1:2","21:9","9:21","3:1","1:3"]
+      # "The area (width × height) must be between 655,360 and 20,000,000 pixels
+      # and the aspect ratio between 1:3 and 3:1, bounds inclusive; otherwise 400
+      # is returned, and the size is never scaled or rounded." No edge under 468
+      # or over 7745 fits both. It goes alone: "Setting `aspect_ratio` or `area`
+      # while `size` is `WIDTHxHEIGHT` returns 400", so the adapter refuses one
+      # beside a tier or a ratio.
+      size: { kind: size, mode: freeform, min_width: 468, max_width: 7745, min_height: 468, max_height: 7745, min_pixels: 655360, max_pixels: 20000000, max_aspect: 3.0 }
+      # "Output image format, default `jpeg`."
+      output_format: { kind: string, enum_values: [jpeg, png, webp], default: jpeg }
+    # "Reference images, 1 to 16", in the order the prompt counts them; each "a
+    # public URL" or a data URI, "[128, 8192] px" a side.
+    ref_inputs:
+      max_total: 16
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 16 }
+    # disable_prompt_enhanced: "When `true`, the original `prompt` is used and the
+    # request must specify the aspect ratio" — a size or an aspect_ratio — and only
+    # for text-to-image; the adapter refuses it without a shape or with an image.
+    # output_compression: "Only applies to `jpeg` / `webp` and is ignored for `png`".
+    extra_allowlist: [disable_prompt_enhanced, output_compression]
+    extra_params:
+      # From MiniMax's OpenAPI (drift snapshot minimax/h3-image-generations.txt).
+      disable_prompt_enhanced: { kind: bool, default: false }
+      output_compression: { kind: int, min: 0, max: 100, default: 95 }
+    tags: [text-to-image, image-to-image, fast]
+
   # ─── Hailuo video ─────────────────────────────────────────────────────────
   - id: minimax/MiniMax-Hailuo-02
     provider: minimax
@@ -44,7 +243,7 @@ models:
     docs_url: https://platform.minimax.io/docs/api-reference/video-generation-t2v
     description: Hailuo 02 text-to-video and image-to-video (first/last frame).
     # $0.28 per 768P 6s video (the defaults); $0.56 at 768P 10s, $0.49 at 1080P 6s:
-    # https://platform.minimax.io/docs/pricing/overview.md (2026-09-11)
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
     pricing:
       base_cost_usd: 0.28
       # 768P 6 s (the defaults) $0.28; 768P 10 s $0.56; 1080P (6 s only) $0.49.
@@ -52,7 +251,11 @@ models:
         - { when: { duration_seconds: 10 }, usd: 0.56 }
         - { when: { resolution: 1080P }, usd: 0.49 }
     capabilities: { text_to_video: true, image_to_video: true }
-    prompt: { required: true, max_length: 2000 }
+    # Text-to-video requires "- model - prompt", image-to-video only "- model
+    # - first_frame_image".
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-t2v.md (2026-12-23)
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-i2v.md (2026-12-23)
+    prompt: { required: false, required_for_text_to_video: true, max_length: 2000 }
     params:
       duration_seconds: { kind: float, min: 6.0, max: 10.0, default: 6.0, values: [6.0, 10.0] }
       # 512P is image-to-video only: Hailuo-02 text-to-video takes 768P | 1080P
@@ -60,9 +263,12 @@ models:
       # mode this model advertises, so 512P is not offered.
       # @see https://platform.minimax.io/docs/api-reference/video-generation-t2v.md
       # @see https://platform.minimax.io/docs/api-reference/video-generation-fl2v.md
+      # "`768P` (default)" on every page; the adapter sends it when none is
+      # named, so the clip is the one it was priced as.
       resolution:
         kind: string
         enum_values: [768P, 1080P]
+        default: 768P
     ref_inputs:
       max_total: 2
       default_role: first_frame
@@ -86,7 +292,7 @@ models:
     docs_url: https://platform.minimax.io/docs/api-reference/video-generation-t2v
     description: Hailuo 2.3 text-to-video and image-to-video.
     # $0.28 per 768P 6s video (the defaults); $0.56 at 768P 10s, $0.49 at 1080P 6s:
-    # https://platform.minimax.io/docs/pricing/overview.md (2026-09-11)
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
     pricing:
       base_cost_usd: 0.28
       # 768P 6 s (the defaults) $0.28; 768P 10 s $0.56; 1080P (6 s only) $0.49.
@@ -94,12 +300,18 @@ models:
         - { when: { duration_seconds: 10 }, usd: 0.56 }
         - { when: { resolution: 1080P }, usd: 0.49 }
     capabilities: { text_to_video: true, image_to_video: true }
-    prompt: { required: true, max_length: 2000 }
+    # Text-to-video requires "- model - prompt", image-to-video only "- model
+    # - first_frame_image".
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-t2v.md (2026-12-23)
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-i2v.md (2026-12-23)
+    prompt: { required: false, required_for_text_to_video: true, max_length: 2000 }
     params:
       duration_seconds: { kind: float, min: 6.0, max: 10.0, default: 6.0, values: [6.0, 10.0] }
+      # "`768P` (default)", as on Hailuo 02.
       resolution:
         kind: string
         enum_values: [768P, 1080P]
+        default: 768P
     # No last_frame: first & last frame generation accepts only MiniMax-Hailuo-02.
     # @see https://platform.minimax.io/docs/api-reference/video-generation-fl2v.md
     ref_inputs:
@@ -125,7 +337,7 @@ models:
     docs_url: https://platform.minimax.io/docs/api-reference/video-generation-i2v
     description: Hailuo 2.3 Fast image-to-video (requires a first-frame image).
     # $0.19 per 768P 6s video (the defaults); $0.32 at 768P 10s, $0.33 at 1080P 6s:
-    # https://platform.minimax.io/docs/pricing/overview.md (2026-09-11)
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
     pricing:
       base_cost_usd: 0.19
       # 768P 6 s (the defaults) $0.19; 768P 10 s $0.32; 1080P (6 s only) $0.33.
@@ -137,11 +349,12 @@ models:
     # @see https://platform.minimax.io/docs/api-reference/video-generation-t2v.md
     # @see https://platform.minimax.io/docs/api-reference/video-generation-i2v.md
     capabilities: { image_to_video: true }
-    prompt: { required: true, max_length: 2000 }
+    # "required: - model - first_frame_image": the prompt is optional.
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-i2v.md (2026-12-23)
+    prompt: { required: false, max_length: 2000 }
     params:
-      # i2v: 6 or 10 s at 768P, 6 s only at 1080P. The schema has no discrete
-      # durations or per-resolution bounds, so 6-10 is the closest it can say;
-      # 7-9 s, and 10 s at 1080P, are rejected upstream.
+      # i2v: 6 or 10 s at 768P, 6 s only at 1080P: two params the catalog cannot
+      # pair, so the adapter refuses 10 s at 1080P before anything is quoted.
       duration_seconds: { kind: float, min: 6.0, max: 10.0, default: 6.0, values: [6.0, 10.0] }
       resolution:
         kind: string
@@ -166,20 +379,186 @@ models:
       fast_pretreatment: { kind: bool }
     tags: [image-to-video, fast]
 
-  # T2V-01-Director and S2V-01 (minimax/T2V-01-Director, minimax/S2V-01) were
-  # retired 2026-11-16 by litegen, not by MiniMax: both are still in the t2v and
-  # s2v request `model` enums, but MiniMax publishes no price for either (its
-  # pricing page lists neither, not even under "Legacy Models", nor does its
-  # China twin), so there was nothing true to bill
-  # (no_retired_model_ids_are_advertised in tests/catalog_conformance.rs).
-  # video/minimax.rs keeps S2V-01's request shape for an operator's runtime row.
+  # ─── The 01 series (v1 API) ───────────────────────────────────────────────
+  # "Legacy 01-series text-to-video models (720P 6s, retained for backward
+  # compatibility; MiniMax-H3 series recommended for new integrations)." and the
+  # same of its image-to-video models; S2V-01 is their subject-reference sibling.
+  # litegen dropped T2V-01-Director and S2V-01 on 2026-11-16, when MiniMax
+  # published no price for either; its price page lists all six again under
+  # "Legacy Models", so all six are carried since 2026-12-23. No
+  # fast_pretreatment ("Applies only to `MiniMax-Hailuo-2.3` and
+  # `MiniMax-Hailuo-02`").
+  # @see https://platform.minimax.io/docs/faq/models.md (2026-12-23)
+  # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+  # @see https://platform.minimax.io/docs/api-reference/video-generation-t2v.md (2026-12-23)
+  - id: minimax/T2V-01
+    provider: minimax
+    media_type: video
+    display_name: MiniMax T2V-01
+    docs_url: https://platform.minimax.io/docs/api-reference/video-generation-t2v
+    description: MiniMax T2V-01 text-to-video (legacy), 6s at 720P.
+    # "T2V-01 / T2V-01-Director | $0.43 per 720P, 6s video".
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing: { base_cost_usd: 0.43 }
+    capabilities: { text_to_video: true }
+    prompt: { required: true, max_length: 2000 }
+    params:
+      # "Other models | `6`" s, at "`720P` (default)", and "Not supported" at 10 s.
+      duration_seconds: { kind: float, min: 6.0, max: 6.0, default: 6.0 }
+      resolution: { kind: string, enum_values: [720P], default: 720P }
+    extra_allowlist: [prompt_optimizer]
+    extra_params:
+      # From MiniMax's OpenAPI (drift snapshots minimax/*.txt: boolean).
+      prompt_optimizer: { kind: bool }
+    tags: [text-to-video]
+
+  - id: minimax/T2V-01-Director
+    provider: minimax
+    media_type: video
+    display_name: MiniMax T2V-01 Director
+    docs_url: https://platform.minimax.io/docs/api-reference/video-generation-t2v
+    description: MiniMax T2V-01 Director text-to-video (legacy) with [camera command] control, 6s at 720P.
+    # "T2V-01 / T2V-01-Director | $0.43 per 720P, 6s video".
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing: { base_cost_usd: 0.43 }
+    capabilities: { text_to_video: true }
+    prompt: { required: true, max_length: 2000 }
+    params:
+      # "Other models | `6`" s, at "`720P` (default)", and "Not supported" at 10 s.
+      duration_seconds: { kind: float, min: 6.0, max: 6.0, default: 6.0 }
+      resolution: { kind: string, enum_values: [720P], default: 720P }
+    extra_allowlist: [prompt_optimizer]
+    extra_params:
+      # From MiniMax's OpenAPI (drift snapshots minimax/*.txt: boolean).
+      prompt_optimizer: { kind: bool }
+    tags: [text-to-video]
+
+  - id: minimax/I2V-01
+    provider: minimax
+    media_type: video
+    display_name: MiniMax I2V-01
+    docs_url: https://platform.minimax.io/docs/api-reference/video-generation-i2v
+    description: MiniMax I2V-01 image-to-video (legacy), 6s at 720P from a first frame.
+    # "I2V-01 / I2V-01-live / I2V-01-Director | $0.43 per 720P, 6s video".
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing: { base_cost_usd: 0.43 }
+    capabilities: { image_to_video: true }
+    # "required: - model - first_frame_image": the prompt is optional.
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-i2v.md (2026-12-23)
+    prompt: { required: false, max_length: 2000 }
+    params:
+      # "Other models | `6`" s, at "`720P` (default)", and "Not supported" at 10 s.
+      duration_seconds: { kind: float, min: 6.0, max: 6.0, default: 6.0 }
+      resolution: { kind: string, enum_values: [720P], default: 720P }
+    ref_inputs:
+      max_total: 1
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [prompt_optimizer]
+    extra_params:
+      # From MiniMax's OpenAPI (drift snapshots minimax/*.txt: boolean).
+      prompt_optimizer: { kind: bool }
+    tags: [image-to-video]
+
+  - id: minimax/I2V-01-live
+    provider: minimax
+    media_type: video
+    display_name: MiniMax I2V-01 Live
+    docs_url: https://platform.minimax.io/docs/api-reference/video-generation-i2v
+    description: MiniMax I2V-01 Live image-to-video (legacy), 6s at 720P from a first frame.
+    # "I2V-01 / I2V-01-live / I2V-01-Director | $0.43 per 720P, 6s video".
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing: { base_cost_usd: 0.43 }
+    capabilities: { image_to_video: true }
+    # "required: - model - first_frame_image": the prompt is optional.
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-i2v.md (2026-12-23)
+    prompt: { required: false, max_length: 2000 }
+    params:
+      # "Other models | `6`" s, at "`720P` (default)", and "Not supported" at 10 s.
+      duration_seconds: { kind: float, min: 6.0, max: 6.0, default: 6.0 }
+      resolution: { kind: string, enum_values: [720P], default: 720P }
+    ref_inputs:
+      max_total: 1
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [prompt_optimizer]
+    extra_params:
+      # From MiniMax's OpenAPI (drift snapshots minimax/*.txt: boolean).
+      prompt_optimizer: { kind: bool }
+    tags: [image-to-video]
+
+  - id: minimax/I2V-01-Director
+    provider: minimax
+    media_type: video
+    display_name: MiniMax I2V-01 Director
+    docs_url: https://platform.minimax.io/docs/api-reference/video-generation-i2v
+    description: MiniMax I2V-01 Director image-to-video (legacy) with [camera command] control, 6s at 720P from a first frame.
+    # "I2V-01 / I2V-01-live / I2V-01-Director | $0.43 per 720P, 6s video".
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing: { base_cost_usd: 0.43 }
+    capabilities: { image_to_video: true }
+    # "required: - model - first_frame_image": the prompt is optional.
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-i2v.md (2026-12-23)
+    prompt: { required: false, max_length: 2000 }
+    params:
+      # "Other models | `6`" s, at "`720P` (default)", and "Not supported" at 10 s.
+      duration_seconds: { kind: float, min: 6.0, max: 6.0, default: 6.0 }
+      resolution: { kind: string, enum_values: [720P], default: 720P }
+    ref_inputs:
+      max_total: 1
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [prompt_optimizer]
+    extra_params:
+      # From MiniMax's OpenAPI (drift snapshots minimax/*.txt: boolean).
+      prompt_optimizer: { kind: bool }
+    tags: [image-to-video]
+
+  - id: minimax/S2V-01
+    provider: minimax
+    media_type: video
+    display_name: MiniMax S2V-01
+    docs_url: https://platform.minimax.io/docs/api-reference/video-generation-s2v
+    description: MiniMax S2V-01 subject-reference video (legacy), 6s at 720P with the person in the reference image.
+    # "S2V-01 | $0.65 per 720P, 6s video".
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing: { base_cost_usd: 0.65 }
+    # A prompt alone cannot succeed, so not text_to_video.
+    capabilities: { image_to_video: true }
+    # "required: - model - subject_reference": the prompt is optional.
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-s2v.md (2026-12-23)
+    prompt: { required: false, max_length: 2000 }
+    params:
+      # The request names neither a length nor a resolution (the adapter sends
+      # none): the clip is the one priced, 6 s at 720P.
+      duration_seconds: { kind: float, min: 6.0, max: 6.0, default: 6.0 }
+    # "Subject reference images": one, of a face, sent as MiniMax's `character`.
+    ref_inputs:
+      max_total: 1
+      default_role: subject
+      provider_format: { form: base64 }
+      roles:
+        subject: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [prompt_optimizer]
+    extra_params:
+      # From MiniMax's OpenAPI (drift snapshots minimax/*.txt: boolean).
+      prompt_optimizer: { kind: bool }
+    tags: [image-to-video, subject-reference]
 
   # ─── H3 video (V2 API) ────────────────────────────────────────────────────
   # Added 2026-09-11 (model-drift). The H3 family exists only on the V2 video
   # API: POST /v2/video_generation with a multimodal `content` array, polled at
   # GET /v2/query/video_generation/{task_id} (the result URL is in the query
   # response; no files/retrieve step). The adapter routes only these ids there.
-  # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md
+  # `audio` is its `generate_audio` on every model: "`true` (default) outputs a
+  # video with audio; `false` outputs a silent video", at the same price.
+  # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
   # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-query.md
   # @see https://platform.minimax.io/docs/guides/video-generation.md
   - id: minimax/MiniMax-H3
@@ -187,31 +566,38 @@ models:
     media_type: video
     display_name: MiniMax H3
     docs_url: https://platform.minimax.io/docs/api-reference/video-generation-v2-create
-    description: MiniMax H3 text-to-video, image-to-video (first/last frame) and reference-to-video, up to 2K.
+    description: MiniMax H3 text-to-video, image-to-video (first/last frame) and reference-to-video, up to 2K, with audio.
     # $0.08 per second at 768P, so the default request (768P, 5 s) is $0.40;
-    # $0.13 per second at 2K. Input images: the first 5 are free, then $0.04 each
-    # (re-read 2026-11-03; at most 9 are sent, the last rules).
-    # https://platform.minimax.io/docs/pricing/overview.md (2026-09-11)
+    # $0.13 per second at 2K; $0.038 at 480P, which "is served by RunningHub"
+    # ("Request with `model=MiniMax-H3` and `resolution=480P`; there is no
+    # separate model name."). Input images: the first 5 are free, then $0.04 each
+    # at every resolution (at most 9 are sent, the last rules).
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
     pricing:
       base_cost_usd: 0.4
       variable_pricing:
         - { per_second_usd: 0.08 }
+        - { when: { resolution: 480P }, per_second_usd: 0.038 }
         - { when: { resolution: 2K }, per_second_usd: 0.13 }
         - { when: { references: 6 }, add_usd: 0.04 }
         - { when: { references: 7 }, add_usd: 0.08 }
         - { when: { references: 8 }, add_usd: 0.12 }
         - { when: { references: 9 }, add_usd: 0.16 }
     capabilities: { text_to_video: true, image_to_video: true }
-    # "a maximum of 7000 characters per `text`"; every request needs one.
+    # "every scenario must include one non-empty `text`"; "up to 50,000 characters
+    # for `MiniMax-H3-Max`, and up to 7,000 characters for all other models."
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
     prompt: { required: true, max_length: 7000 }
     params:
-      # `duration` is a required integer: "MiniMax-H3: 4–15".
+      audio: { kind: bool, default: true }
+      # `duration` is a required integer: "**`MiniMax-H3`**: `4`–`15`".
       duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
-      # "MiniMax-H3: 768P, 2K". `resolution` is required and has no documented
-      # default for H3, so the adapter sends this one when none is given.
+      # "**`MiniMax-H3`**: `480P`, `768P`, `2K`". `resolution` is required and has
+      # no documented default, so the adapter sends this one when none is given.
       resolution:
         kind: string
-        enum_values: [768P, 2K]
+        enum_values: [480P, 768P, 2K]
         default: 768P
       # `ratio`: text-to-video requires a concrete ratio and rejects
       # `adaptive`; image-to-video ignores it (always adaptive); reference-to-
@@ -223,10 +609,10 @@ models:
         allowed: ["21:9","16:9","4:3","1:1","3:4","9:16"]
         default: "16:9"
         # Image-to-video: "the aspect ratio is determined by the input image and
-        # `ratio` is always `adaptive`"; "passing another valid value does not
+        # `ratio` is always `adaptive`; passing another valid value does not
         # error but is ignored and treated as `adaptive`." Frames and references
         # "cannot be mixed" (E5).
-        # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-11-11)
+        # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
         frames_set_shape: without_references
     # Images only: first frame ≤ 1, last frame ≤ 1, reference images ≤ 9.
     # Frames and references are mutually exclusive upstream, so the reference
@@ -238,20 +624,17 @@ models:
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame alone goes to MiniMax (no needs_first_frame): two of its three sources take one. The create
-        # page lists "Image-to-video, last frame: `text` + 1 `image_url` (`role=last_frame`)." and the guide says
-        # "Provide a first-frame image, a last-frame image, or both, along with a text description."; the same
-        # create page's role enum says "`last_frame`: last-frame image (image-to-video first & last frame, must be
-        # paired with first_frame)." A refusal would come from MiniMax before it bills; the drift run settles it.
-        # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-11-15)
-        # @see https://platform.minimax.io/docs/guides/video-generation.md (2026-11-15)
+        # A last frame may come alone (no needs_first_frame): "`last_frame`: last-frame image (can be used alone for
+        # last-frame image-to-video, or paired with `first_frame`)."
+        # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
         last_frame:  { required: false, min_count: 0, max_count: 1 }
         # Frames or references, not both: they "cannot be mixed" (the aspect_ratio note above), so a mix is refused
         # before it is quoted. minimax.rs would send it on, and MiniMax refuses it.
         reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
-    # callback_url is the only other documented body field, and it is
-    # litegen's (it polls the task and fires the key's webhook): nothing is
-    # allowlisted.
+    # Nothing is allowlisted: callback_url is litegen's (it polls the task and
+    # fires the key's webhook), response_format shapes the answer its poll reads
+    # and `extra` is "for `MiniMax-H3-Max` and `MiniMax-H3-Max-Turbo`".
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
     tags: [text-to-video, image-to-video, reference-to-video]
 
   - id: minimax/MiniMax-H3-Max
@@ -259,16 +642,17 @@ models:
     media_type: video
     display_name: MiniMax H3 Max
     docs_url: https://platform.minimax.io/docs/api-reference/video-generation-v2-create
-    description: MiniMax H3 Max, the fast H3 variant — text-to-video, image-to-video (first/last frame) and reference-to-video.
+    description: MiniMax H3 Max, the fast H3 variant — text-to-video, image-to-video (first/last frame) and reference-to-video, up to 1080P, with audio.
     # $0.08 per second at 768P, so the default request (768P, 5 s) is $0.40;
-    # $0.05 per second at 480P. Input images past the first 2 are $0.074 each
-    # (the last rules; re-read 2026-11-03).
-    # https://platform.minimax.io/docs/pricing/overview.md (2026-09-11)
+    # $0.05 per second at 480P, $0.16 at 1080P. Input images past the first 2 are
+    # $0.074 each (the last rules).
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
     pricing:
       base_cost_usd: 0.4
       variable_pricing:
         - { per_second_usd: 0.08 }
         - { when: { resolution: 480P }, per_second_usd: 0.05 }
+        - { when: { resolution: 1080P }, per_second_usd: 0.16 }
         - { when: { references: 3 }, add_usd: 0.074 }
         - { when: { references: 4 }, add_usd: 0.148 }
         - { when: { references: 5 }, add_usd: 0.222 }
@@ -277,18 +661,19 @@ models:
         - { when: { references: 8 }, add_usd: 0.444 }
         - { when: { references: 9 }, add_usd: 0.518 }
     # "Supports text-to-video, image-to-video (first / last frame), and
-    # reference-to-video (reference image / video / audio)" (read 2026-10-30).
-    # Reference images: "The first 2 images per task are free; additional
-    # images are billed per image" ($0.074), billed by the rules above.
+    # reference-to-video (reference image / video / audio)"; "up to 50,000
+    # characters for `MiniMax-H3-Max`".
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
-    prompt: { required: true, max_length: 7000 }
+    prompt: { required: true, max_length: 50000 }
     params:
-      # "MiniMax-H3-Max: 5–15 (4 seconds is not supported)".
+      audio: { kind: bool, default: true }
+      # "**`MiniMax-H3-Max`**: `5`–`15` (4 seconds is not supported)".
       duration_seconds: { kind: int, min: 5, max: 15, default: 5 }
-      # "MiniMax-H3-Max: 480P, 768P (defaults to 768P; 2K is not supported)".
+      # "**`MiniMax-H3-Max`**: `480P`, `768P`, `1080P` (`2K` is not supported)".
       resolution:
         kind: string
-        enum_values: [480P, 768P]
+        enum_values: [480P, 768P, 1080P]
         default: 768P
       # Same `ratio` rules as MiniMax-H3 (see there).
       aspect_ratio:
@@ -304,17 +689,25 @@ models:
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame alone goes to MiniMax, as on MiniMax-H3 (its docs disagree; the quotes are there).
+        # A last frame may come alone, as on MiniMax-H3 (the quote is there).
         last_frame:  { required: false, min_count: 0, max_count: 1 }
         # Frames or references, not both, as on MiniMax-H3 (MiniMax refuses the mix).
         reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
+    # MiniMax's `extra` object: "Prompt expansion mode. `disabled` disables prompt
+    # expansion; `balanced` uses balanced expansion and is the default; `quality`
+    # prioritizes expansion quality." The adapter nests the key.
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
+    extra_allowlist: [prompt_expansion_mode]
+    extra_params:
+      prompt_expansion_mode: { kind: string, enum_values: [disabled, balanced, quality], default: balanced }
     tags: [text-to-video, image-to-video, reference-to-video, fast]
+
   # MiniMax-H3-Highspeed (new 2026-11-03) on the V2 video API, like MiniMax-H3 and H3-Max:
   # "Supports text-to-video, image-to-video (first / last frame), and
   # reference-to-video (reference image / video / audio); `480P` / `768P`
   # resolution, **`2K` is not supported**; 4–15s duration"; "reference images
   # ≤ 9". V2_MODELS in video/minimax.rs routes it there.
-  # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-11-03)
+  # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
   - id: minimax/MiniMax-H3-Highspeed
     provider: minimax
     media_type: video
@@ -325,7 +718,7 @@ models:
     # "The first 5 images per task are free; additional images are billed per
     # image": $0.03 each (at most 9 are sent, the last rules); audio input is
     # free.
-    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-11-03)
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
     pricing:
       base_cost_usd: 0.3
       variable_pricing:
@@ -338,6 +731,7 @@ models:
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 7000 }
     params:
+      audio: { kind: bool, default: true }
       # "Duration of the generated video in seconds. Required, integer" — 4–15.
       duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
       # "`480P`, `768P` (`2K` is not supported)"; litegen sends 768P when none
@@ -359,7 +753,7 @@ models:
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame alone goes to MiniMax, as on MiniMax-H3 (its docs disagree; the quotes are there).
+        # A last frame may come alone, as on MiniMax-H3 (the quote is there).
         last_frame:  { required: false, min_count: 0, max_count: 1 }
         # Frames or references, not both, as on MiniMax-H3 (MiniMax refuses the mix).
         reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
@@ -370,7 +764,7 @@ models:
   # reference-to-video (reference image / video / audio); `480P` / `768P`
   # resolution, **`2K` is not supported**; 4–15s duration"; "reference images
   # ≤ 9". V2_MODELS in video/minimax.rs routes it there.
-  # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-11-03)
+  # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
   - id: minimax/MiniMax-H3-Lite
     provider: minimax
     media_type: video
@@ -381,7 +775,7 @@ models:
     # "The first 5 images per task are free; additional images are billed per
     # image": $0.02 each (at most 9 are sent, the last rules); audio input is
     # free.
-    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-11-03)
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
     pricing:
       base_cost_usd: 0.2
       variable_pricing:
@@ -394,6 +788,7 @@ models:
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 7000 }
     params:
+      audio: { kind: bool, default: true }
       # "Duration of the generated video in seconds. Required, integer" — 4–15.
       duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
       # "`480P`, `768P` (`2K` is not supported)"; litegen sends 768P when none
@@ -415,9 +810,182 @@ models:
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame alone goes to MiniMax, as on MiniMax-H3 (its docs disagree; the quotes are there).
+        # A last frame may come alone, as on MiniMax-H3 (the quote is there).
         last_frame:  { required: false, min_count: 0, max_count: 1 }
         # Frames or references, not both, as on MiniMax-H3 (MiniMax refuses the mix).
         reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
     tags: [text-to-video, image-to-video, reference-to-video]
 
+  # ─── H3 extended models (added 2026-12-23, model-drift) ───────────────────
+  # The H3 family's hosted variants, on the same V2 endpoint: Max-Turbo ("a
+  # faster, lower-cost version of `MiniMax-H3-Max`."), MG ("MiniMax H3 hosted by
+  # MachGen, with output up to 2K.") and NC ("MiniMax H3 Fast by Nunchux AI, for
+  # fast previews and rapid iteration."); "reference images ≤ 9" each. Their
+  # reference tasks have a price of their own on Max-Turbo and MG.
+  # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
+  # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+  - id: minimax/MiniMax-H3-Max-Turbo
+    provider: minimax
+    media_type: video
+    display_name: MiniMax H3 Max Turbo
+    docs_url: https://platform.minimax.io/docs/api-reference/video-generation-v2-create
+    description: MiniMax H3 Max Turbo — the faster, lower-cost H3 Max; text-to-video, image-to-video (first/last frame) and reference-to-video, up to 1080P, with audio.
+    # Per output second, "t2v / i2v" and "reference": 1080P $0.08 and $0.08, 768P
+    # $0.04 and $0.08, 480P $0.025 and $0.05. The default request (768P, 5 s) is
+    # $0.20. Input images: "first 2 free", then $0.06 each (the last rules).
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.2
+      variable_pricing:
+        - { per_second_usd: 0.04 }
+        - { when: { resolution: 480P }, per_second_usd: 0.025 }
+        - { when: { resolution: 1080P }, per_second_usd: 0.08 }
+        - { when: { references.reference: { gte: 1 } }, per_second_usd: 0.08 }
+        - { when: { references.reference: { gte: 1 }, resolution: 480P }, per_second_usd: 0.05 }
+        - { when: { references: 3 }, add_usd: 0.06 }
+        - { when: { references: 4 }, add_usd: 0.12 }
+        - { when: { references: 5 }, add_usd: 0.18 }
+        - { when: { references: 6 }, add_usd: 0.24 }
+        - { when: { references: 7 }, add_usd: 0.3 }
+        - { when: { references: 8 }, add_usd: 0.36 }
+        - { when: { references: 9 }, add_usd: 0.42 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 7000 }
+    params:
+      audio: { kind: bool, default: true }
+      # "**`MiniMax-H3-Max-Turbo`**: `5`–`15` (4 seconds is not supported)".
+      duration_seconds: { kind: int, min: 5, max: 15, default: 5 }
+      # "**`MiniMax-H3-Max-Turbo`**: `480P`, `768P`, `1080P` (`2K` is not supported)".
+      resolution:
+        kind: string
+        enum_values: [480P, 768P, 1080P]
+        default: 768P
+      # Same `ratio` rules as MiniMax-H3 (see there).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","16:9","4:3","1:1","3:4","9:16"]
+        default: "16:9"
+        # As MiniMax-H3: a frame sets the shape (E5).
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 9
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame may come alone, as on MiniMax-H3 (the quote is there).
+        last_frame:  { required: false, min_count: 0, max_count: 1 }
+        # Frames or references, not both, as on MiniMax-H3 (MiniMax refuses the mix).
+        reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
+    # MiniMax's `extra` object: "Prompt expansion mode. `disabled` disables prompt
+    # expansion; `balanced` uses balanced expansion and is the default; `quality`
+    # prioritizes expansion quality." The adapter nests the key.
+    # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
+    extra_allowlist: [prompt_expansion_mode]
+    extra_params:
+      prompt_expansion_mode: { kind: string, enum_values: [disabled, balanced, quality], default: balanced }
+    tags: [text-to-video, image-to-video, reference-to-video, fast]
+
+  - id: minimax/MiniMax-H3-MG
+    provider: minimax
+    media_type: video
+    display_name: MiniMax H3 MG
+    docs_url: https://platform.minimax.io/docs/api-reference/video-generation-v2-create
+    description: MiniMax H3 hosted by MachGen — text-to-video, image-to-video (first/last frame) and reference-to-video at 768P or 2K, with audio.
+    # Per output second, "t2v / i2v" and "reference": 2K $0.10 and $0.12, 768P
+    # $0.04 and $0.06. The default request (768P, 5 s) is $0.20. Input images:
+    # "Free".
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.2
+      variable_pricing:
+        - { per_second_usd: 0.04 }
+        - { when: { resolution: 2K }, per_second_usd: 0.1 }
+        - { when: { references.reference: { gte: 1 } }, per_second_usd: 0.06 }
+        - { when: { references.reference: { gte: 1 }, resolution: 2K }, per_second_usd: 0.12 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 7000 }
+    params:
+      audio: { kind: bool, default: true }
+      # "**`MiniMax-H3-MG`**: `4`–`15`".
+      duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
+      # "**`MiniMax-H3-MG`**: `768P`, `2K` (`480P` is not supported)".
+      resolution:
+        kind: string
+        enum_values: [768P, 2K]
+        default: 768P
+      # Same `ratio` rules as MiniMax-H3 (see there).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","16:9","4:3","1:1","3:4","9:16"]
+        default: "16:9"
+        # As MiniMax-H3: a frame sets the shape (E5).
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 9
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame may come alone, as on MiniMax-H3 (the quote is there).
+        last_frame:  { required: false, min_count: 0, max_count: 1 }
+        # Frames or references, not both, as on MiniMax-H3 (MiniMax refuses the mix).
+        reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  - id: minimax/MiniMax-H3-NC
+    provider: minimax
+    media_type: video
+    display_name: MiniMax H3 NC
+    docs_url: https://platform.minimax.io/docs/api-reference/video-generation-v2-create
+    description: MiniMax H3 Fast by Nunchux AI, for previews and quick iteration — text-to-video, image-to-video (first/last frame) and reference-to-video, with audio.
+    # Per output second, every task: 768P $0.03, 480P $0.022. The default request
+    # (768P, 5 s) is $0.15. Input images: "first 5 free", then $0.015 each at 768P
+    # and $0.011 at 480P (the last rules).
+    # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.15
+      variable_pricing:
+        - { per_second_usd: 0.03 }
+        - { when: { resolution: 480P }, per_second_usd: 0.022 }
+        - { when: { references: 6, resolution: 768P }, add_usd: 0.015 }
+        - { when: { references: 7, resolution: 768P }, add_usd: 0.03 }
+        - { when: { references: 8, resolution: 768P }, add_usd: 0.045 }
+        - { when: { references: 9, resolution: 768P }, add_usd: 0.06 }
+        - { when: { references: 6, resolution: 480P }, add_usd: 0.011 }
+        - { when: { references: 7, resolution: 480P }, add_usd: 0.022 }
+        - { when: { references: 8, resolution: 480P }, add_usd: 0.033 }
+        - { when: { references: 9, resolution: 480P }, add_usd: 0.044 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 7000 }
+    params:
+      audio: { kind: bool, default: true }
+      # "**`MiniMax-H3-NC`**: `4`–`15`".
+      duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
+      # "**`MiniMax-H3-NC`**: `480P`, `768P` (`2K` is not supported)".
+      resolution:
+        kind: string
+        enum_values: [480P, 768P]
+        default: 768P
+      # Same `ratio` rules as MiniMax-H3 (see there), but reference-to-video needs
+      # a concrete one: "`MiniMax-H3-Lite` and `MiniMax-H3-NC` do not support
+      # `adaptive` yet; specify a concrete ratio.", so the adapter sends the
+      # default.
+      # @see https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","16:9","4:3","1:1","3:4","9:16"]
+        default: "16:9"
+        # As MiniMax-H3: a frame sets the shape (E5).
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 9
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame may come alone, as on MiniMax-H3 (the quote is there).
+        last_frame:  { required: false, min_count: 0, max_count: 1 }
+        # Frames or references, not both, as on MiniMax-H3 (MiniMax refuses the mix).
+        reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
+    tags: [text-to-video, image-to-video, reference-to-video, fast]

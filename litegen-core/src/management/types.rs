@@ -376,6 +376,79 @@ pub struct ProviderSettings {
     pub enabled: Option<bool>,
 }
 
+/// Request body for `POST /v1/admin/providers/import-keys`.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportProviderKeysRequest {
+    /// The file to read, on the server's own disk: one the operator listed in
+    /// `provider_key_files`, or one in a directory listed there. Leave it out
+    /// when only one file is listed.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// Import only these providers' keys. Default: every provider the file has
+    /// a key for.
+    #[serde(default)]
+    pub providers: Option<Vec<String>>,
+    /// Whose key a variable of the file holds, when its name doesn't say:
+    /// `{"MY_IMAGE_KEY": "fal"}`, or `"bedrock.key_id"` and
+    /// `"bedrock.key_secret"` for a key pair.
+    #[serde(default)]
+    pub variables: std::collections::HashMap<String, String>,
+    /// Replace a different key that is already stored. Default: keep it.
+    #[serde(default)]
+    pub overwrite: bool,
+    /// Say what an import would do, and store nothing.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// What an import did, or on a dry run would do, with one provider's key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKeyImportStatus {
+    /// Stored: the provider had no stored key.
+    Imported,
+    /// Stored over another key (`overwrite`).
+    Replaced,
+    /// Already the stored key.
+    Unchanged,
+    /// Another key is stored, and `overwrite` is false.
+    Kept,
+    /// The file's part of the credential isn't enough; `detail` says what is
+    /// missing.
+    Incomplete,
+}
+
+/// One provider's outcome in an import. Never its key.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ImportedProviderKey {
+    pub provider: String,
+    pub status: ProviderKeyImportStatus,
+    /// The file's variables it was read from.
+    pub variables: Vec<String>,
+    /// Last 4 characters of the file's key, e.g. `…a1b2`.
+    pub key_hint: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// Response for `POST /v1/admin/providers/import-keys`. It holds no key.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ImportProviderKeysResponse {
+    /// The file read, symlinks resolved.
+    pub file: String,
+    pub dry_run: bool,
+    /// Each provider the file has a key for, by name.
+    pub data: Vec<ImportedProviderKey>,
+    /// Variables whose name mentions a provider without being one litegen
+    /// knows. Say whose they are in `variables` to import them.
+    pub unmatched: Vec<String>,
+    /// How many other variables the file has; their names aren't shown.
+    pub other_variables: u32,
+    /// Lines that couldn't be read as a variable.
+    pub unreadable_lines: u32,
+    pub warnings: Vec<String>,
+}
+
 /// Request body for `PUT /v1/admin/providers/{name}`. Secret fields left out
 /// keep their stored (or env) value, so an api_base change needs no key.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]

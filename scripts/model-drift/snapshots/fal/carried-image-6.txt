@@ -266,7 +266,7 @@
   }
 }
 
-## fal-ai/recraft-20b — active text-to-image
+## fal-ai/recraft-20b — active text-to-image · retires_at 2026-12-31T08:00:00.000Z · replacement fal-ai/recraft/v4.1/text-to-image
 {
   "POST /fal-ai/recraft-20b (application/json)": {
     "properties": {
@@ -982,5 +982,113 @@
   }
 }
 
-## fal-ai/stable-diffusion-v35-medium — not in the model registry
-(no openapi)
+## fal-ai/recraft/v4/text-to-vector — active text-to-image
+{
+  "POST /fal-ai/recraft/v4/text-to-vector (application/json)": {
+    "properties": {
+      "background_color": {
+        "anyOf": [
+          {
+            "properties": {
+              "b": {
+                "default": 0,
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "g": {
+                "default": 0,
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "r": {
+                "default": 0,
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "colors": {
+        "default": [],
+        "items": {
+          "properties": {
+            "b": {
+              "default": 0,
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "g": {
+              "default": 0,
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "r": {
+              "default": 0,
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "properties": {
+              "height": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              },
+              "width": {
+                "default": 512,
+                "exclusiveMinimum": 0,
+                "maximum": 14142,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "enum": [
+              "square_hd",
+              "square",
+              "portrait_4_3",
+              "portrait_16_9",
+              "landscape_4_3",
+              "landscape_16_9"
+            ],
+            "type": "string"
+          }
+        ],
+        "default": "square_hd"
+      },
+      "prompt": {
+        "maxLength": 10000,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}

@@ -13,16 +13,25 @@ use crate::providers::{
 };
 use crate::types::*;
 
-/// MiniMax image generation provider (image-01).
+/// MiniMax image generation provider.
 ///
-/// Synchronous: `POST /v1/image_generation` returns `{data: {image_base64: [..]},
-/// base_resp: {status_code, status_msg}}`. We request `response_format: "base64"`
-/// to get bytes inline. Bearer auth. Region split via api_base (api.minimax.io
-/// international vs api.minimax.cn China: the platform.minimax.cn specs say
-/// `servers: - url: https://api.minimax.cn`, 2026-11-09).
+/// Synchronous, with the image inline. Bearer auth. Region split via api_base
+/// (api.minimax.io international vs api.minimax.cn China: the platform.minimax.cn
+/// specs say `servers: - url: https://api.minimax.cn`, 2026-11-09).
 ///
-/// @see <https://platform.minimax.io/docs/guides/image-generation>
-///   Verbatim: "headers = {\"Authorization\": f\"Bearer {api_key}\"} ... payload = {\"model\": \"image-01\", \"prompt\": ..., \"aspect_ratio\": \"16:9\", \"response_format\": \"base64\"}; endpoint https://api.minimax.io/v1/image_generation"
+/// - `image-01` and `image-01-live`: `POST /v1/image_generation` returns
+///   `{data: {image_base64: [..]}, base_resp: {status_code, status_msg}}` for
+///   `response_format: "base64"`.
+/// - `MiniMax-H3-Image` and its Highspeed twin: `POST /v1/images/generations`
+///   from text, `POST /v1/images/edits` with reference images, both returning
+///   `{data: [{b64_json, size, revised_prompt}]}` for `response_format:
+///   "b64_json"`, and OpenAI-style errors behind a real HTTP status.
+///
+/// @see <https://platform.minimax.io/docs/api-reference/image-generation-t2i.md> (2026-12-23)
+///   Verbatim: "Response format for images. Default: url. Options: url, base64."
+/// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-generations.md> (2026-12-23)
+///   Verbatim: "`b64_json`: Base64-encoded image data, not supported with streaming"
+/// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-edits.md> (2026-12-23)
 pub struct MiniMaxImageProvider {
     config: Option<ProviderInstanceConfig>,
     key_pool: Option<ApiKeyPool>,
@@ -68,6 +77,131 @@ impl MiniMaxImageProvider {
     fn resolve_model(model_id: &str) -> &str {
         model_id.strip_prefix("minimax/").unwrap_or(model_id)
     }
+
+    /// Whether a catalog id is an H3-Image model, on `/v1/images/…`.
+    fn is_h3(model_id: &str) -> bool {
+        Self::resolve_model(model_id).starts_with("MiniMax-H3-Image")
+    }
+
+    /// One H3-Image call: text to `images/generations`, reference images to
+    /// `images/edits`, in the order the prompt counts them.
+    ///
+    /// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-generations.md> (2026-12-23)
+    /// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-edits.md> (2026-12-23)
+    async fn generate_h3(
+        &self,
+        model: &ModelSchema,
+        base: &BaseGenerationRequest,
+        extras: &ImageExtras,
+        materialized: &MaterializedRequest,
+    ) -> Result<GenerationOutput, ProviderError> {
+        let creds = self.creds()?;
+        let native = crate::providers::wire_model(self.config.as_ref(), &model.id, Self::resolve_model(&model.id));
+        let images: Vec<Value> = materialized.refs.iter().filter_map(|r| ref_image(&r.form)).map(|url| json!({ "image_url": url })).collect();
+        let edit = !images.is_empty();
+        let mut body = json!({
+            "model": native,
+            "prompt": base.prompt,
+            // No `n`: litegen returns and bills one image, MiniMax's default.
+            "response_format": "b64_json",
+        });
+        if edit {
+            body["images"] = Value::Array(images);
+        }
+        // "In this form, do not set `aspect_ratio` or `area` (not even to
+        // `auto`)": an exact size goes alone. Else litegen's tier is MiniMax's
+        // `area`, the row's own when none is named, so the image is the one it
+        // was priced as.
+        if let Some(size) = extras.size.as_deref() {
+            body["size"] = Value::String(size.to_string());
+        } else {
+            if let Some(tier) = extras.resolution.as_deref().or(model.string_default("resolution")) {
+                body["area"] = Value::String(tier.to_string());
+            }
+            if let Some(ar) = extras.aspect_ratio.as_deref() {
+                body["aspect_ratio"] = Value::String(ar.to_string());
+            }
+        }
+        if let Some(format) = extras.output_format.as_deref() {
+            body["output_format"] = Value::String(format.to_string());
+        }
+        // `extra` adds the endpoint's own fields; it cannot replace one litegen
+        // sets (rule 11). images/edits has no `disable_prompt_enhanced`.
+        if let Some(obj) = body.as_object_mut() {
+            let owned = |k: &str| {
+                matches!(k, "model" | "prompt" | "images" | "n" | "size" | "area" | "aspect_ratio" | "output_format" | "response_format" | "stream")
+                    || (edit && k == PROMPT_AS_WRITTEN)
+            };
+            for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), owned) {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+
+        let url = format!("{}/images/{}", self.api_base(), if edit { "edits" } else { "generations" });
+        let builder = crate::providers::auth::apply(
+            &self.auth,
+            &creds,
+            // "The server waits up to 600 seconds; set the client timeout to at
+            // least 600 seconds."; litegen's vendor timeout still ends the call
+            // first where it is shorter.
+            self.client.post(&url).timeout(std::time::Duration::from_secs(600)).header("Content-Type", "application/json").json(&body),
+        )?;
+        let resp = crate::providers::inject_trace_headers(builder)
+            .send()
+            .await
+            .map_err(|e| ProviderError::RequestFailed {
+                message: format!("MiniMax request failed: {e}"),
+                status_code: e.status().map(|s| s.as_u16()),
+                provider_error: None,
+                // "This endpoint is not idempotent": a call that timed out may
+                // still run, and bill; only a connection that never opened is
+                // sent again.
+                retryable: e.is_connect(),
+            })?;
+        // "if all images fail, a 402, 422 or 500 error response is returned.
+        // Only successful images are charged."
+        let data = crate::providers::read_vendor_json(resp, "MiniMax").await?;
+        let image = &data["data"][0];
+        if let Some(b64) = image["b64_json"].as_str() {
+            let mut out = output(native, b64)?;
+            if let Some(prompt) = image["revised_prompt"].as_str() {
+                out.metadata.insert("revised_prompt".to_string(), Value::String(prompt.to_string()));
+            }
+            return Ok(out);
+        }
+        let message = match (image["error"]["code"].as_str(), image["error"]["message"].as_str()) {
+            (Some(code), Some(why)) => format!("MiniMax made no image ({code}): {why}"),
+            _ => "MiniMax response missing data[0].b64_json".to_string(),
+        };
+        Err(ProviderError::RequestFailed { message, status_code: None, provider_error: Some(data), retryable: false })
+    }
+}
+
+/// H3-Image's switch for sending the prompt as written: "When `true`, the
+/// original `prompt` is used and the request must specify the aspect ratio".
+/// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-generations.md> (2026-12-23)
+const PROMPT_AS_WRITTEN: &str = "disable_prompt_enhanced";
+
+/// A reference image as a public URL or a data URI of the bytes' own type.
+fn ref_image(form: &MaterializedRefForm) -> Option<String> {
+    match form {
+        MaterializedRefForm::Url(u) => Some(u.clone()),
+        MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
+        _ => None,
+    }
+}
+
+/// The image MiniMax answered with, typed by its own bytes.
+fn output(native: &str, b64: &str) -> Result<GenerationOutput, ProviderError> {
+    let data = B64.decode(b64).map_err(|e| ProviderError::RequestFailed {
+        message: format!("Failed to decode MiniMax image: {e}"),
+        status_code: None,
+        provider_error: None,
+        retryable: false,
+    })?;
+    let content_type = crate::proxy::materializer::sniff_image_mime(&data).unwrap_or("image/png").to_string();
+    let metadata = HashMap::from([("model".to_string(), Value::String(native.to_string()))]);
+    Ok(GenerationOutput { data, content_type, metadata, more: Vec::new() })
 }
 
 impl Default for MiniMaxImageProvider {
@@ -96,6 +230,32 @@ impl ImageProvider for MiniMaxImageProvider {
             .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
     }
 
+    /// What H3-Image can't take, refused before anything is quoted, reserved or
+    /// sent; `generate` asks it first: an exact size beside a tier or a ratio,
+    /// and the prompt as written without a shape or on an edit.
+    /// @see <https://platform.minimax.io/docs/guides/image-generation.md> (2026-12-23)
+    ///   "Setting `aspect_ratio` or `area` while `size` is `WIDTHxHEIGHT` returns 400."
+    /// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-generations.md> (2026-12-23)
+    ///   "If `size` is not `WIDTHxHEIGHT` and `aspect_ratio` is omitted or `auto`, 400 is returned."
+    fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &ImageExtras, roles: &[&str]) -> Result<(), ProviderError> {
+        if !Self::is_h3(&model.id) {
+            return Ok(());
+        }
+        let refuse = |why: &str| Err(ProviderError::InvalidRequest(format!("{}: {why}", model.id)));
+        if extras.size.is_some() && (extras.resolution.is_some() || extras.aspect_ratio.is_some()) {
+            return refuse("send an exact size, or resolution and/or aspect_ratio, not both");
+        }
+        if extras.extra.as_ref().is_some_and(|e| e[PROMPT_AS_WRITTEN] == true) {
+            if !roles.is_empty() {
+                return refuse("disable_prompt_enhanced is for text-to-image only");
+            }
+            if extras.size.is_none() && extras.aspect_ratio.is_none() {
+                return refuse("disable_prompt_enhanced needs a size or an aspect_ratio");
+            }
+        }
+        Ok(())
+    }
+
     async fn generate(
         &self,
         model: &ModelSchema,
@@ -103,6 +263,12 @@ impl ImageProvider for MiniMaxImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
+        // The quote asked the same before anything was reserved.
+        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        self.preflight(model, base, extras, &roles)?;
+        if Self::is_h3(&model.id) {
+            return self.generate_h3(model, base, extras, materialized).await;
+        }
         let creds = self.creds()?;
         let native = crate::providers::wire_model(self.config.as_ref(), &model.id, Self::resolve_model(&model.id));
         let url = format!("{}/image_generation", self.api_base());
@@ -130,17 +296,8 @@ impl ImageProvider for MiniMaxImageProvider {
             body["seed"] = Value::Number(seed.into());
         }
         // subject_reference: [{type: "character", image_file: <url or data-uri>}]
-        let mut subject_ref: Vec<Value> = Vec::new();
-        for r in &materialized.refs {
-            let image_file = match &r.form {
-                MaterializedRefForm::Url(u) => Some(u.clone()),
-                MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-                _ => None,
-            };
-            if let Some(f) = image_file {
-                subject_ref.push(json!({ "type": "character", "image_file": f }));
-            }
-        }
+        let subject_ref: Vec<Value> =
+            materialized.refs.iter().filter_map(|r| ref_image(&r.form)).map(|f| json!({ "type": "character", "image_file": f })).collect();
         if !subject_ref.is_empty() {
             body["subject_reference"] = Value::Array(subject_ref);
         }
@@ -194,17 +351,7 @@ impl ImageProvider for MiniMaxImageProvider {
                 provider_error: Some(data.clone()),
                 retryable: false,
             })?;
-        let bytes = B64.decode(b64).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to decode MiniMax image: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: false,
-        })?;
-
-        let mut metadata = HashMap::new();
-        metadata.insert("model".to_string(), Value::String(native.to_string()));
-
-        Ok(GenerationOutput { data: bytes, content_type: "image/png".to_string(), metadata, more: Vec::new() })
+        output(native, b64)
     }
 
     async fn estimate_cost(
@@ -381,5 +528,178 @@ mod tests {
                 .unwrap_err();
             assert!(err.is_retryable(), "{status}: {err:?}");
         }
+    }
+
+    // ─── MiniMax-H3-Image, image-01-live (model-drift, 2026-12-23) ───────────
+
+    const H3_IMAGE: [&str; 2] = ["minimax/MiniMax-H3-Image", "minimax/MiniMax-H3-Image-Highspeed"];
+
+    fn png() -> Vec<u8> {
+        let mut png = Vec::new();
+        image::RgbaImage::new(8, 8).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        png
+    }
+
+    async fn mount_h3(server: &MockServer, endpoint: &str, bytes: &[u8]) {
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "created": 1792308678,
+                "data": [{ "b64_json": B64.encode(bytes), "size": "2720x1536", "revised_prompt": "Warm afternoon light" }],
+                "output_format": "png",
+                "usage": { "generated_images": 1, "output_tokens": 4080 },
+                "request_id": "021792308678142a2c883cf675b9804d"
+            })))
+            .mount(server)
+            .await;
+    }
+
+    async fn first_body(server: &MockServer) -> Value {
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap()
+    }
+
+    fn h3_extras() -> ImageExtras {
+        ImageExtras { aspect_ratio: None, ..make_extras() }
+    }
+
+    /// Text goes to `POST /v1/images/generations` with litegen's tier as
+    /// MiniMax's `area` (the row's own when none is asked, "default `4K`"),
+    /// never an `n`, and the image comes back inline with the prompt MiniMax
+    /// rewrote.
+    /// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-generations.md> (2026-12-23)
+    #[tokio::test]
+    async fn h3_image_makes_an_image_from_text_at_the_tier_asked() {
+        for id in H3_IMAGE {
+            for (tier, ratio, area) in [(Some("2K"), Some("16:9"), "2K"), (None, None, "4K")] {
+                let server = MockServer::start().await;
+                mount_h3(&server, "/images/generations", &png()).await;
+                let mut extras = h3_extras();
+                extras.resolution = tier.map(str::to_string);
+                extras.aspect_ratio = ratio.map(str::to_string);
+                extras.output_format = Some("png".into());
+                let mut base = make_base("an orange cat on a windowsill", id);
+                base.n = 3;
+                let out = make_provider(&server.uri()).generate(&ref_schema(id), &base, &extras, &MaterializedRequest::default()).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+                assert_eq!((out.data, out.content_type.as_str()), (png(), "image/png"));
+                assert_eq!(out.metadata.get("revised_prompt"), Some(&json!("Warm afternoon light")));
+                let mut want = json!({
+                    "model": id.trim_start_matches("minimax/"), "prompt": "an orange cat on a windowsill",
+                    "area": area, "output_format": "png", "response_format": "b64_json",
+                });
+                if let Some(r) = ratio {
+                    want["aspect_ratio"] = json!(r);
+                }
+                assert_eq!(first_body(&server).await, want, "{id}");
+            }
+        }
+    }
+
+    /// Reference images go to `POST /v1/images/edits` as `images[].image_url`
+    /// ("a public URL … a `data:image/<format>;base64,<Base64>` data URI"),
+    /// in the order the prompt counts them ("the cat in image 1").
+    /// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-edits.md> (2026-12-23)
+    #[tokio::test]
+    async fn h3_image_edits_send_every_image_in_order() {
+        let id = "minimax/MiniMax-H3-Image";
+        let server = MockServer::start().await;
+        mount_h3(&server, "/images/edits", &png()).await;
+        let refs = MaterializedRequest {
+            refs: vec![
+                crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://img.test/cat.jpg".into()), time_s: None },
+                crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(B64.encode(png())), time_s: None },
+            ],
+            cleanup: Cleanup::empty(),
+        };
+        make_provider(&server.uri()).generate(&ref_schema(id), &make_base("swap the cat in image 1 for the dog in image 2", id), &h3_extras(), &refs).await.unwrap();
+        let body = first_body(&server).await;
+        assert_eq!(
+            body["images"],
+            json!([{ "image_url": "https://img.test/cat.jpg" }, { "image_url": format!("data:image/png;base64,{}", B64.encode(png())) }]),
+            "{body}"
+        );
+        assert!(body.get("subject_reference").is_none(), "image-01's field: {body}");
+    }
+
+    /// "Setting `aspect_ratio` or `area` while `size` is `WIDTHxHEIGHT` returns
+    /// 400": an exact size goes alone, and beside a tier or a ratio it is
+    /// refused before any call.
+    /// @see <https://platform.minimax.io/docs/guides/image-generation.md> (2026-12-23)
+    #[tokio::test]
+    async fn h3_image_takes_an_exact_size_alone() {
+        let id = "minimax/MiniMax-H3-Image";
+        let server = MockServer::start().await;
+        mount_h3(&server, "/images/generations", &png()).await;
+        let p = make_provider(&server.uri());
+        let mut extras = h3_extras();
+        extras.size = Some("2720x1536".into());
+        for (tier, ratio) in [(Some("2K"), None), (None, Some("16:9"))] {
+            let mixed = ImageExtras { resolution: tier.map(str::to_string), aspect_ratio: ratio.map(str::to_string), size: extras.size.clone(), ..make_extras() };
+            let err = p.generate(&ref_schema(id), &make_base("x", id), &mixed, &MaterializedRequest::default()).await.unwrap_err();
+            assert!(matches!(err, ProviderError::InvalidRequest(_)), "{tier:?} {ratio:?}: {err:?}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing sent");
+        p.generate(&ref_schema(id), &make_base("x", id), &extras, &MaterializedRequest::default()).await.unwrap();
+        let body = first_body(&server).await;
+        assert_eq!(body["size"], "2720x1536", "{body}");
+        assert!(body.get("area").is_none() && body.get("aspect_ratio").is_none(), "{body}");
+    }
+
+    /// `disable_prompt_enhanced`: "When `true`, the original `prompt` is used
+    /// and the request must specify the aspect ratio", and "Image edits always
+    /// apply prompt enhancement". Without a shape, or with an image, it is
+    /// refused before any call.
+    /// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-generations.md> (2026-12-23)
+    #[tokio::test]
+    async fn turning_prompt_enhancement_off_needs_a_shape_and_no_image() {
+        let id = "minimax/MiniMax-H3-Image";
+        let server = MockServer::start().await;
+        mount_h3(&server, "/images/generations", &png()).await;
+        let p = make_provider(&server.uri());
+        let off = |ratio: Option<&str>| ImageExtras { aspect_ratio: ratio.map(str::to_string), extra: Some(json!({ "disable_prompt_enhanced": true })), ..make_extras() };
+        let image = || MaterializedRequest {
+            refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://img.test/cat.jpg".into()), time_s: None }],
+            cleanup: Cleanup::empty(),
+        };
+        for (extras, refs) in [(off(None), MaterializedRequest::default()), (off(Some("1:1")), image())] {
+            let err = p.generate(&ref_schema(id), &make_base("x", id), &extras, &refs).await.unwrap_err();
+            assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing sent");
+        p.generate(&ref_schema(id), &make_base("x", id), &off(Some("1:1")), &MaterializedRequest::default()).await.unwrap();
+        assert_eq!(first_body(&server).await["disable_prompt_enhanced"], true);
+    }
+
+    /// An image MiniMax withheld is an error with its reason, never sent
+    /// again: as HTTP 422 when no image was made, or as the item's `error`.
+    /// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-generations.md> (2026-12-23)
+    #[tokio::test]
+    async fn an_image_h3_withholds_says_why() {
+        let id = "minimax/MiniMax-H3-Image";
+        let withheld = json!({ "error": { "code": "1027", "message": "output image failed content safety check" } });
+        for (status, answer) in [
+            (422, json!({ "type": "error", "error": { "type": "unprocessable_entity_error", "message": "output image failed content safety check (1027)", "http_code": "422" }, "data": [withheld.clone()] })),
+            (200, json!({ "data": [withheld.clone()], "output_format": "jpeg", "usage": { "generated_images": 0 } })),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_json(answer)).mount(&server).await;
+            let err = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &h3_extras(), &MaterializedRequest::default()).await.unwrap_err();
+            assert!(!err.is_retryable() && err.to_string().contains("failed content safety check"), "{status}: {err:?}");
+        }
+    }
+
+    /// `image-01-live` shares image-01's endpoint and body, by its own id.
+    /// @see <https://platform.minimax.io/docs/api-reference/image-generation-t2i.md> (2026-12-23)
+    #[tokio::test]
+    async fn image_01_live_goes_to_image_01s_endpoint_by_its_own_id() {
+        let id = "minimax/image-01-live";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/image_generation"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "image_base64": [B64.encode(png())] }, "base_resp": { "status_code": 0 } })))
+            .mount(&server)
+            .await;
+        make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a cartoon fox", id), &make_extras(), &MaterializedRequest::default()).await.unwrap();
+        let body = first_body(&server).await;
+        assert_eq!((body["model"].as_str(), body["aspect_ratio"].as_str()), (Some("image-01-live"), Some("16:9")), "{body}");
     }
 }

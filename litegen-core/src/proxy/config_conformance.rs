@@ -123,13 +123,15 @@ fn base(row: &ModelSchema) -> BaseGenerationRequest {
 }
 
 /// What a row's own params need for a request to be made at all: an
-/// outpainting row's `expand` (one that adds nothing is refused).
+/// outpainting row's `expand` (one that adds nothing is refused), and the
+/// style Recraft's V4 Styles "**always** require", as a `style_id`.
 fn image_extras(row: &ModelSchema) -> ImageExtras {
     ImageExtras {
         vendor_job: Default::default(),
         size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
         guidance_scale: None, strength: None, response_format: "b64_json".to_string(),
-        edit: None, views: Vec::new(), extra: None, output_format: None, background: None,
+        edit: None, views: Vec::new(), output_format: None, background: None,
+        extra: row.id.starts_with("recraft/recraftv4_styles").then(|| json!({ "style_id": "conformance-style" })),
         expand: row.params.contains_key("expand").then_some(crate::types::Expand { left: 64, ..Default::default() }),
         layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
         palette: None, directions: None,
@@ -235,11 +237,20 @@ async fn send_answering(row: &ModelSchema, answer: ResponseTemplate) -> Option<S
 
 /// Adapters registered without a catalog row (no model is served through
 /// them today), with one stand-in row each so they are held to the same
-/// rules: OpenAI and Google video (Bedrock image has its Stability rows since
-/// 2026-11-04, Bedrock video its Luma Ray 2 row since 2026-11-10).
+/// rules: OpenAI and Google video, Stability (Bedrock image has its
+/// Stability rows since 2026-11-04, Bedrock video its Luma Ray 2 row since
+/// 2026-11-10), and Hunyuan image (its row was retired 2026-12-23).
 fn uncatalogued_rows() -> Vec<ModelSchema> {
     let yaml = r#"
 models:
+  - id: hunyuan/hunyuan-image
+    provider: hunyuan
+    media_type: image
+    display_name: Hunyuan Image
+    pricing: { base_cost_usd: 0.0745 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 1024 }
+    params: {}
   - id: openai/sora-2
     provider: openai
     media_type: video
@@ -255,6 +266,14 @@ models:
     pricing: { base_cost_usd: 0.4 }
     capabilities: { text_to_video: true }
     prompt: { required: true, max_length: 1000 }
+    params: {}
+  - id: stability/sdxl
+    provider: stability
+    media_type: image
+    display_name: Stable Diffusion XL
+    pricing: { base_cost_usd: 0.009 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 2000 }
     params: {}
 "#;
     let r = crate::capabilities::CapabilityRegistry::from_yaml_strs(&[("uncatalogued.yaml", yaml)]).expect("stand-in rows load");
@@ -416,6 +435,12 @@ fn unknown_state(row: &ModelSchema) -> serde_json::Value {
     if row.provider == "pixverse" || row.id.starts_with("tokenhub/pixverse-") { json!(99) } else { json!("litegen_unknown_state") }
 }
 
+/// Whether an Ideogram image row runs as a job (`async`, or an endpoint that
+/// is nothing else).
+fn ideogram_job(row: &ModelSchema) -> bool {
+    ["ideogram/ideogram-4-5", "ideogram/ideogram-4-6", "ideogram/ideogram-vector-1"].iter().any(|p| row.id.starts_with(p))
+}
+
 /// Each vendor's status answer with `state` where the job's state goes
 /// (`uri` is the mock vendor, for answers that name a URL to poll), and the
 /// states its docs say are still in progress. `None` for a vendor whose
@@ -434,7 +459,10 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
         // Kling video, current design: GET /tasks → data[]: submitted | processing | succeeded | failed.
         // @see https://kling.ai/document-api/api/video/3-0-omni/text-to-video.md (2026-11-03)
         (MediaType::Video, "kling") => (json!({ "code": 0, "data": [{ "id": "conformance-job", "status": state }] }), s(&["submitted", "processing"])),
-        // Kling image: submitted | processing | succeed | failed.
+        // Kling images on the current design: GET /tasks → data[], as Kling video.
+        // @see https://kling.ai/document-api/api/image/4-0/image-generation.md (2026-12-23)
+        (MediaType::Image, "kling") if kling_image_on_tasks(row) => (json!({ "code": 0, "data": [{ "id": "t1", "status": state }] }), s(&["submitted", "processing"])),
+        // Kling image, legacy design: submitted | processing | succeed | failed.
         (_, "kling") => (json!({ "code": 0, "data": { "task_id": "t1", "task_status": state } }), s(&["submitted", "processing"])),
         // Leonardo job_status: PENDING | COMPLETE | FAILED.
         (_, "leonardo") => (
@@ -458,13 +486,23 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
         (_, "runway") => (json!({ "id": "t1", "status": state }), s(&["PENDING", "THROTTLED", "RUNNING"])),
         // TokenHub's resold images: Kling task_status submitted | processing | succeed | failed;
         // Vidu state created | queueing | processing | success | failed.
-        // @see https://cloud.tencent.com/document/product/1823/138803 (2026-11-04)
+        // Kling 4.0 and 4.0 Long: status submitted | processing | succeeded | failed, on the task
+        // their submit names in data.id.
+        // @see https://cloud.tencent.com/document/product/1823/138803 (2026-12-23)
         // @see https://cloud.tencent.com/document/product/1823/135746 (2026-11-04)
+        (MediaType::Image, "tokenhub") if row.id.starts_with("tokenhub/kling-image-v4") => {
+            (json!({ "code": 0, "data": { "id": "t1", "status": state } }), s(&["submitted", "processing"]))
+        }
         (MediaType::Image, "tokenhub") if row.id.starts_with("tokenhub/kling-image-") => {
             (json!({ "code": 0, "data": { "task_id": "t1", "task_status": state } }), s(&["submitted", "processing"]))
         }
         (MediaType::Image, "tokenhub") if row.id.starts_with("tokenhub/vidu-image-") => {
             (json!({ "task_id": "t1", "state": state }), s(&["created", "queueing", "processing"]))
+        }
+        // Ideogram 4.5, 4.6 and its vectors are jobs, polled as its videos are; the rest are answered in the call.
+        // @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23) — GET /v2/generations/{generation_id}
+        (MediaType::Image, "ideogram") if ideogram_job(row) => {
+            (json!({ "generation_id": "gen_1", "status": state }), s(&["pending"]))
         }
         // TokenHub's resold Kling: Kling's own envelope, data[]: processing | succeeded | failed
         // (submit answers "submitted").
@@ -472,18 +510,18 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
         (MediaType::Video, "tokenhub") if row.id.starts_with("tokenhub/kling-") => {
             (json!({ "code": 0, "data": [{ "id": "conformance-job", "status": state }] }), s(&["submitted", "processing"]))
         }
-        // TokenHub's resold MiniMax: v2.3 flat ("Processing / Success / Fail"), H3
-        // task.status ("queued / running / succeeded / failed / cancelled").
-        // @see https://cloud.tencent.com/document/product/1823/135737 (2026-11-04)
+        // TokenHub's resold MiniMax: v2.3 flat ("Preparing / Queueing / Processing / Success / Fail"),
+        // H3 task.status ("queued / running / succeeded / failed / cancelled").
+        // @see https://cloud.tencent.com/document/product/1823/135737 (2026-12-23)
         (MediaType::Video, "tokenhub") if row.id.starts_with("tokenhub/minimax-video-v2.3") => {
-            (json!({ "task_id": "conformance-job", "status": state, "base_resp": { "status_code": 0 } }), s(&["Processing"]))
+            (json!({ "task_id": "conformance-job", "status": state, "base_resp": { "status_code": 0 } }), s(&["Preparing", "Queueing", "Processing"]))
         }
         (MediaType::Video, "tokenhub") if row.id.starts_with("tokenhub/minimax-video-h3") => {
-            (json!({ "task_id": "conformance-job", "task": { "status": state } }), s(&["queued", "running"]))
+            (json!({ "task": { "id": "conformance-job", "status": state } }), s(&["queued", "running"]))
         }
-        // TokenHub's YouTu: status queued | in_progress | completed | failed (the /v1/api family).
-        // @see https://cloud.tencent.com/document/product/1823/135716 (2026-11-04)
-        (MediaType::Video, "tokenhub") if row.id == "tokenhub/yt-video-2.0" => (json!({ "object": "video", "status": state }), s(&["queued", "in_progress"])),
+        // TokenHub's resold MAGI: status queued | processing | succeeded | failed | canceled.
+        // @see https://cloud.tencent.com/document/product/1823/142075 (2026-12-23)
+        (MediaType::Video, "tokenhub") if row.id == "tokenhub/magi-video-v2" => (json!({ "id": "conformance-job", "status": state }), s(&["queued", "processing"])),
         // TokenHub's resold Vidu: state created | queueing | processing | success | failed.
         // @see https://cloud.tencent.com/document/product/1823/135756 (2026-11-04)
         (MediaType::Video, "tokenhub") if row.id.starts_with("tokenhub/vidu-video-") => {
@@ -495,8 +533,8 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
         // TokenHub video: queued | running | succeeded | failed.
         // @see https://cloud.tencent.com/document/product/1823/137202 (2026-11-04)
         (MediaType::Video, "tokenhub") => (json!({ "task_id": "conformance-job", "status": state }), s(&["queued", "running"])),
-        // Vidu state: created | queueing | processing | success | failed.
-        (MediaType::Video, "vidu") => (json!({ "task_id": "t1", "state": state }), s(&["created", "queueing", "processing"])),
+        // Vidu state: created | queueing | processing | success | failed, for its videos and its images.
+        (_, "vidu") => (json!({ "task_id": "t1", "state": state }), s(&["created", "queueing", "processing"])),
         // Bedrock GetAsyncInvoke: InProgress | Completed | Failed.
         (MediaType::Video, "bedrock") => (json!({ "invocationArn": "arn:1", "status": state }), s(&["InProgress"])),
         // @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json — GET /v2/generations/{generation_id}: "pending", "completed", "failed"
@@ -506,14 +544,39 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
             json!({ "id": "p1", "status": state, "urls": { "get": format!("{uri}/v1/predictions/p1") } }),
             s(&["starting", "processing"]),
         ),
-        // BFL: Pending | Reasoning | Generating | Ready | Error | moderated…
-        (MediaType::Image, "bfl") => (json!({ "id": "t1", "polling_url": format!("{uri}/v1/get_result?id=t1"), "status": state }), s(&["Pending", "Reasoning", "Generating"])),
+        // BFL: Pending | Reasoning | Generating | Ready | Error | moderated…, for its images and its videos.
+        (_, "bfl") => (json!({ "id": "t1", "polling_url": format!("{uri}/v1/get_result?id=t1"), "status": state }), s(&["Pending", "Reasoning", "Generating"])),
         // Meshy: PENDING | IN_PROGRESS | SUCCEEDED | FAILED | CANCELED.
         (MediaType::Model3d, "meshy") => (json!({ "id": "m1", "status": state, "progress": 10 }), s(&["PENDING", "IN_PROGRESS"])),
         // Tripo: queued | running | success | failed | cancelled | banned | expired | unknown.
         (MediaType::Model3d, "tripo") => (json!({ "code": 0, "data": { "task_id": "t1", "status": state, "progress": 10 } }), s(&["queued", "running"])),
+        // TokenHub's Hy3D: queued | in_progress | completed | failed (the /v1/api family).
+        // @see https://cloud.tencent.com/document/product/1823/141364 (2026-12-23)
+        (MediaType::Model3d, "tokenhub") => (json!({ "object": "3d_job", "status": state }), s(&["queued", "in_progress"])),
         _ => return None,
     })
+}
+
+/// Whether a Kling image row runs on Kling's current design
+/// (`POST /image-generation/<model>`, `GET /tasks`), not the legacy one.
+fn kling_image_on_tasks(row: &ModelSchema) -> bool {
+    crate::providers::image::kling::path_model(&row.id).is_some()
+}
+
+/// A submit's own answer, where it has another shape than the status answer:
+/// Kling's current design accepts with `data.id` and then lists `data[]`.
+fn accepted_answer(row: &ModelSchema) -> Option<serde_json::Value> {
+    kling_image_on_tasks(row).then(|| json!({ "code": 0, "data": { "id": "t1", "status": "submitted" } }))
+}
+
+/// The poll loop a row's jobs go through: its vendor's, but each TokenHub
+/// route's (it resells another API) and Kling's two image designs apart.
+fn poll_family(row: &ModelSchema) -> String {
+    match row.provider.as_str() {
+        "tokenhub" => row.id.clone(),
+        "kling" if kling_image_on_tasks(row) => "kling/current".to_string(),
+        provider => provider.to_string(),
+    }
 }
 
 fn job_id(row: &ModelSchema) -> String {
@@ -597,17 +660,22 @@ async fn every_video_and_3d_poll_fails_an_undocumented_state() {
 async fn every_image_poll_fails_an_undocumented_state() {
     let mut problems = Vec::new();
     let mut checked = 0;
-    // Cases run at once: an in-progress one waits out its deadline.
+    // Cases run at once: an in-progress one waits out its deadline. Each runs
+    // without tokio's coop budget: this many of them spend it within one poll,
+    // and a server dropped then waits forever (wiremock's `Drop`, as below).
     let mut cases = Vec::new();
     for row in rows().into_iter().filter(|r| r.media_type == MediaType::Image) {
         let unknown = unknown_state(&row);
         let Some((_, running)) = state_answer(&row, &unknown, "") else { continue };
         for (state, should_fail) in std::iter::once((unknown.clone(), true)).chain(running.into_iter().map(|s| (s, false))) {
             let row = row.clone();
-            cases.push(async move {
+            cases.push(tokio::task::coop::unconstrained(async move {
                 let server = MockServer::start().await;
                 let materialized = refs(&row, &server)?;
                 let (answer, _) = state_answer(&row, &state, &server.uri()).unwrap();
+                if let Some(accepted) = accepted_answer(&row) {
+                    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(accepted)).with_priority(1).mount(&server).await;
+                }
                 Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
                 let p = build_image_provider(&row.provider, &config(&server, &row.id)).unwrap();
                 // An undocumented state ends the call at its first poll, so it
@@ -627,7 +695,7 @@ async fn every_image_poll_fails_an_undocumented_state() {
                         got.err()
                     )),
                 })
-            });
+            }));
         }
     }
     for outcome in futures::future::join_all(cases).await.into_iter().flatten() {
@@ -640,11 +708,16 @@ async fn every_image_poll_fails_an_undocumented_state() {
 
 /// How each polling image vendor accepts a job and later reports it done,
 /// and how its polls are told apart from its submit.
-fn image_job_flow(provider: &str, uri: &str) -> Option<(serde_json::Value, serde_json::Value, bool)> {
+fn image_job_flow(row: &ModelSchema, uri: &str) -> Option<(serde_json::Value, serde_json::Value, bool)> {
     let img = format!("{uri}/conformance/result.png");
     // (submit answer, finished poll answer, polls are POSTs told apart by X-TC-Action)
-    Some(match provider {
+    Some(match row.provider.as_str() {
         "bfl" => (json!({ "id": "t1", "polling_url": format!("{uri}/v1/get_result?id=t1") }), json!({ "status": "Ready", "result": { "sample": img } }), false),
+        "kling" if kling_image_on_tasks(row) => (
+            accepted_answer(row)?,
+            json!({ "code": 0, "data": [{ "id": "t1", "status": "succeeded", "outputs": [{ "type": "image", "url": img }] }] }),
+            false,
+        ),
         "kling" => (
             json!({ "code": 0, "data": { "task_id": "t1", "task_status": "submitted" } }),
             json!({ "code": 0, "data": { "task_id": "t1", "task_status": "succeed", "task_result": { "images": [{ "index": 0, "url": img }] } } }),
@@ -663,6 +736,7 @@ fn image_job_flow(provider: &str, uri: &str) -> Option<(serde_json::Value, serde
             json!({ "id": "p1", "status": "succeeded", "output": [img] }),
             false,
         ),
+        "vidu" => (json!({ "task_id": "t1", "state": "created" }), json!({ "id": "t1", "state": "success", "creations": [{ "id": "c1", "url": img }] }), false),
         _ => return None,
     })
 }
@@ -672,15 +746,15 @@ fn image_job_flow(provider: &str, uri: &str) -> Option<(serde_json::Value, serde
 /// vendor will bill for (known-gaps: Luma image's unreadable answers).
 #[tokio::test]
 async fn every_image_poll_asks_again_after_a_passing_failure() {
-    // One row per vendor (the poll loop is the adapter's), all at once.
+    // One row per poll loop, all at once.
     let mut seen = std::collections::BTreeSet::new();
     let picked: Vec<ModelSchema> = rows()
         .into_iter()
-        .filter(|r| r.media_type == MediaType::Image && image_job_flow(&r.provider, "").is_some() && seen.insert(r.provider.clone()))
+        .filter(|r| r.media_type == MediaType::Image && image_job_flow(r, "").is_some() && seen.insert(poll_family(r)))
         .collect();
     let outcomes = futures::future::join_all(picked.into_iter().map(|row| async move {
         let server = MockServer::start().await;
-        let (submitted, finished, by_action) = image_job_flow(&row.provider, &server.uri()).unwrap();
+        let (submitted, finished, by_action) = image_job_flow(&row, &server.uri()).unwrap();
         let materialized = refs(&row, &server)?;
         let poll = || {
             if by_action {
@@ -736,6 +810,11 @@ fn job_answers(row: &ModelSchema, img: &str) -> Option<(serde_json::Value, serde
     // (running, done, failed)
     Some(match row.provider.as_str() {
         // TokenHub's resold images run jobs; its Hy-Image and Seedream rows answer at once.
+        "tokenhub" if row.id.starts_with("tokenhub/kling-image-v4") => (
+            json!({ "code": 0, "data": [{ "id": "t1", "status": "processing", "message": "" }] }),
+            json!({ "code": 0, "data": [{ "id": "t1", "status": "succeeded", "outputs": [{ "type": "image", "url": img }] }] }),
+            json!({ "code": 0, "data": [{ "id": "t1", "status": "failed", "message": "the vendor said no" }] }),
+        ),
         "tokenhub" if row.id.starts_with("tokenhub/kling-image-") => (
             json!({ "code": 0, "data": { "task_id": "t1", "task_status": "processing" } }),
             json!({ "code": 0, "data": { "task_id": "t1", "task_status": "succeed", "task_result": { "images": [{ "url": img }] } } }),
@@ -747,7 +826,18 @@ fn job_answers(row: &ModelSchema, img: &str) -> Option<(serde_json::Value, serde
             json!({ "task_id": "t1", "state": "failed", "err_code": "the vendor said no" }),
         ),
         "tokenhub" => return None,
+        // Ideogram 4.5, 4.6 and its vectors run jobs; the rest are answered in the call.
+        "ideogram" if ideogram_job(row) => (
+            json!({ "generation_id": "t1", "status": "pending" }),
+            json!({ "generation_id": "t1", "status": "completed", "data": [{ "object_type": "svg.generation", "url": img, "mime_type": "image/svg+xml" }] }),
+            json!({ "generation_id": "t1", "status": "failed", "failure_reason": "the vendor said no" }),
+        ),
         "bfl" => (json!({ "status": "Pending" }), json!({ "status": "Ready", "result": { "sample": img } }), json!({ "status": "Error" })),
+        "kling" if kling_image_on_tasks(row) => (
+            json!({ "code": 0, "data": [{ "id": "t1", "status": "processing" }] }),
+            json!({ "code": 0, "data": [{ "id": "t1", "status": "succeeded", "outputs": [{ "type": "image", "url": img }] }] }),
+            json!({ "code": 0, "data": [{ "id": "t1", "status": "failed", "message": "the vendor said no" }] }),
+        ),
         "kling" => (
             json!({ "code": 0, "data": { "task_status": "processing" } }),
             json!({ "code": 0, "data": { "task_status": "succeed", "task_result": { "images": [{ "url": img }] } } }),
@@ -778,6 +868,11 @@ fn job_answers(row: &ModelSchema, img: &str) -> Option<(serde_json::Value, serde
             json!({ "id": "t1", "status": "succeeded", "output": [img] }),
             json!({ "id": "t1", "status": "failed", "error": "the vendor said no" }),
         ),
+        "vidu" => (
+            json!({ "id": "t1", "state": "processing" }),
+            json!({ "id": "t1", "state": "success", "creations": [{ "id": "c1", "url": img }] }),
+            json!({ "id": "t1", "state": "failed", "err_code": "the vendor said no" }),
+        ),
         _ => return None,
     })
 }
@@ -803,9 +898,7 @@ async fn every_resumable_image_job_is_read_by_poll_job() {
         if p.resumable(&row) != resumable_vendor {
             problems.push(format!("{}: resumable() is {}", row.id, p.resumable(&row)));
         }
-        // One row per vendor, but every TokenHub route (each resells another API).
-        let family = if row.provider == "tokenhub" { row.id.clone() } else { row.provider.clone() };
-        if !resumable_vendor || !seen.insert(family) {
+        if !resumable_vendor || !seen.insert(poll_family(&row)) {
             continue;
         }
         let img = format!("{}/conformance/result.png", server.uri());
@@ -858,8 +951,10 @@ async fn every_resumable_image_job_is_read_by_poll_job() {
     // The vendors whose image jobs litegen can ask about again, and each
     // TokenHub route that resells one (2026-11-04).
     let want = [
-        "bfl", "hunyuan", "kling", "leonardo", "luma", "replicate", "runway",
-        "tokenhub/kling-image-o1", "tokenhub/kling-image-v3", "tokenhub/kling-image-v3-omni", "tokenhub/vidu-image-q2",
+        "bfl", "hunyuan", "ideogram", "kling", "kling/current", "leonardo", "luma", "replicate", "runway",
+        "tokenhub/kling-image-o1", "tokenhub/kling-image-v3", "tokenhub/kling-image-v3-omni", "tokenhub/kling-image-v4",
+        "tokenhub/kling-image-v4-long", "tokenhub/vidu-image-q2",
+        "vidu",
     ];
     assert_eq!(seen.iter().map(String::as_str).collect::<Vec<_>>(), want, "{seen:?}");
 }

@@ -6,7 +6,8 @@
 | --- | --- | ---: | --- | --- |
 | `prompt` | string | Yes | - | - |
 | `settings` | object | No | - | - |
-| `settings.resolution` | string | No | `1080p` | `720p`, `1080p` |
+| `settings.resolution` | string | No | `1080p` | `720p`, `1080p`, `4k` |
+| `settings.dynamic_range` | string | No | `sdr` | `sdr`, `hdr` |
 | `settings.aspect_ratio` | string | No | `16:9` | `21:9`, `16:9`, `9:16`, `1:1`, `4:3`, `3:4` |
 | `settings.duration` | int | No | - | `3`, `4`, `5`, `6`, `7`, `8`, `9`, `10`, `11`, `12`, `13`, `14`, `15`, `16`, `17`, `18`, `19`, `20`, `21`, `22`, `23`, `24`, `25`, `26`, `27`, `28`, `29`, `30` |
 | `options` | object | No | - | - |
@@ -21,8 +22,13 @@
   > 1. **Define the scene.** Describe the characters, setting, visual style, and lighting. For example: “A man in a white shirt walks along a beach at sunset, in a realistic cinematic style.”
   > 2. **Describe actions and camera movement.** Specify how characters or objects move, how the camera follows them, and the order of events. For a sequence with multiple stages, describe each stage in chronological order. For more details, see the [Kling 4.0 & Kling 4.0 Flash User Guide](https://kling.ai/document-api/api/usage-guide/kling-4-0).
   > 3. **This endpoint generates videos from text prompts. To provide reference images, videos, or elements, use the Omni Reference Generation endpoint.**
-- `settings.resolution`: 720p: output video with a resolution of 720P
-- `settings.resolution`: 1080p: output video with a resolution of 1080P
+- `settings.resolution`: 720p: output video with a resolution of 720p
+- `settings.resolution`: 1080p: output video with a resolution of 1080p
+- `settings.resolution`: 4k: output video with a resolution of 4K
+- `settings.resolution`: Output resolution is controlled by this parameter. Mentioning "4K", "1080p", or "720p" only in the prompt does not enable the corresponding output settings.
+- `settings.dynamic_range`: sdr: Standard dynamic range. Generates an SDR video.
+  - hdr: High dynamic range. Generates an HDR video.
+- `settings.dynamic_range`: Defaults to sdr if omitted. hdr is supported only when settings.resolution is 1080p or 4k. The output dynamic range is controlled by this parameter. Mentioning "HDR" only in the prompt does not enable HDR output.
 - `settings.duration`: When this parameter is set, its value takes precedence over any duration requested in the prompt.
 - `settings.duration`: When this parameter is omitted, the model uses an explicit duration identified in the prompt. For example, "Generate a 15-second video" sets the target duration to 15 seconds.
 - `settings.duration`: When this parameter is omitted and no explicit duration is identified in the prompt, the default is 10 seconds.

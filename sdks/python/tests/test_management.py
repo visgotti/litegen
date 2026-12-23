@@ -128,6 +128,12 @@ CASES: list[Case] = [
         "PUT", "/v1/admin/providers/openai", {}, {"api_key": "sk", "enabled": False},
     ),
     (lambda c: c.admin.providers.reset("openai"), "DELETE", "/v1/admin/providers/openai", {}, None),
+    (lambda c: c.admin.providers.import_keys(), "POST", "/v1/admin/providers/import-keys", {}, {}),
+    (
+        lambda c: c.admin.providers.import_keys(file="/keys/litegen.env", dry_run=True, variables={"MY_FAL": "fal"}),
+        "POST", "/v1/admin/providers/import-keys", {},
+        {"file": "/keys/litegen.env", "dry_run": True, "variables": {"MY_FAL": "fal"}},
+    ),
     # PATCH changes what it is given and keeps the rest; None (null) clears a field.
     (
         lambda c: c.admin.providers.patch("openai", api_base=None, enabled=True),

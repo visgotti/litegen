@@ -27,6 +27,8 @@ MASTER_KEY = "test-master-key-integration-0001"
 # decode_secrets_key expects base64 of exactly 32 bytes.
 SECRETS_KEY = base64.b64encode(bytes(range(32))).decode()
 PASSWORD = "hunter2-integration-pw"
+# The key in the one file the server may import provider keys from.
+FILE_KEY = "msy-it-key-from-a-file-9876"
 
 
 def _free_port() -> int:
@@ -46,10 +48,14 @@ def base_url():
         )
     port = _free_port()
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="litegen-it-"))
+    key_file = tmp / "keys.env"
+    key_file.touch(mode=0o600)
+    key_file.write_text(f'MESHY_API_KEY="{FILE_KEY}"\nUNRELATED=1\n')
     (tmp / "litegen.yaml").write_text(
         f'server:\n  host: "127.0.0.1"\n  port: {port}\n'
         f'database_url: "sqlite://{tmp}/it.db?mode=rwc"\n'
         f'models_dir: "{MODELS_DIR}"\n'
+        f'provider_key_files: ["{key_file}"]\n'
         f"providers:\n  mock: {{}}\n"
     )
     env = {

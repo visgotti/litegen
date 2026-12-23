@@ -193,7 +193,7 @@ import sys as _sys
 import os as _os
 
 _sys.path.insert(0, _os.path.dirname(__file__))
-from conftest import MASTER_KEY, PASSWORD, unique_email  # noqa: E402
+from conftest import FILE_KEY, MASTER_KEY, PASSWORD, unique_email  # noqa: E402
 
 # Models served by the mock provider (see repo models/mock.yaml).
 IMG_MODEL = "mock/image-gen"
@@ -1192,13 +1192,15 @@ from litegen._generated.api.end_users import (  # noqa: E402
 )
 from litegen._generated.api.gateway import (  # noqa: E402
     admin_create_model, admin_delete_model, admin_delete_provider, admin_delete_routes,
-    admin_get_model, admin_get_provider, admin_get_routes, admin_get_settings, admin_list_models,
+    admin_get_model, admin_get_provider, admin_get_routes, admin_get_settings,
+    admin_import_provider_keys, admin_list_models,
     admin_list_providers, admin_patch_model, admin_patch_provider, admin_put_provider, admin_put_routes,
     admin_put_settings, admin_replace_model, admin_revoke_links,
 )
 from litegen._generated.api.spend import spend_logs, spend_report  # noqa: E402
 from litegen._generated.models import (  # noqa: E402
-    CreateEndUserRequest, GatewaySettings, LimitsInput, ModelSchema, PatchModelStateRequest,
+    CreateEndUserRequest, GatewaySettings, ImportProviderKeysRequest, LimitsInput, ModelSchema,
+    PatchModelStateRequest,
     PatchProviderConfigRequest, PutProviderConfigRequest, RoutesDocument, UpdateEndUserRequest,
 )
 
@@ -1410,6 +1412,24 @@ def test_gateway_admin(master_client, owner, base_url):
     assert r.parsed.source == "none"
     EXERCISED.add("admin_delete_provider")
 
+    # A key copied from the file the server is allowed to read: a dry run says
+    # what it would do and stores nothing, and no answer ever holds the key.
+    imports = LiteGenClient(api_key=MASTER_KEY, base_url=base_url).admin.providers
+    planned = imports.import_keys(dry_run=True)
+    assert planned["dry_run"] is True and planned["other_variables"] == 1
+    assert [(p["provider"], p["status"]) for p in planned["data"]] == [("meshy", "imported")]
+    r = _ok(admin_get_provider.sync_detailed("meshy", client=master_client), 200)
+    assert r.parsed.source == "none"
+    r = _ok(admin_import_provider_keys.sync_detailed(client=master_client, body=ImportProviderKeysRequest()), 200)
+    assert FILE_KEY not in r.content.decode()
+    meshy = r.parsed.data[0]
+    assert (meshy.provider, meshy.variables, meshy.key_hint) == ("meshy", ["MESHY_API_KEY"], "…9876")
+    EXERCISED.add("admin_import_provider_keys")
+    stored = _ok(admin_get_provider.sync_detailed("meshy", client=master_client), 200)
+    assert stored.parsed.source == "runtime" and stored.parsed.key_hint == "…9876"
+    assert imports.import_keys(file="keys.env", providers=["meshy"])["data"][0]["status"] == "unchanged"
+    _ok(admin_delete_provider.sync_detailed("meshy", client=master_client), 200)
+
     r = _ok(admin_put_routes.sync_detailed(client=master_client, body=RoutesDocument.from_dict(
         {"routes": [{"model": "mock/*", "deployments": [{"provider": "mock"}]}]})), 200)
     assert r.parsed.source == "runtime"
@@ -1547,9 +1567,9 @@ def test_every_generated_endpoint_is_covered(base_url):
 
     Compares EXERCISED (populated by every other test) against the discovered
     universe of endpoint module names, and independently asserts the raw module
-    file count is 149. Both `transfer_owner` modules are exercised
+    file count is 150. Both `transfer_owner` modules are exercised
     (organizations + users); they share a bare name, so the deduped name set has
-    148 entries while the file count is 149.
+    149 entries while the file count is 150.
 
     Takes `base_url` only so it skips with the rest of the suite when the binary
     isn't built: without the binary nothing populates EXERCISED, and this would
@@ -1563,6 +1583,6 @@ def test_every_generated_endpoint_is_covered(base_url):
     unexpected = EXERCISED - discovered
     assert not missing, f"{len(missing)} endpoint(s) never exercised: {sorted(missing)}"
     assert not unexpected, f"recorded names not found in generated API: {sorted(unexpected)}"
-    # 149 endpoint module files in total (148 unique names + duplicate transfer_owner).
-    assert file_count == 149, f"expected 149 endpoint module files, found {file_count}"
-    assert len(discovered) == 148, f"expected 148 unique names, found {len(discovered)}"
+    # 150 endpoint module files in total (149 unique names + duplicate transfer_owner).
+    assert file_count == 150, f"expected 150 endpoint module files, found {file_count}"
+    assert len(discovered) == 149, f"expected 149 unique names, found {len(discovered)}"

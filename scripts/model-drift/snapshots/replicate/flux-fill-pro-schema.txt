@@ -1,0 +1,128 @@
+# black-forest-labs/flux-fill-pro
+served by POST /v1/models/black-forest-labs/flux-fill-pro/predictions (versionless): true
+disabled for predictions: false
+
+# price
+$0.05 per output image [image_output_count]
+
+# input schema of the served version
+{
+  "POST /predictions (application/json)": {
+    "properties": {
+      "context": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "nullable": true,
+        "type": "object"
+      },
+      "created_at": {
+        "format": "date-time",
+        "nullable": true,
+        "type": "string"
+      },
+      "id": {
+        "nullable": true,
+        "type": "string"
+      },
+      "input": {
+        "properties": {
+          "guidance": {
+            "default": 60,
+            "maximum": 100,
+            "minimum": 1.5,
+            "type": "number"
+          },
+          "image": {
+            "format": "uri",
+            "type": "string"
+          },
+          "mask": {
+            "format": "uri",
+            "type": "string"
+          },
+          "outpaint": {
+            "default": "None",
+            "enum": [
+              "None",
+              "Zoom out 1.5x",
+              "Zoom out 2x",
+              "Make square",
+              "Left outpaint",
+              "Right outpaint",
+              "Top outpaint",
+              "Bottom outpaint"
+            ],
+            "type": "string"
+          },
+          "output_format": {
+            "default": "jpg",
+            "enum": [
+              "jpg",
+              "png"
+            ],
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "prompt_upsampling": {
+            "default": false,
+            "type": "boolean"
+          },
+          "safety_tolerance": {
+            "default": 2,
+            "maximum": 6,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "steps": {
+            "default": 50,
+            "maximum": 50,
+            "minimum": 15,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "prompt",
+          "image"
+        ],
+        "type": "object"
+      },
+      "output_file_prefix": {
+        "nullable": true,
+        "type": "string"
+      },
+      "webhook": {
+        "format": "uri",
+        "maxLength": 65536,
+        "minLength": 1,
+        "nullable": true,
+        "type": "string"
+      },
+      "webhook_events_filter": {
+        "default": [
+          "start",
+          "output",
+          "logs",
+          "completed"
+        ],
+        "items": {
+          "enum": [
+            "start",
+            "output",
+            "logs",
+            "completed"
+          ],
+          "type": "string"
+        },
+        "nullable": true,
+        "type": "array"
+      }
+    },
+    "type": "object"
+  }
+}

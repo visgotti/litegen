@@ -1,16 +1,35 @@
 # v2 models
+alibaba/happy-wan
 alibaba/wan-3.0
 anime-xl
 aurora-upscaler-creative
 aurora-upscaler-precise
 bfl/flux-3-image
 bfl/flux-3-video
+bfl/flux-3.1-image
+bfl/flux-3.1-video
+bria/video-background-removal-3.0
+bria/video-eraser
+bytedance/omnihuman-2.0
+bytedance/seed-audio-1.5
 bytedance/seedance-2.5
+bytedance/seedance-2.5-flash
+bytedance/seedance-2.6
 bytedance/seedream-5.0-flash
+bytedance/seedream-5.5
 bytedance/video-upscaler
+canva/craft-1-fast
 concept-art
 dialogue-v3
 elevenlabs/eleven-v4
+elevenlabs/music-v2.5
+elevenlabs/sound-effects-v3
+fal/ddcolor
+fal/depth-map
+fal/ic-light-2
+fal/lineart
+fal/mmaudio-2
+fal/object-removal
 flux-dev
 flux-kontext-max
 flux-kontext-pro
@@ -18,9 +37,9 @@ flux-pro-2.0
 flux-schnell
 gemini-2.5-flash-image
 gemini-image-2
+google/gemini-nano-banana-3
 google/gemini-omni-1.1-flash-preview
 google/nano-banana-2.1
-gpt-image-1.5
 gpt-image-2
 graphic-design
 grok-imagine-1.5
@@ -32,6 +51,7 @@ happy-horse-1.1
 ideogram-v3.0
 ideogram-v4.0
 ideogram/ideogram-4.5
+ideogram/ideogram-4.6
 ideogram/p-image-ideogram
 illustrative-albedo
 kino-xl
@@ -39,6 +59,7 @@ kling-2.5
 kling-2.5-turbo-standard
 kling-2.6
 kling-3.0
+kling-3.0-motion-control
 kling-3.0-turbo
 kling-4.0
 kling-video-o-1
@@ -46,13 +67,18 @@ kling-video-o-3
 krea-2-turbo
 krea/krea-2
 krea/krea-3
+leonardo/lucid-motion
 lifelike-vision
 lightning-xl
 ltxv-2.3-fast
 ltxv-2.3-pro
+ltxv-2.3-reframe
 lucid-origin
 lucid-realism
 meshy/meshy-7
+meta/sam-3-image
+meta/sam-3.1-video
+microsoft/mai-image-2.7
 minimax/h3-image
 motion_2.0
 motion_2.0-fast
@@ -65,6 +91,7 @@ openai/gpt-image-2.6-flare
 openai/gpt-image-2.6-sunburst
 phoenix-v0.9
 phoenix-v1.0
+pixverse/pixverse-v7
 portrait-perfect
 recraft-v4
 recraft-v4-pro
@@ -82,6 +109,15 @@ seedream-4.5
 seedream-5.0-pro
 sound-effects-v2
 stock-photography
+sync/lipsync-2.0
+sync/lipsync-2.0-pro
+topaz/restore
+topaz/video-interpolate
+topaz/video-upscale-precision
+tripo3d/tripo-h3.1
+tripo3d/tripo-h3.5
+veed/dubbing
+veed/subtitles
 veo-3.1-fast-generate-001
 veo-3.1-generate-001
 veo-3.1-lite
@@ -111,7 +147,7 @@ motion_2.0 prompt {"type":"string","minLength":1,"maxLength":9999}
 motion_2.0 prompt_enhance {"type":"string","enum":["AUTO","ON","OFF"],"default":"AUTO"}
 motion_2.0 quantity {"type":"number","default":1,"minimum":1,"maximum":1}
 motion_2.0 seed {"type":"number","minimum":0,"maximum":2147483637}
-motion_2.0 style_ids {"type":"array","default":[]}
+motion_2.0 style_ids {"type":"array","default":[],"maxItems":3}
 motion_2.0 width {}
 veo-3.1-fast-generate-001 audio {"type":"boolean","default":true}
 veo-3.1-fast-generate-001 duration {"type":"integer","enum":[4,6,8],"default":8}

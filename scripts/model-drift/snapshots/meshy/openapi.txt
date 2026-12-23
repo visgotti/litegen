@@ -1,10 +1,13 @@
 {
-  "POST /v1/animations (application/json)": {
+  "POST /v2/animations (application/json)": {
     "properties": {
       "action_id": {
         "maximum": 32767,
         "minimum": 0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
       },
       "action_ids": {
         "items": {
@@ -19,9 +22,6 @@
       },
       "motion_task_id": {
         "format": "uuid",
-        "type": "string"
-      },
-      "name": {
         "type": "string"
       },
       "post_process": {
@@ -51,6 +51,7 @@
         ]
       },
       "rig_task_id": {
+        "format": "uuid",
         "type": "string"
       }
     },
@@ -59,7 +60,527 @@
     ],
     "type": "object"
   },
-  "POST /v1/rigging (application/json)": {
+  "POST /v2/image-to-3d (application/json)": {
+    "properties": {
+      "add_low_poly": {
+        "default": false,
+        "type": "boolean"
+      },
+      "ai_model": {
+        "default": "latest",
+        "enum": [
+          "latest",
+          "meshy-standard-latest",
+          "meshy-7.5",
+          "meshy-7.1",
+          "meshy-6",
+          "meshy-6-lite",
+          "meshy-t2.5",
+          "meshy-t2",
+          "meshy-t3-preview",
+          "meshy-smart-topology-latest",
+          null
+        ],
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "auto_polycount": {
+        "default": false,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "auto_size": {
+        "default": false,
+        "type": "boolean"
+      },
+      "decimation_mode": {
+        "enum": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "type": "integer"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "geometry_resolution": {
+        "default": "standard",
+        "enum": [
+          "standard",
+          "2k",
+          "4k",
+          null
+        ],
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "image_enhancement": {
+        "default": true,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "input_task_id": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "low_poly_detail": {
+        "default": "low",
+        "enum": [
+          "high",
+          "low"
+        ],
+        "type": "string"
+      },
+      "low_poly_target_formats": {
+        "default": [
+          "glb"
+        ],
+        "items": {
+          "enum": [
+            "glb",
+            "fbx",
+            "usdz"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "moderation": {
+        "default": false,
+        "type": "boolean"
+      },
+      "multi_view_thumbnails": {
+        "default": false,
+        "type": "boolean"
+      },
+      "origin_at": {
+        "default": "bottom",
+        "enum": [
+          "bottom",
+          "center"
+        ],
+        "type": "string"
+      },
+      "pose_mode": {
+        "enum": [
+          "a-pose",
+          "t-pose"
+        ],
+        "type": "string"
+      },
+      "remove_lighting": {
+        "default": true,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "save_pre_remeshed_model": {
+        "default": false,
+        "type": "boolean"
+      },
+      "should_remesh": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "should_texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "target_formats": {
+        "default": [
+          "glb"
+        ],
+        "items": {
+          "enum": [
+            "glb",
+            "obj",
+            "fbx",
+            "stl",
+            "usdz",
+            "3mf"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "target_polycount": {
+        "maximum": 300000,
+        "minimum": 100,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "texture_image_url": {
+        "type": "string"
+      },
+      "texture_model": {
+        "enum": [
+          "meshy-7",
+          "meshy-n1",
+          "meshy-6-lite"
+        ],
+        "type": "string"
+      },
+      "texture_prompt": {
+        "maxLength": 800,
+        "type": "string"
+      },
+      "texture_resolution": {
+        "default": "2k",
+        "enum": [
+          "2k",
+          "4k",
+          "8k",
+          null
+        ],
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "thumbnail_resolution": {
+        "default": 512,
+        "enum": [
+          512,
+          1024
+        ],
+        "type": "integer"
+      },
+      "topology": {
+        "enum": [
+          "triangle",
+          "quad"
+        ],
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "POST /v2/multi-image-to-3d (application/json)": {
+    "properties": {
+      "add_low_poly": {
+        "default": false,
+        "type": "boolean"
+      },
+      "ai_model": {
+        "default": "latest",
+        "enum": [
+          "latest",
+          "meshy-standard-latest",
+          "meshy-7.5",
+          "meshy-7.1",
+          "meshy-6",
+          "meshy-6-lite"
+        ],
+        "type": "string"
+      },
+      "auto_size": {
+        "default": false,
+        "type": "boolean"
+      },
+      "decimation_mode": {
+        "enum": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "type": "integer"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "geometry_resolution": {
+        "default": "standard",
+        "enum": [
+          "standard",
+          "2k",
+          "4k",
+          null
+        ],
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "image_enhancement": {
+        "default": true,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 4,
+        "minItems": 1,
+        "type": "array"
+      },
+      "input_task_id": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "low_poly_detail": {
+        "default": "low",
+        "enum": [
+          "high",
+          "low"
+        ],
+        "type": "string"
+      },
+      "low_poly_target_formats": {
+        "default": [
+          "glb"
+        ],
+        "items": {
+          "enum": [
+            "glb",
+            "fbx",
+            "usdz"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "moderation": {
+        "default": false,
+        "type": "boolean"
+      },
+      "multi_view_thumbnails": {
+        "default": false,
+        "type": "boolean"
+      },
+      "origin_at": {
+        "default": "bottom",
+        "enum": [
+          "bottom",
+          "center"
+        ],
+        "type": "string"
+      },
+      "pose_mode": {
+        "enum": [
+          "a-pose",
+          "t-pose"
+        ],
+        "type": "string"
+      },
+      "remove_lighting": {
+        "default": true,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "save_pre_remeshed_model": {
+        "default": false,
+        "type": "boolean"
+      },
+      "should_remesh": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "should_texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "target_formats": {
+        "default": [
+          "glb"
+        ],
+        "items": {
+          "enum": [
+            "glb",
+            "obj",
+            "fbx",
+            "stl",
+            "usdz",
+            "3mf"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "target_polycount": {
+        "default": 30000,
+        "maximum": 300000,
+        "minimum": 100,
+        "type": "integer"
+      },
+      "texture_image_url": {
+        "type": "string"
+      },
+      "texture_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 4,
+        "minItems": 1,
+        "type": "array"
+      },
+      "texture_model": {
+        "enum": [
+          "meshy-7",
+          "meshy-n1"
+        ],
+        "type": "string"
+      },
+      "texture_prompt": {
+        "maxLength": 800,
+        "type": "string"
+      },
+      "texture_resolution": {
+        "default": "2k",
+        "enum": [
+          "2k",
+          "4k",
+          "8k",
+          null
+        ],
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "thumbnail_resolution": {
+        "default": 512,
+        "enum": [
+          512,
+          1024
+        ],
+        "type": "integer"
+      },
+      "topology": {
+        "default": "triangle",
+        "enum": [
+          "triangle",
+          "quad"
+        ],
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "POST /v2/retexture (application/json)": {
+    "properties": {
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "input_task_id": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "model_url": {
+        "type": "string"
+      },
+      "multiview_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 4,
+        "minItems": 1,
+        "type": "array"
+      },
+      "remove_lighting": {
+        "default": true,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "target_formats": {
+        "default": [
+          "glb"
+        ],
+        "items": {
+          "enum": [
+            "glb",
+            "obj",
+            "fbx",
+            "stl",
+            "usdz",
+            "3mf"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "texture_image_url": {
+        "type": "string"
+      },
+      "texture_model": {
+        "enum": [
+          "meshy-7",
+          "meshy-n1",
+          "meshy-6-lite"
+        ],
+        "type": "string"
+      },
+      "texture_prompt": {
+        "maxLength": 800,
+        "type": "string"
+      },
+      "texture_resolution": {
+        "default": "2k",
+        "enum": [
+          "2k",
+          "4k",
+          "8k",
+          null
+        ],
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "thumbnail_resolution": {
+        "default": 512,
+        "enum": [
+          512,
+          1024
+        ],
+        "type": "integer"
+      },
+      "uv_mode": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "preserve",
+          "regenerate"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "texture_model"
+    ],
+    "type": "object"
+  },
+  "POST /v2/rigging (application/json)": {
     "properties": {
       "animation_type": {
         "default": "biped",
@@ -70,7 +591,6 @@
         "type": "string"
       },
       "height_meters": {
-        "default": 1.7,
         "format": "float",
         "minimum": 0,
         "type": "number"
@@ -80,16 +600,14 @@
         "type": "boolean"
       },
       "input_task_id": {
+        "format": "uuid",
         "type": "string"
       },
       "model_url": {
         "type": "string"
       },
-      "name": {
-        "type": "string"
-      },
       "skeleton_template": {
-        "default": "meshyrig",
+        "default": "mixamo",
         "enum": [
           "meshyrig",
           "mixamo",
@@ -102,14 +620,227 @@
           "daz_genesis9"
         ],
         "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "POST /v2/text-to-3d (application/json)": {
+    "properties": {
+      "add_low_poly": {
+        "default": false,
+        "type": "boolean"
+      },
+      "ai_model": {
+        "default": "latest",
+        "enum": [
+          "latest",
+          "meshy-7.5",
+          "meshy-7.1",
+          "meshy-6",
+          "meshy-6-lite",
+          "meshy-t2.5",
+          "meshy-t2",
+          "meshy-t3-preview",
+          "meshy-standard-latest",
+          "meshy-smart-topology-latest"
+        ],
+        "type": "string"
+      },
+      "alpha_thumbnail": {
+        "default": false,
+        "type": "boolean"
+      },
+      "auto_size": {
+        "default": false,
+        "type": "boolean"
+      },
+      "decimation_mode": {
+        "enum": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "type": "integer"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "geometry_resolution": {
+        "default": "standard",
+        "enum": [
+          "standard",
+          "2k",
+          "4k",
+          null
+        ],
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "low_poly_detail": {
+        "default": "low",
+        "enum": [
+          "high",
+          "low"
+        ],
+        "type": "string"
+      },
+      "low_poly_target_formats": {
+        "default": [
+          "glb"
+        ],
+        "items": {
+          "enum": [
+            "glb",
+            "fbx",
+            "usdz"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "mode": {
+        "deprecated": true,
+        "enum": [
+          "preview",
+          "refine"
+        ],
+        "type": "string"
+      },
+      "model_type": {
+        "deprecated": true,
+        "enum": [
+          "standard",
+          "smart-topology"
+        ],
+        "type": "string"
+      },
+      "moderation": {
+        "default": false,
+        "type": "boolean"
+      },
+      "origin_at": {
+        "default": "bottom",
+        "enum": [
+          "bottom",
+          "center"
+        ],
+        "type": "string"
+      },
+      "pose_mode": {
+        "enum": [
+          "a-pose",
+          "t-pose"
+        ],
+        "type": "string"
+      },
+      "preview_task_id": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 800,
+        "type": "string"
+      },
+      "remove_lighting": {
+        "default": true,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "should_remesh": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "should_texture": {
+        "default": true,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "target_formats": {
+        "default": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "items": {
+          "enum": [
+            "glb",
+            "obj",
+            "fbx",
+            "stl",
+            "usdz",
+            "3mf"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "target_polycount": {
+        "maximum": 300000,
+        "minimum": 100,
+        "type": [
+          "integer",
+          "null"
+        ]
       },
       "texture_image_url": {
-        "deprecated": true,
+        "type": "string"
+      },
+      "texture_model": {
+        "enum": [
+          "meshy-7",
+          "meshy-n1",
+          "meshy-6-lite"
+        ],
+        "type": "string"
+      },
+      "texture_prompt": {
+        "maxLength": 800,
+        "type": "string"
+      },
+      "texture_resolution": {
+        "default": "2k",
+        "enum": [
+          "2k",
+          "4k",
+          "8k",
+          null
+        ],
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "thumbnail_resolution": {
+        "default": 512,
+        "enum": [
+          512,
+          1024
+        ],
+        "type": "integer"
+      },
+      "topology": {
+        "enum": [
+          "triangle",
+          "quad"
+        ],
         "type": "string"
       }
     },
     "type": "object"
   }
 }
-/v1/animations
-/v1/rigging
+retexture:meshy-6-lite
+retexture:meshy-7
+retexture:meshy-n1

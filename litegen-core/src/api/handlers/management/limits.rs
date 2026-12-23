@@ -247,22 +247,10 @@ pub async fn list_limits(
 pub async fn my_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>) -> Response {
     let ctx = match ctx_of(ctx) { Ok(c) => c, Err(r) => return r };
     let store = match store(&state) { Ok(s) => s, Err(r) => return r };
-    let mut user_id = ctx.user.as_ref().map(|u| u.user_id.clone());
-    if user_id.is_none() {
-        if let Some(k) = ctx.key_id {
-            user_id = match state.db.get_api_key(&k).await {
-                Ok(k) => k.and_then(|k| k.owner_user_id),
-                Err(e) => return internal(&e.to_string()),
-            };
-        }
-    }
-    let mut wanted: Vec<(EntityType, String)> = Vec::new();
-    if let Some(k) = ctx.key_id { wanted.push((EntityType::Key, k.to_string())); }
-    if let Some(o) = &ctx.org_id {
-        wanted.push((EntityType::Org, o.clone()));
-        if let Some(u) = &user_id { wanted.push((EntityType::Member, member_entity_id(o, u))); }
-    }
-    if let Some(a) = &ctx.app_id { wanted.push((EntityType::App, a.clone())); }
+    let wanted = match crate::management::enforce::principals(&state, Some(&ctx), None).await {
+        Ok((_, principals)) => principals,
+        Err(e) => return internal(&e.to_string()),
+    };
     let mut data = Vec::new();
     for (t, id) in wanted {
         match load_current(store, t, &id).await {

@@ -1,0 +1,151 @@
+# black-forest-labs/flux-3.1-image
+served by POST /v1/models/black-forest-labs/flux-3.1-image/predictions (versionless): true
+disabled for predictions: false
+
+# price
+$0.03 per output image [image_output_count] when model variant equals quality, target resolution equals 1MP
+$0.042 per output image [image_output_count] when model variant equals quality, target resolution equals 2MP
+$0.06 per output image [image_output_count] when model variant equals quality, target resolution equals 4MP
+$0.13 per output image [image_output_count] when model variant equals quality, target resolution equals 8MP
+$0.203 per output image [image_output_count] when model variant equals quality, target resolution equals 12MP
+$0.28 per output image [image_output_count] when model variant equals quality, target resolution equals 16MP
+$0.015 per output image [image_output_count] when model variant equals fast, target resolution equals 1MP
+$0.024 per output image [image_output_count] when model variant equals fast, target resolution equals 2MP
+$0.04 per output image [image_output_count] when model variant equals fast, target resolution equals 4MP
+$0.066 per output image [image_output_count] when model variant equals fast, target resolution equals 8MP
+$0.089 per output image [image_output_count] when model variant equals fast, target resolution equals 12MP
+$0.11 per output image [image_output_count] when model variant equals fast, target resolution equals 16MP
+
+# input schema of the served version
+{
+  "POST /predictions (application/json)": {
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "input": {
+        "properties": {
+          "aspect_ratio": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "match_first_image",
+              "21:9",
+              "2:1",
+              "16:9",
+              "3:2",
+              "7:5",
+              "4:3",
+              "5:4",
+              "1:1",
+              "4:5",
+              "3:4",
+              "5:7",
+              "2:3",
+              "9:16",
+              "1:2",
+              "9:21"
+            ],
+            "type": "string"
+          },
+          "bounding_boxes": {
+            "nullable": true,
+            "type": "string"
+          },
+          "grounding": {
+            "default": "off",
+            "enum": [
+              "off",
+              "auto",
+              "force"
+            ],
+            "type": "string"
+          },
+          "height": {
+            "maximum": 16384,
+            "minimum": 177,
+            "nullable": true,
+            "type": "integer"
+          },
+          "images": {
+            "default": [],
+            "items": {
+              "format": "uri",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mask": {
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "mode": {
+            "default": "quality",
+            "enum": [
+              "quality",
+              "fast"
+            ],
+            "type": "string"
+          },
+          "output_format": {
+            "default": "webp",
+            "enum": [
+              "webp",
+              "jpg",
+              "png"
+            ],
+            "type": "string"
+          },
+          "output_quality": {
+            "default": 80,
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "resolution": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "match_first_image",
+              "1MP",
+              "2MP",
+              "4MP",
+              "8MP",
+              "12MP",
+              "16MP",
+              "1k",
+              "2k",
+              "4k",
+              "hd",
+              "fhd",
+              "qhd",
+              "uhd"
+            ],
+            "type": "string"
+          },
+          "safety_tolerance": {
+            "default": 2,
+            "maximum": 4,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "width": {
+            "maximum": 16384,
+            "minimum": 177,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      }
+    },
+    "type": "object"
+  }
+}

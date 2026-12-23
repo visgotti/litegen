@@ -7,12 +7,12 @@ models:
     provider: recraft
     media_type: image
     display_name: Recraft V3
-    description: Recraft V3 raster image generation.
+    description: Recraft V3 raster image generation, from text or from an image and a prompt.
     docs_url: https://www.recraft.ai/docs/api-reference/endpoints#generate-image
-    # "| V3 | $0.04 | $0.08 | — | — |" (Model | Raster | Vector | …): raster $0.04.
-    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-11-09)
+    # "| V3 | \$0.04 | 40 |"; image to image "| Image to image | \$0.04 | 40 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.04 }
-    capabilities: { text_to_image: true }
+    capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 1000 }
     params:
       # PixelGenie L16, a hint: controls.colors, "An array of preferable colors", at most 10.
@@ -27,6 +27,13 @@ models:
         label: Aspect ratio
         description: Sent as Recraft's size in w:h form; an exact size wins.
       negative_prompt: { kind: string, max_length: 1000 }
+      # Image to image (an `init` image, `POST /v1/images/imageToImage`): "How
+      # much the result differs from the original, from `0` to `1`. `0` is
+      # almost identical, `1` is the least similar." Recraft requires it, and
+      # litegen sends 0.5 when none is asked. The result keeps the image's
+      # shape: there is no `size` there (recraft.rs refuses one).
+      # @see https://www.recraft.ai/docs/api-reference/tools/image-to-image.md (2026-12-23)
+      strength: { kind: float, min: 0.0, max: 1.0, default: 0.5 }
       style:
         kind: string
         # No icon: "`icon` — V2 models only" is the base `style` of the Create
@@ -52,23 +59,31 @@ models:
         single_word_text: true
         label: Text layout
         description: Words to render, one per box, as fractions of the canvas.
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
     # No substyle: Generate has no such field (endpoints.md, 2026-10-30).
-    extra_allowlist: [style_id, controls]
+    extra_allowlist: [style_id, controls, zdr]
     extra_params:
       # From Recraft's OpenAPI (drift snapshot recraft/openapi.txt: a uuid); controls (an object) stays untyped.
       style_id: { kind: string }
-    tags: [text-to-image]
+      # Zero data retention: "`true` turns it on for this request."
+      zdr: { kind: bool }
+    tags: [text-to-image, image-to-image]
 
   - id: recraft/recraftv3_vector
     provider: recraft
     media_type: image
     display_name: Recraft V3 Vector
-    description: Recraft V3 vector (SVG) image generation.
+    description: Recraft V3 vector (SVG) image generation, from text or from an image and a prompt.
     docs_url: https://www.recraft.ai/docs/api-reference/endpoints#generate-image
-    # "| V3 | $0.04 | $0.08 | — | — |" (Model | Raster | Vector | …): vector $0.08.
-    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-11-09)
+    # "| V3 Vector | \$0.08 | 80 |"; image to image "| Image to image | \$0.08 | 80 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.08 }
-    capabilities: { text_to_image: true }
+    capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 1000 }
     params:
       # PixelGenie L16, a hint: controls.colors, "An array of preferable colors", at most 10.
@@ -83,6 +98,13 @@ models:
         label: Aspect ratio
         description: Sent as Recraft's size in w:h form; an exact size wins.
       negative_prompt: { kind: string, max_length: 1000 }
+      # Image to image (an `init` image, `POST /v1/images/imageToImage`): "How
+      # much the result differs from the original, from `0` to `1`. `0` is
+      # almost identical, `1` is the least similar." Recraft requires it, and
+      # litegen sends 0.5 when none is asked. The result keeps the image's
+      # shape: there is no `size` there (recraft.rs refuses one).
+      # @see https://www.recraft.ai/docs/api-reference/tools/image-to-image.md (2026-12-23)
+      strength: { kind: float, min: 0.0, max: 1.0, default: 0.5 }
       style:
         kind: string
         # No icon: "`icon` — V2 models only" is the base `style` of the Create
@@ -104,12 +126,20 @@ models:
         single_word_text: true
         label: Text layout
         description: Words to render, one per box, as fractions of the canvas.
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
     # No substyle: Generate has no such field (endpoints.md, 2026-10-30).
-    extra_allowlist: [style_id, controls]
+    extra_allowlist: [style_id, controls, zdr]
     extra_params:
       # From Recraft's OpenAPI (drift snapshot recraft/openapi.txt: a uuid); controls (an object) stays untyped.
       style_id: { kind: string }
-    tags: [text-to-image, vector]
+      # Zero data retention: "`true` turns it on for this request."
+      zdr: { kind: bool }
+    tags: [text-to-image, image-to-image, vector]
 
   - id: recraft/recraftv2
     provider: recraft
@@ -117,8 +147,8 @@ models:
     display_name: Recraft V2
     description: Recraft V2 raster image generation.
     docs_url: https://www.recraft.ai/docs/api-reference/endpoints#generate-image
-    # "| V2 | $0.022 | $0.044 | — | — |" (Model | Raster | Vector | …): raster $0.022.
-    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-11-09)
+    # "| V2 | \$0.022 | 22 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.022 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 1000 }
@@ -148,10 +178,12 @@ models:
         # the OpenAPI enum's 1707x1024 is not in it (2026-11-03).
         values: [[1024,1024],[1365,1024],[1024,1365],[1536,1024],[1024,1536],[1024,1280],[1280,1024],[1024,1707],[1434,1024],[1024,1434],[1024,2048],[2048,1024],[1820,1024],[1024,1820]]
     # No substyle: Generate has no such field (endpoints.md, 2026-10-30).
-    extra_allowlist: [style_id, controls]
+    extra_allowlist: [style_id, controls, zdr]
     extra_params:
       # From Recraft's OpenAPI (drift snapshot recraft/openapi.txt: a uuid); controls (an object) stays untyped.
       style_id: { kind: string }
+      # Zero data retention: "`true` turns it on for this request."
+      zdr: { kind: bool }
     tags: [text-to-image]
 
   - id: recraft/recraftv4_1
@@ -186,70 +218,21 @@ models:
         mode: enum
         # V4 / V4.1 sizes: https://www.recraft.ai/docs/api-reference/appendix.md
         values: [[1024,1024],[1536,768],[768,1536],[1280,832],[832,1280],[1216,896],[896,1216],[1152,896],[896,1152],[832,1344],[1280,896],[896,1280],[1344,768],[768,1344]]
-    extra_allowlist: [style_id, controls]
+    extra_allowlist: [style_id, style_match, controls, zdr]
     extra_params:
       # From Recraft's OpenAPI (drift snapshot recraft/openapi.txt: a uuid); controls (an object) stays untyped.
       style_id: { kind: string }
+      # "`flexible` (default) keeps the look of the references and lets the prompt lead. `precise` follows them more closely."
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      # Zero data retention: "`true` turns it on for this request."
+      zdr: { kind: bool }
     tags: [text-to-image]
 
-  # Recraft V4.1 Flash (new 2026-11-03): "The fastest and cheapest Recraft
-  # API model … Raster only, no styles" — `model: recraftv4_1_flash` on POST
-  # /v1/images/generations, the V4.1 1K size table, `random_seed` and
-  # `controls.colors`; "Not supported by Flash: `style`, `style_id`,
-  # `style_match`, style references, `negative_prompt`, and `text_layout`";
-  # "Image to image, create style | No"; raster as WebP or PNG (litegen asks
-  # for png, as for every raster model).
-  # @see https://www.recraft.ai/docs/api-reference/models/recraft-v4-1-flash.md (2026-11-03)
-  #
-  # Replaced, 2026-11-16: the release history reads "| November 2026 | [V4.1
-  # Flash V2](…) | Replaced V4.1 Flash: about 1.1 seconds and \$0.007 per image,
-  # better with text in images and fine details |", the old model page answers
-  # 307 to the Flash V2 page, and neither the alias list nor the OpenAPI names
-  # `recraftv4_1_flash` any more (the drift run reports it missing). Recraft
-  # gives no shutdown date, so the row stays, deprecated, until the vendor
-  # refuses the id; Recraft's release month is the only date it publishes.
-  # @see https://www.recraft.ai/docs/api-reference/models.md (2026-11-16)
-  - id: recraft/recraftv4_1_flash
-    provider: recraft
-    media_type: image
-    display_name: Recraft V4.1 Flash
-    description: "DEPRECATED: Recraft replaced V4.1 Flash with V4.1 Flash V2 (November 2026);
-      migrate to recraft/recraftv4_1_flash_v2. Recraft V4.1 Flash — fast, low-cost raster
-      image generation (no styles)."
-    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-1-flash
-    deprecated_at: 2026-11-16
-    replaced_by: recraft/recraftv4_1_flash_v2
-    # "| [V4.1 Flash](…) | $0.007 | — | — | — |" (raster, per image).
-    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-11-03)
-    pricing: { base_cost_usd: 0.007 }
-    capabilities: { text_to_image: true }
-    # "What to generate. Up to 10,000 characters."
-    prompt: { required: true, max_length: 10000 }
-    params:
-      # PixelGenie L16, a hint: controls.colors, "Preferred colors", at most 10.
-      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
-      # "`random_seed` | integer | Seed for reproducible results."
-      seed: { kind: seed, min: 0, max: 4294967294 }
-      # "Aspect ratio (`1:1`, `16:9`, `3:4`, ...) or exact size" — sent as
-      # `size`; an exact `size` the caller also sends wins.
-      # @see https://www.recraft.ai/docs/api-reference/appendix.md (2026-11-03)
-      aspect_ratio:
-        kind: aspect_ratio
-        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
-        label: Aspect ratio
-        description: Sent as Recraft's size in w:h form; an exact size wins.
-      size:
-        kind: size
-        mode: enum
-        # "1K models: recraftv4_1, recraftv4_1_utility, recraftv4_1_flash": the V4.1 sizes.
-        values: [[1024,1024],[1536,768],[768,1536],[1280,832],[832,1280],[1216,896],[896,1216],[1152,896],[896,1152],[832,1344],[1280,896],[896,1280],[1344,768],[768,1344]]
-    extra_allowlist: [controls]
-    tags: [text-to-image, fast]
-
-  # Recraft V4.1 Flash V2 (carried 2026-11-16), the successor of V4.1 Flash:
+  # Recraft V4.1 Flash V2 (carried 2026-11-16), the successor of V4.1 Flash
+  # (retired 2026-12-23: Recraft dropped its id from the models list):
   # "The fastest and cheapest Recraft API model: about 1.1 seconds and $0.007
   # per image, with quality close to V4.1. Raster only, no styles."; `model`
-  # value `recraftv4\_1\_flash\_v2`, "1K | raster, WebP or PNG". The same
+  # value `recraftv4\_1\_flash\_v2`, 1K and "raster, WebP or PNG". The same
   # contract as V4.1 Flash: "`prompt` | string, **required** | What to
   # generate. Up to 10,000 characters.", `size` an "Aspect ratio (`1:1`,
   # `16:9`, `3:4`, ...) or exact size", "`random_seed` | integer | Seed for
@@ -258,15 +241,15 @@ models:
   # style references, `negative_prompt`, and `text_layout`."; "| Image to
   # image, create style | No |". image/recraft.rs sends the id's suffix as
   # `model` unchanged.
-  # @see https://www.recraft.ai/docs/api-reference/models/recraft-v4-1-flash-v2.md (2026-11-16)
+  # @see https://www.recraft.ai/docs/api-reference/models/recraft-v4-1-flash-v2.md (2026-12-23)
   - id: recraft/recraftv4_1_flash_v2
     provider: recraft
     media_type: image
     display_name: Recraft V4.1 Flash V2
     description: Recraft V4.1 Flash V2 — Recraft's fastest, cheapest raster image generation (no styles); replaces V4.1 Flash.
     docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-1-flash-v2
-    # "| [V4.1 Flash V2](…) | \$0.007 | — | — | — |" (raster, per image).
-    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-11-16)
+    # "| V4.1 Flash V2 | \$0.007 | 7 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.007 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -284,9 +267,11 @@ models:
       size:
         kind: size
         mode: enum
-        # "1K | raster": the V4.1 sizes, as on V4.1 Flash.
+        # The Appendix's 1K column, as on recraft/recraftv4_1.
         values: [[1024,1024],[1536,768],[768,1536],[1280,832],[832,1280],[1216,896],[896,1216],[1152,896],[896,1152],[832,1344],[1280,896],[896,1280],[1344,768],[768,1344]]
-    extra_allowlist: [controls]
+    extra_allowlist: [controls, zdr]
+    extra_params:
+      zdr: { kind: bool }
     tags: [text-to-image, fast]
 
   - id: recraft/recraftv4_1_pro
@@ -321,10 +306,14 @@ models:
         mode: enum
         # V4 Pro / V4.1 Pro (2K) sizes: https://www.recraft.ai/docs/api-reference/appendix.md
         values: [[2048,2048],[3072,1536],[1536,3072],[2560,1664],[1664,2560],[2432,1792],[1792,2432],[2304,1792],[1792,2304],[1664,2688],[2560,1792],[1792,2560],[2688,1536],[1536,2688]]
-    extra_allowlist: [style_id, controls]
+    extra_allowlist: [style_id, style_match, controls, zdr]
     extra_params:
       # From Recraft's OpenAPI (drift snapshot recraft/openapi.txt: a uuid); controls (an object) stays untyped.
       style_id: { kind: string }
+      # "`flexible` (default) keeps the look of the references and lets the prompt lead. `precise` follows them more closely."
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      # Zero data retention: "`true` turns it on for this request."
+      zdr: { kind: bool }
     tags: [text-to-image]
 
   # ─── Vector (SVG) models (added 2026-09-11, model-drift) ───────────────────
@@ -361,10 +350,14 @@ models:
         allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
         label: Aspect ratio
         description: Sent as Recraft's size in w:h form; an exact size wins.
-    extra_allowlist: [style_id, controls]
+    extra_allowlist: [style_id, style_match, controls, zdr]
     extra_params:
       # From Recraft's OpenAPI (drift snapshot recraft/openapi.txt: a uuid); controls (an object) stays untyped.
       style_id: { kind: string }
+      # "`flexible` (default) keeps the look of the references and lets the prompt lead. `precise` follows them more closely."
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      # Zero data retention: "`true` turns it on for this request."
+      zdr: { kind: bool }
     tags: [text-to-image, vector]
 
   - id: recraft/recraftv4_1_pro_vector
@@ -391,10 +384,14 @@ models:
         allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
         label: Aspect ratio
         description: Sent as Recraft's size in w:h form; an exact size wins.
-    extra_allowlist: [style_id, controls]
+    extra_allowlist: [style_id, style_match, controls, zdr]
     extra_params:
       # From Recraft's OpenAPI (drift snapshot recraft/openapi.txt: a uuid); controls (an object) stays untyped.
       style_id: { kind: string }
+      # "`flexible` (default) keeps the look of the references and lets the prompt lead. `precise` follows them more closely."
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      # Zero data retention: "`true` turns it on for this request."
+      zdr: { kind: bool }
     tags: [text-to-image, vector]
 
   - id: recraft/recraftv2_vector
@@ -430,11 +427,420 @@ models:
         enum_values: ["Vector art", "Line art", "Linocut", "Cartoon", "Flat 2.0", "Color blobs", "Vector Kawaii", "Doodle Line art", "Seamless Vector", "Engraving", "Icon", "Outline", "Pictogram", "Colored outline", "Doodle", "Colored shape", "Gradient outline", "Offset doodle", "Gradient shape", "Broken line", "Offset fill"]
         default: "Vector art"
     # No text_layout ("V3 models only").
-    extra_allowlist: [style_id, controls]
+    extra_allowlist: [style_id, controls, zdr]
     extra_params:
       # From Recraft's OpenAPI (drift snapshot recraft/openapi.txt: a uuid); controls (an object) stays untyped.
       style_id: { kind: string }
+      # Zero data retention: "`true` turns it on for this request."
+      zdr: { kind: bool }
     tags: [text-to-image, vector]
+
+  # ─── Recraft V4 (carried 2026-12-23) ───────────────────────────────────────
+  # "Recraft V4, released in February 2026, is a ground-up rebuild of the
+  # Recraft model line, focused on design taste, prompt accuracy, and output
+  # quality at any size." The V4.1 request (image/recraft.rs sends the id's
+  # suffix as `model`): "Not supported by V4: `negative_prompt`, `style`
+  # (curated styles), `text_layout`, and the `artistic_level` and `no_text`
+  # controls."
+  # @see https://www.recraft.ai/docs/api-reference/models/recraft-v4.md (2026-12-23)
+  # @see https://www.recraft.ai/docs/api-reference/appendix.md (2026-12-23)
+  - id: recraft/recraftv4
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4
+    description: Recraft V4 raster image generation.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4
+    # "| V4 | \$0.04 | 40 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+      size:
+        kind: size
+        mode: enum
+        # The Appendix's 1K column.
+        values: [[1024,1024],[1536,768],[768,1536],[1280,832],[832,1280],[1216,896],[896,1216],[1152,896],[896,1152],[832,1344],[1280,896],[896,1280],[1344,768],[768,1344]]
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image]
+
+  - id: recraft/recraftv4_vector
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4 Vector
+    description: Recraft V4 vector (SVG) image generation.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4
+    # "| V4 Vector | \$0.08 | 80 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.08 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image, vector]
+
+  - id: recraft/recraftv4_pro
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4 Pro
+    description: Recraft V4 Pro raster image generation at 2K.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4
+    # "| V4 Pro | \$0.25 | 250 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.25 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+      size:
+        kind: size
+        mode: enum
+        # The Appendix's 2K column.
+        values: [[2048,2048],[3072,1536],[1536,3072],[2560,1664],[1664,2560],[2432,1792],[1792,2432],[2304,1792],[1792,2304],[1664,2688],[2560,1792],[1792,2560],[2688,1536],[1536,2688]]
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image]
+
+  - id: recraft/recraftv4_pro_vector
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4 Pro Vector
+    description: Recraft V4 Pro vector (SVG) image generation.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4
+    # "| V4 Pro Vector | \$0.30 | 300 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.30 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image, vector]
+
+  # ─── Recraft V4.1 Utility (carried 2026-12-23) ─────────────────────────────
+  # "**Utility** variants trade the main line's artistic point of view for
+  # predictability: flat lighting, front-facing composition, simple scenes. Use
+  # them for mockups and product listing photos." V4.1's own request and prices.
+  # @see https://www.recraft.ai/docs/api-reference/models/recraft-v4-1.md (2026-12-23)
+  - id: recraft/recraftv4_1_utility
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4.1 Utility
+    description: Recraft V4.1 Utility raster image generation — predictable, flat-lit product and mockup images.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-1
+    # "| V4.1 Utility | \$0.035 | 35 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.035 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+      size:
+        kind: size
+        mode: enum
+        # The Appendix's 1K column.
+        values: [[1024,1024],[1536,768],[768,1536],[1280,832],[832,1280],[1216,896],[896,1216],[1152,896],[896,1152],[832,1344],[1280,896],[896,1280],[1344,768],[768,1344]]
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image]
+
+  - id: recraft/recraftv4_1_utility_vector
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4.1 Utility Vector
+    description: Recraft V4.1 Utility vector (SVG) image generation — predictable, simple compositions.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-1
+    # "| V4.1 Utility Vector | \$0.08 | 80 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.08 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image, vector]
+
+  - id: recraft/recraftv4_1_utility_pro
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4.1 Utility Pro
+    description: Recraft V4.1 Utility Pro raster image generation at 2K — predictable, flat-lit product and mockup images.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-1
+    # "| V4.1 Utility Pro | \$0.21 | 210 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.21 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+      size:
+        kind: size
+        mode: enum
+        # The Appendix's 2K column.
+        values: [[2048,2048],[3072,1536],[1536,3072],[2560,1664],[1664,2560],[2432,1792],[1792,2432],[2304,1792],[1792,2304],[1664,2688],[2560,1792],[1792,2560],[2688,1536],[1536,2688]]
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image]
+
+  - id: recraft/recraftv4_1_utility_pro_vector
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4.1 Utility Pro Vector
+    description: Recraft V4.1 Utility Pro vector (SVG) image generation — predictable, simple compositions.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-1
+    # "| V4.1 Utility Pro Vector | \$0.30 | 300 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.30 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image, vector]
+
+  # ─── Recraft V4 Styles (carried 2026-12-23) ────────────────────────────────
+  # "You define a style from one to ten reference images, and every generation
+  # holds to its rendering technique, color, texture, and composition." "V4
+  # Styles models **always** require a style: pass `style_reference_urls` (or
+  # uploaded `style_references`) or a `style_id`. A request with neither is
+  # rejected." The references go as `style_reference_urls` data URLs, "1 to 10
+  # URLs or data URLs of reference images (PNG, JPG, WEBP). Use this **or**
+  # `style_id`."; the adapter refuses both and neither. `zdr` "Can't be combined
+  # with style references" either.
+  # @see https://www.recraft.ai/docs/api-reference/models/recraft-v4-styles.md (2026-12-23)
+  # @see https://www.recraft.ai/docs/api-reference/endpoints.md (2026-12-23)
+  - id: recraft/recraftv4_styles
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4 Styles
+    description: Recraft V4 Styles raster image generation in the style of 1–10 reference images, or of a style_id.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-styles
+    # "| V4 Styles | \$0.035 | 35 |"; "Generating with style references also creates a
+    # style, which adds \$0.005 per request."
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.035
+      variable_pricing:
+        - { when: { references: { gte: 1 } }, add_usd: 0.005 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+      size:
+        kind: size
+        mode: enum
+        # The Appendix's 1K column.
+        values: [[1024,1024],[1536,768],[768,1536],[1280,832],[832,1280],[1216,896],[896,1216],[1152,896],[896,1152],[832,1344],[1280,896],[896,1280],[1344,768],[768,1344]]
+    ref_inputs:
+      max_total: 10
+      default_role: style
+      provider_format: { form: base64 }
+      roles:
+        style: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image, styled]
+
+  - id: recraft/recraftv4_styles_vector
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4 Styles Vector
+    description: Recraft V4 Styles vector (SVG) image generation in the style of 1–10 reference images, or of a style_id.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-styles
+    # "| V4 Styles Vector | \$0.05 | 50 |"; "Generating with style references also creates a
+    # style, which adds \$0.005 per request."
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.05
+      variable_pricing:
+        - { when: { references: { gte: 1 } }, add_usd: 0.005 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+    ref_inputs:
+      max_total: 10
+      default_role: style
+      provider_format: { form: base64 }
+      roles:
+        style: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image, styled, vector]
+
+  - id: recraft/recraftv4_styles_pro
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4 Styles Pro
+    description: Recraft V4 Styles Pro raster image generation at 2K in the style of 1–10 reference images, or of a style_id.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-styles
+    # "| V4 Styles Pro | \$0.10 | 100 |"; "Generating with style references also creates a
+    # style, which adds \$0.005 per request."
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.10
+      variable_pricing:
+        - { when: { references: { gte: 1 } }, add_usd: 0.005 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+      size:
+        kind: size
+        mode: enum
+        # The Appendix's 2K column.
+        values: [[2048,2048],[3072,1536],[1536,3072],[2560,1664],[1664,2560],[2432,1792],[1792,2432],[2304,1792],[1792,2304],[1664,2688],[2560,1792],[1792,2560],[2688,1536],[1536,2688]]
+    ref_inputs:
+      max_total: 10
+      default_role: style
+      provider_format: { form: base64 }
+      roles:
+        style: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image, styled]
+
+  - id: recraft/recraftv4_styles_pro_vector
+    provider: recraft
+    media_type: image
+    display_name: Recraft V4 Styles Pro Vector
+    description: Recraft V4 Styles Pro vector (SVG) image generation in the style of 1–10 reference images, or of a style_id.
+    docs_url: https://www.recraft.ai/docs/api-reference/models/recraft-v4-styles
+    # "| V4 Styles Pro Vector | \$0.12 | 120 |"; "Generating with style references also creates a
+    # style, which adds \$0.005 per request."
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.12
+      variable_pricing:
+        - { when: { references: { gte: 1 } }, add_usd: 0.005 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (Recraft's controls.colors)." }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        label: Aspect ratio
+        description: Sent as Recraft's size in w:h form; an exact size wins.
+    ref_inputs:
+      max_total: 10
+      default_role: style
+      provider_format: { form: base64 }
+      roles:
+        style: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [style_id, style_match, controls, zdr]
+    extra_params:
+      style_id: { kind: string }
+      style_match: { kind: string, enum_values: ["flexible", "precise"] }
+      zdr: { kind: bool }
+    tags: [text-to-image, styled, vector]
 
   # PixelGenie L8. POST /v1/images/removeBackground: image_url (JSON) or file
   # (multipart); response_format url | b64_json | multipart; image_format webp
@@ -464,7 +870,9 @@ models:
       provider_format: { form: multipart, field_map: { init: file } }
       roles:
         init: { required: true, min_count: 1, max_count: 1 }
-    extra_allowlist: []
+    extra_allowlist: [zdr]
+    extra_params:
+      zdr: { kind: bool }
     tags: [background-removal]
 
   # PixelGenie 3D doc §4 (P2), task background_swap. POST
@@ -497,8 +905,336 @@ models:
       provider_format: { form: multipart, field_map: { init: image } }
       roles:
         init: { required: true, min_count: 1, max_count: 1 }
-    extra_allowlist: [style]
+    extra_allowlist: [style, zdr]
     extra_params:
       # From Recraft's OpenAPI (drift snapshot recraft/openapi.txt: a string).
       style: { kind: string }
+      zdr: { kind: bool }
     tags: [image-to-image, background-swap]
+
+  # ─── Recraft's image tools (carried 2026-12-23) ────────────────────────────
+  # Each is its own endpoint, `POST /v1/images/{tool}`. litegen sends JSON with
+  # the image as a data URL in `image_url` (and the mask in `mask_url`), which
+  # "Every endpoint that takes an image (or mask) as input accepts"; asks for
+  # base64, PNG unless webp is asked ("`webp` (lossless) or `png`"), and reads
+  # `data[0]` or the one `image` a tool answers. Input images: "under 20 MB, up
+  # to 16 MP, with sides between 256 and 4096 px" (32 for the crisp upscale).
+  # Not carried: Enhance prompt (text), Explore (a workflow), and the vector
+  # twins of the V3 tools (litegen asks for raster).
+  # @see https://www.recraft.ai/docs/api-reference/image-inputs-and-results.md (2026-12-23)
+  # @see https://www.recraft.ai/docs/api-reference/tools/inpainting.md (2026-12-23)
+
+  # `POST /v1/images/inpaint`: "Pure white pixels (`255`) are regenerated and
+  # pure black pixels (`0`) stay unchanged. Every pixel must be one of the two."
+  # (litegen binarizes the mask); `model` "`recraftv3` (raster) or
+  # `recraftv3_vector` (SVG). Other models don't support inpainting."
+  # @see https://www.recraft.ai/docs/api-reference/tools/inpainting.md (2026-12-23)
+  - id: recraft/inpaint
+    provider: recraft
+    media_type: image
+    display_name: Recraft Inpaint
+    description: Recraft V3 inpainting — redraws what the mask covers from the prompt and keeps the rest.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/inpainting
+    # "| Inpainting | \$0.04 | 40 |" (raster).
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    # "What to draw in the white area of the mask. Up to 1,000 characters."
+    # @see https://www.recraft.ai/docs/api-reference/tools/inpainting.md (2026-12-23)
+    prompt: { required: true, max_length: 1000 }
+    params:
+      negative_prompt: { kind: string, max_length: 1000 }
+      output_format: { kind: string, enum_values: [png, webp], default: png }
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to redraw, sent drawn as the mask." }
+    ref_inputs:
+      max_total: 2
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: [style, style_id, controls, zdr]
+    extra_params:
+      # `style` "A curated style for the new content. V3 styles only."; `style_id` a UUID; controls (an object) stays untyped.
+      style: { kind: string }
+      style_id: { kind: string }
+      zdr: { kind: bool }
+    tags: [image-to-image, inpainting]
+
+  # `POST /v1/images/generateBackground` "works like replace background, but
+  # you mark the background with a mask instead of letting the model find it."
+  # @see https://www.recraft.ai/docs/api-reference/tools/background.md (2026-12-23)
+  - id: recraft/generate-background
+    provider: recraft
+    media_type: image
+    display_name: Recraft Generate Background
+    description: Recraft V3's Generate Background — draws a new background from the prompt in the area a mask marks.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/background#generate-background
+    # "| Generate background | \$0.04 | 40 |" (raster).
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    prompt: { required: true, max_length: 1000 }
+    params:
+      negative_prompt: { kind: string, max_length: 1000 }
+      output_format: { kind: string, enum_values: [png, webp], default: png }
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to redraw, sent drawn as the mask." }
+    ref_inputs:
+      max_total: 2
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: [style, style_id, controls, zdr]
+    extra_params:
+      # As on recraft/inpaint.
+      style: { kind: string }
+      style_id: { kind: string }
+      zdr: { kind: bool }
+    tags: [image-to-image, inpainting, background-swap]
+
+  # `POST /v1/images/outpaint`: `expand_left`, `expand_right`, `expand_top`,
+  # `expand_bottom` "Pixels to add on each side, from 0 to 4096. Can't be
+  # combined with `size`." (litegen's `expand`; its `size` and
+  # `zoom_out_percentage` are not offered). "The result must not exceed 4096 px
+  # on either side."
+  # @see https://www.recraft.ai/docs/api-reference/tools/outpainting.md (2026-12-23)
+  - id: recraft/outpaint
+    provider: recraft
+    media_type: image
+    display_name: Recraft Outpaint
+    description: Recraft V3 outpainting — grows an image on any side and draws the new area from the prompt.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/outpainting
+    # "| Outpainting, raster / vector | \$0.04 / \$0.08 | 40 / 80 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { image_to_image: true }
+    # "What to draw in the new area. Up to 1,000 characters."
+    # @see https://www.recraft.ai/docs/api-reference/tools/outpainting.md (2026-12-23)
+    prompt: { required: true, max_length: 1000 }
+    params:
+      negative_prompt: { kind: string, max_length: 1000 }
+      output_format: { kind: string, enum_values: [png, webp], default: png }
+      expand:
+        kind: expand
+        max_px: 4096
+        # Required: the endpoint needs a side to grow, and recraft.rs refuses a
+        # request without one.
+        required: true
+        label: Expand
+        description: Pixels to add to each side (Recraft's expand_left, expand_top, expand_right, expand_bottom).
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [style, style_id, controls, zdr]
+    extra_params:
+      # As on recraft/inpaint.
+      style: { kind: string }
+      style_id: { kind: string }
+      zdr: { kind: bool }
+    tags: [image-to-image, outpainting]
+
+  # `POST /v1/images/eraseRegion`: "White pixels (`255`) mark the area to erase,
+  # black pixels (`0`) stay as they are." It takes no prompt or model.
+  # @see https://www.recraft.ai/docs/api-reference/tools/erase-region.md (2026-12-23)
+  - id: recraft/erase-region
+    provider: recraft
+    media_type: image
+    display_name: Recraft Erase Region
+    description: Recraft's Erase Region — removes what a mask covers and fills in behind it.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/erase-region
+    # "| Erase region | \$0.002 | 2 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.002 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_format: { kind: string, enum_values: [png, webp], default: png }
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to erase, sent drawn as the mask." }
+    ref_inputs:
+      max_total: 2
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: [zdr]
+    extra_params:
+      zdr: { kind: bool }
+    tags: [image-to-image, inpainting]
+
+  # `POST /v1/images/vectorize`, `version` "`v1` (default): the standard
+  # vectorizer. `v1_pro`: Vectorizer Pro, cleaner SVGs with smooth curves,
+  # straight lines and sharp corners"; `shape_stacking` "`hierarchical`: shapes
+  # are layered, lower shapes stay whole and are partly covered by the ones
+  # above. `cut_out`: shapes don't overlap".
+  # @see https://www.recraft.ai/docs/api-reference/tools/vectorize.md (2026-12-23)
+  - id: recraft/vectorize
+    provider: recraft
+    media_type: image
+    display_name: Recraft Vectorize
+    description: Recraft's vectorizer — turns a raster image into an editable SVG.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/vectorize
+    # "| Vectorization | \$0.01 | 10 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.01 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params: {}
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [shape_stacking, zdr]
+    extra_params:
+      shape_stacking: { kind: string, enum_values: ["hierarchical", "cut_out"], default: "hierarchical" }
+      zdr: { kind: bool }
+    tags: [image-to-image, vector]
+
+  - id: recraft/vectorize-pro
+    provider: recraft
+    media_type: image
+    display_name: Recraft Vectorizer Pro
+    description: Recraft's Vectorizer Pro — turns a raster image into a cleaner SVG, with smooth curves, straight lines and sharp corners.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/vectorize
+    # "| Vectorize image (Vectorizer Pro) | \$0.04 | 40 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params: {}
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [shape_stacking, zdr]
+    extra_params:
+      # As on recraft/vectorize.
+      shape_stacking: { kind: string, enum_values: ["hierarchical", "cut_out"], default: "hierarchical" }
+      zdr: { kind: bool }
+    tags: [image-to-image, vector]
+
+  # `POST /v1/images/crispUpscale` and `…/creativeUpscale`: "Both endpoints take
+  # the same parameters. Only the input limits differ."
+  # @see https://www.recraft.ai/docs/api-reference/tools/upscale.md (2026-12-23)
+  - id: recraft/upscale-crisp
+    provider: recraft
+    media_type: image
+    display_name: Recraft Crisp Upscale
+    description: Recraft's Crisp Upscale — enlarges an image, keeping its detail crisp.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/upscale
+    # "| Crisp upscale | \$0.004 | 4 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.004 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_format: { kind: string, enum_values: [png, webp], default: png }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [zdr]
+    extra_params:
+      zdr: { kind: bool }
+    tags: [image-to-image, upscale]
+
+  - id: recraft/upscale-creative
+    provider: recraft
+    media_type: image
+    display_name: Recraft Creative Upscale
+    description: Recraft's Creative Upscale — enlarges an image, adding detail.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/upscale#creative-upscale
+    # "| Creative upscale | \$0.25 | 250 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.25 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_format: { kind: string, enum_values: [png, webp], default: png }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [zdr]
+    extra_params:
+      zdr: { kind: bool }
+    tags: [image-to-image, upscale]
+
+  # `POST /v1/images/enhance` (V4.1 Pro): `refinement` "How much the details may
+  # change. `subtle` keeps the source as close as possible. `moderate` allows
+  # more generative detail."; "An image larger than 2048 px on its longest side
+  # is downscaled before enhancing."
+  # @see https://www.recraft.ai/docs/api-reference/tools/enhance-details.md (2026-12-23)
+  - id: recraft/enhance-details
+    provider: recraft
+    media_type: image
+    display_name: Recraft Enhance Details
+    description: Recraft V4.1 Pro's Enhance Details — sharpens an image's textures and fine detail, close to the source or with more invention.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/enhance-details
+    # "| Enhance details (V4.1 Pro) | \$0.21 | 210 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.21 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_format: { kind: string, enum_values: [png, webp], default: png }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [refinement, zdr]
+    extra_params:
+      refinement: { kind: string, enum_values: ["subtle", "moderate"], default: "moderate" }
+      zdr: { kind: bool }
+    tags: [image-to-image]
+
+  # `POST /v1/images/variateImage`: "generates variations of an image without a
+  # prompt and keeps its overall concept"; `size` is required, "an aspect ratio
+  # `w:h` (for example `16:9`) or an exact size `WxH`" (the ratio here, 1:1
+  # unless asked). litegen names no `model`, so Recraft uses its own.
+  # @see https://www.recraft.ai/docs/api-reference/tools/remix.md (2026-12-23)
+  - id: recraft/remix
+    provider: recraft
+    media_type: image
+    display_name: Recraft Remix
+    description: Recraft's Remix — a variation of an image, without a prompt, in the aspect ratio you choose.
+    docs_url: https://www.recraft.ai/docs/api-reference/tools/remix
+    # "| Remix image | \$0.04 | 40 |".
+    # @see https://www.recraft.ai/docs/api-reference/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"]
+        default: "1:1"
+        label: Aspect ratio
+        description: The variation's shape (Recraft's size, which it requires).
+      output_format: { kind: string, enum_values: [png, webp], default: png }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [zdr]
+    extra_params:
+      zdr: { kind: bool }
+    tags: [image-to-image]

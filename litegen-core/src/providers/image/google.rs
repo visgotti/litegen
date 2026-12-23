@@ -20,7 +20,7 @@ use crate::types::*;
 /// @see <https://aistudio.google.com/api-reference/generate-content> — `POST /v1beta/models/{model}:generateContent` REST reference
 /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true> — image-generation guide,
 ///   generateContent variant (`responseModalities: ["image"]` and the `inlineData` image part
-///   shape); the plain page documents the Interactions API (2026-11-09)
+///   shape); the plain page documents the Interactions API (2026-12-23)
 ///
 /// Authenticated with the `x-goog-api-key` header, as every REST sample in the
 /// image guide does (`-H "x-goog-api-key: $GEMINI_API_KEY"`). Never the `?key=`
@@ -33,11 +33,20 @@ pub struct GoogleProvider {
     client: Client,
 }
 
+/// The longest this adapter's client waits for an answer, past any vendor
+/// timeout litegen sets on the call (`vendor_timeout_seconds`: 120 s, and 3600 s
+/// at most), so that one ends a slow image and an operator who raises it gets
+/// the time. Google: "Complex multi-layer decompositions, as well as `4K` and
+/// `8K` outputs at the `HIGH` thinking level, can take several minutes.
+/// Configure a client timeout of 300 seconds or higher."
+/// @see <https://aistudio.google.com/docs/image-generation?generate-content=true#limitations> (2026-12-23)
+const CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
+
 impl GoogleProvider {
     /// The client for the vendor's API, carrying the operator's `extra_headers`
     /// (result downloads use their own client and never carry them).
     fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(120), extra_headers)
+        crate::providers::api_client(CLIENT_TIMEOUT, extra_headers)
     }
 
     pub fn new() -> Self {
@@ -80,12 +89,11 @@ impl GoogleProvider {
     /// (`instances`/`parameters` body), while Gemini native image models use
     /// `:generateContent`.
     ///
-    /// Google's Imagen reference page is gone (Imagen was shut down 2026-08-17:
-    /// "Imagen is shut down and no longer available through the Gemini API.");
-    /// the `:predict` surface survives only as `models.predict` in the v1beta
-    /// discovery document.
-    /// @see <https://aistudio.google.com/docs/image-generation> (2026-11-09)
-    /// @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — `models.predict` (2026-11-09)
+    /// Google's Imagen reference page is gone (Imagen 4 was shut down
+    /// 2026-08-17: "Imagen models are shut down."); the `:predict` surface
+    /// survives only as `models.predict` in the v1beta discovery document.
+    /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true> (2026-12-23)
+    /// @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — `models.predict` (2026-12-23)
     /// `native` (the row's model) picks the verb; `wire` is the id sent.
     fn api_url(&self, native: &str, wire: &str) -> String {
         let model = wire;
@@ -123,10 +131,27 @@ impl GoogleProvider {
             "gemini-3.1-flash-image" => "gemini-3.1-flash-image",
             "gemini-3.1-flash-lite-image" => "gemini-3.1-flash-lite-image",
             "gemini-nano-banana-2.1" => "gemini-nano-banana-2.1",
+            // GA 2026-12-08: the same body, plus `imageConfig.background` and an
+            // image part's `imageMetadata` (both v1beta only, as `api_base` is).
+            // @see <https://aistudio.google.com/docs/models/gemini-nano-banana-3> (2026-12-23)
+            // @see <https://aistudio.google.com/docs/image-generation?generate-content=true> (2026-12-23)
+            // @see <https://aistudio.google.com/docs/pricing#gemini-nano-banana-3> (2026-12-23)
+            "gemini-nano-banana-3" => "gemini-nano-banana-3",
+            // The same model asked to upscale (`image_task`).
+            // @see <https://aistudio.google.com/docs/image-generation?generate-content=true#direct-upsampling> (2026-12-23)
+            "gemini-nano-banana-3-upscale" => "gemini-nano-banana-3",
             _ => return None,
         })
     }
 
+    /// The `ImageConfig.task` a row stands for: "UPSCALE", which "Upscales the
+    /// input images to `image_size` without changing their content". `None`
+    /// leaves the model to "decide[s] what to do from the prompt and input
+    /// images", as every other row does.
+    /// @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — `ImageConfig.task` (2026-12-23)
+    fn image_task(model_id: &str) -> Option<&'static str> {
+        (model_id == "google/gemini-nano-banana-3-upscale").then_some("UPSCALE")
+    }
 }
 
 impl Default for GoogleProvider {
@@ -146,6 +171,19 @@ fn image_size(resolution: &str) -> Option<&'static str> {
         "1K" => Some("1K"),
         "2K" => Some("2K"),
         "4K" => Some("4K"),
+        _ => None,
+    }
+}
+
+/// litegen's `background` as Google's `ImageConfig.background` (Nano Banana 3
+/// only): "`"TRANSPARENT"` | Forces a transparent RGBA PNG background",
+/// "`"OPAQUE"` | Forces an opaque background, even when editing an RGBA input".
+/// Left out it is "AUTO": Google decides.
+/// @see <https://aistudio.google.com/docs/image-generation?generate-content=true#native-alpha-transparency> (2026-12-23)
+fn image_background(background: &str) -> Option<&'static str> {
+    match background {
+        "transparent" => Some("TRANSPARENT"),
+        "opaque" => Some("OPAQUE"),
         _ => None,
     }
 }
@@ -252,37 +290,42 @@ impl ImageProvider for GoogleProvider {
             })
         } else {
             // ── Gemini :generateContent surface ───────────────────────────
-            // Build the parts array for the content
-            let mut parts: Vec<Value> = vec![json!({
-                "text": base.prompt
-            })];
+            // Build the parts array for the content. An upscale takes no text:
+            // "Including user text returns a `400 INVALID_ARGUMENT` error."
+            let task = Self::image_task(&model.id);
+            let mut parts: Vec<Value> = Vec::new();
+            if task.is_none() {
+                parts.push(json!({ "text": base.prompt }));
+            }
+
+            // A mask names the image it edits: "Tag one input image part with
+            // `imageMetadata.referenceType: "BASE_IMAGE"` … and a matching-size
+            // binary PNG with `"MASK"`." That image is the first `init`, the
+            // one litegen checked the mask against; the others go unnamed.
+            // @see <https://aistudio.google.com/docs/image-generation?generate-content=true#hard-mask-editing> (2026-12-23)
+            let masked = materialized.refs.iter().any(|r| r.role == "mask");
+            let base_image = materialized.refs.iter().position(|r| r.role == "init").filter(|_| masked);
 
             // Append reference images as inlineData parts
-            for r in &materialized.refs {
-                match &r.form {
+            for (i, r) in materialized.refs.iter().enumerate() {
+                let mut part = match &r.form {
                     MaterializedRefForm::Base64(b64) => {
                         // The type the bytes are: `Blob.mimeType` is "the IANA
                         // standard MIME type of the source data".
                         let head = B64.decode(b64.get(..b64.len().min(64)).unwrap_or("")).unwrap_or_default();
                         let mime = crate::proxy::materializer::sniff_image_mime(&head).unwrap_or("image/png");
-                        parts.push(json!({
-                            "inlineData": {
-                                "mimeType": mime,
-                                "data": b64
-                            }
-                        }));
+                        json!({ "inlineData": { "mimeType": mime, "data": b64 } })
                     }
-                    MaterializedRefForm::Url(url) => {
-                        // Gemini can handle file URIs — include as fileData
-                        parts.push(json!({
-                            "fileData": {
-                                "fileUri": url,
-                                "mimeType": "image/png"
-                            }
-                        }));
-                    }
-                    _ => {}
+                    // Gemini can handle file URIs — include as fileData
+                    MaterializedRefForm::Url(url) => json!({ "fileData": { "fileUri": url, "mimeType": "image/png" } }),
+                    _ => continue,
+                };
+                if r.role == "mask" {
+                    part["imageMetadata"] = json!({ "referenceType": "MASK" });
+                } else if base_image == Some(i) {
+                    part["imageMetadata"] = json!({ "referenceType": "BASE_IMAGE" });
                 }
+                parts.push(part);
             }
 
             // Gemini doesn't have a direct negative_prompt; append as a text part
@@ -297,11 +340,26 @@ impl ImageProvider for GoogleProvider {
                 "responseModalities": ["IMAGE"]
             });
 
-            // Aspect ratio must be nested under imageConfig for the
-            // generateContent image surface — Google ignores a top-level
-            // generationConfig.aspectRatio key.
+            // The ratio, the tier and the background are nested in imageConfig;
+            // Google ignores a top-level generationConfig.aspectRatio key.
+            // @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — `ImageConfig` (2026-12-23)
+            let mut image_config = serde_json::Map::new();
             if let Some(ar) = &aspect_ratio {
-                gen_config["imageConfig"] = json!({ "aspectRatio": ar });
+                image_config.insert("aspectRatio".into(), Value::String(ar.clone()));
+            }
+            // An upscale always names its tier, the one the request is priced at.
+            let tier = extras.resolution.as_deref().or_else(|| task.and_then(|_| model.string_default("resolution")));
+            if let Some(size) = tier.and_then(image_size) {
+                image_config.insert("imageSize".into(), Value::String(size.into()));
+            }
+            if let Some(task) = task {
+                image_config.insert("task".into(), Value::String(task.into()));
+            }
+            if let Some(background) = extras.background.as_deref().and_then(image_background) {
+                image_config.insert("background".into(), Value::String(background.into()));
+            }
+            if !image_config.is_empty() {
+                gen_config["imageConfig"] = Value::Object(image_config);
             }
 
             if let Some(seed) = base.seed {
@@ -310,16 +368,6 @@ impl ImageProvider for GoogleProvider {
 
             // No `candidateCount`: it defaults to 1, and litegen returns (and
             // bills) one image.
-
-            // The tier is `imageConfig.imageSize`, beside `aspectRatio`: the REST
-            // `ImageConfig` has exactly those two members.
-            // @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — `ImageConfig` (2026-11-03)
-            if let Some(size) = extras.resolution.as_deref().and_then(image_size) {
-                if !gen_config["imageConfig"].is_object() {
-                    gen_config["imageConfig"] = json!({});
-                }
-                gen_config["imageConfig"]["imageSize"] = Value::String(size.into());
-            }
 
             // Merge extra fields; nothing litegen sets is replaced, the tier
             // (`imageSize`, from `resolution`) included.
@@ -824,9 +872,9 @@ mod tests {
     }
 
     /// `imageSize` is a member of `generationConfig.imageConfig`, not of
-    /// `generationConfig` itself; the REST `ImageConfig` has exactly
-    /// `aspectRatio` and `imageSize` (no `personGeneration`).
-    /// @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> (2026-10-30)
+    /// `generationConfig` itself; the REST `ImageConfig` has `aspectRatio`,
+    /// `imageSize`, `background` and `task` (no `personGeneration`).
+    /// @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> (2026-12-23)
     #[tokio::test]
     async fn image_config_keys_are_nested_under_image_config() {
         let server = MockServer::start().await;
@@ -871,8 +919,8 @@ mod tests {
     }
 
     /// W3, W4: `candidateCount` is never sent (litegen returns and bills one
-    /// image), `extra` cannot replace what litegen sets, and only `imageSize`
-    /// nests in `imageConfig`, whose only other member is `aspectRatio`.
+    /// image), and `extra` cannot replace what litegen sets, nor put a key of
+    /// its own in `imageConfig`.
     #[tokio::test]
     async fn one_image_is_asked_for_and_extra_cannot_replace_what_litegen_sets() {
         let server = MockServer::start().await;
@@ -1031,5 +1079,124 @@ mod tests {
         }
         assert!(seen > 0, "no Google row declares a resolution");
         assert_eq!((image_size("0.5K"), image_size("1.5K"), image_size("2k")), (Some("512"), None, None));
+    }
+
+    // ─── Gemini Nano Banana 3, 2026-12-23 ───────────────────────────────────
+
+    const NB3: &str = "google/gemini-nano-banana-3";
+
+    fn image_ref(role: &str, bytes: &[u8]) -> crate::proxy::materializer::MaterializedRef {
+        crate::proxy::materializer::MaterializedRef { role: role.into(), form: MaterializedRefForm::Base64(B64.encode(bytes)), time_s: None }
+    }
+
+    /// `background` goes as `imageConfig.background`, in Google's enum, beside
+    /// the ratio and the tier; a request that names none sends none, and Google
+    /// chooses. An opaque image comes back a JPEG unless asked otherwise, and
+    /// keeps the type Google gives it.
+    /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true#native-alpha-transparency> (2026-12-23)
+    #[tokio::test]
+    async fn a_background_goes_in_image_config_in_googles_words() {
+        for (asked, sent, mime) in [
+            (Some("transparent"), json!({ "aspectRatio": "1:1", "imageSize": "2K", "background": "TRANSPARENT" }), "image/png"),
+            (Some("opaque"), json!({ "aspectRatio": "1:1", "imageSize": "2K", "background": "OPAQUE" }), "image/jpeg"),
+            (None, json!({ "aspectRatio": "1:1", "imageSize": "2K" }), "image/jpeg"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path_regex("/models/gemini-nano-banana-3:generateContent$"))
+                .respond_with(gemini_answer(json!([{ "inlineData": { "mimeType": mime, "data": B64.encode(b"IMG") } }])))
+                .mount(&server)
+                .await;
+            let mut extras = make_extras();
+            extras.resolution = Some("2K".into());
+            extras.background = asked.map(str::to_string);
+            let out = make_provider(&server.uri())
+                .generate(&ref_schema(NB3), &make_base("a brass compass", NB3), &extras, &empty_materialized())
+                .await
+                .unwrap();
+            let cfg = sent_body(&server).await["generationConfig"].clone();
+            assert_eq!(cfg["imageConfig"], sent, "{asked:?}: {cfg}");
+            assert!(cfg.get("background").is_none(), "{cfg}");
+            assert_eq!(out.content_type, mime, "{asked:?}");
+        }
+    }
+
+    /// A hard mask: `Part.imageMetadata.referenceType` names the image to edit
+    /// ("BASE_IMAGE": "At most one per turn") and the mask ("MASK"). The image
+    /// to edit is the first `init`, the one litegen checks the mask against;
+    /// any other goes unnamed, as every image does without a mask.
+    /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true#hard-mask-editing> (2026-12-23)
+    #[tokio::test]
+    async fn a_mask_names_the_first_init_as_the_base_image() {
+        let named = |body: &Value| -> Vec<(String, Value)> {
+            body["contents"][0]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["inlineData"].is_object())
+                .map(|p| (String::from_utf8(B64.decode(p["inlineData"]["data"].as_str().unwrap()).unwrap()).unwrap(), p["imageMetadata"].clone()))
+                .collect()
+        };
+        for (refs, want) in [
+            (
+                vec![image_ref("mask", b"MASK"), image_ref("init", b"EDITED"), image_ref("init", b"OTHER")],
+                vec![
+                    ("MASK".to_string(), json!({ "referenceType": "MASK" })),
+                    ("EDITED".to_string(), json!({ "referenceType": "BASE_IMAGE" })),
+                    ("OTHER".to_string(), Value::Null),
+                ],
+            ),
+            (vec![image_ref("init", b"EDITED"), image_ref("init", b"OTHER")], vec![("EDITED".to_string(), Value::Null), ("OTHER".to_string(), Value::Null)]),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(gemini_answer(json!([{ "inlineData": { "mimeType": "image/jpeg", "data": B64.encode(b"IMG") } }])))
+                .mount(&server)
+                .await;
+            let materialized = crate::proxy::materializer::MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() };
+            make_provider(&server.uri())
+                .generate(&ref_schema(NB3), &make_base("a terracotta mug", NB3), &make_extras(), &materialized)
+                .await
+                .unwrap();
+            assert_eq!(named(&sent_body(&server).await), want);
+        }
+    }
+
+    /// Direct upsampling is the model with `imageConfig.task: "UPSCALE"` and a
+    /// tier, and the image alone in `contents`: "Including user text returns a
+    /// `400 INVALID_ARGUMENT` error", and so does an `aspectRatio`. A request
+    /// that names no tier is sent the row's, the one it is priced at.
+    /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true#direct-upsampling> (2026-12-23)
+    #[tokio::test]
+    async fn an_upscale_sends_the_image_alone_with_its_task_and_tier() {
+        let id = "google/gemini-nano-banana-3-upscale";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path_regex("/models/gemini-nano-banana-3:generateContent$"))
+            .respond_with(gemini_answer(json!([{ "inlineData": { "mimeType": "image/jpeg", "data": B64.encode(b"BIG") } }])))
+            .mount(&server)
+            .await;
+        let mut extras = make_extras();
+        extras.aspect_ratio = None;
+        let materialized = crate::proxy::materializer::MaterializedRequest {
+            refs: vec![image_ref("init", b"SMALL")],
+            cleanup: crate::proxy::materializer::Cleanup::empty(),
+        };
+        let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("", id), &extras, &materialized).await.unwrap();
+        assert_eq!(out.data, b"BIG");
+        let body = sent_body(&server).await;
+        assert_eq!(body["contents"][0]["parts"], json!([{ "inlineData": { "mimeType": "image/png", "data": B64.encode(b"SMALL") } }]), "{body}");
+        assert_eq!(body["generationConfig"]["imageConfig"], json!({ "task": "UPSCALE", "imageSize": "2K" }), "{body}");
+    }
+
+    /// "4K and 8K outputs at the HIGH thinking level, can take several minutes.
+    /// Configure a client timeout of 300 seconds or higher.": the vendor timeout
+    /// (`vendor_timeout_seconds`, 120 s unless an operator raises it) ends a
+    /// call, not this client, which used to stop at 120 s whatever it said.
+    /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true#limitations> (2026-12-23)
+    #[test]
+    fn the_client_outlasts_any_vendor_timeout() {
+        let client = format!("{:?}", GoogleProvider::new().client);
+        assert!(client.contains("3600s"), "{client}");
     }
 }

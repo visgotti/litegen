@@ -106,6 +106,8 @@ type ProviderConfigView = Schemas["ProviderConfigView"];
 type ProviderConfigListResponse = Schemas["ProviderConfigListResponse"];
 type PutProviderConfigRequest = Schemas["PutProviderConfigRequest"];
 type PatchProviderConfigRequest = Schemas["PatchProviderConfigRequest"];
+type ImportProviderKeysRequest = Schemas["ImportProviderKeysRequest"];
+type ImportProviderKeysResponse = Schemas["ImportProviderKeysResponse"];
 type RoutesDocument = Schemas["RoutesDocument"];
 type RouteSpec = Schemas["RouteSpec"];
 type GatewaySettings = Schemas["GatewaySettings"];
@@ -549,10 +551,15 @@ export interface ListModelsOptions {
   /** Only models of this family: `"image"`, `"video"` or `"model3d"`. */
   media_type?: Schemas["MediaType"];
   /**
-   * Every model the gateway serves, not only the ones the caller's org pool
-   * and app access allow (generations still enforce both).
+   * Every model the gateway serves, not only the ones the caller's org pool,
+   * app access and limits allow (generations still enforce all three).
    */
   all?: boolean;
+  /**
+   * Only the models whose provider is set up for the caller (`is_available`),
+   * so a generation would reach a vendor.
+   */
+  available?: boolean;
 }
 
 // ─── Lax-mode dropped params ─────────────────────────────────────────────────
@@ -1348,9 +1355,10 @@ class ModelsNamespace {
   constructor(private readonly client: LiteGenClient) {}
   /**
    * The models the caller may use (`GET /v1/models`), optionally narrowed to
-   * one family: `models.list({ media_type: "model3d" })`. `{ all: true }`
-   * lists every model the gateway serves. `models.list(signal)` — the
-   * original signature — still works.
+   * one family: `models.list({ media_type: "model3d" })`. `{ available: true }`
+   * leaves out the ones whose provider isn't set up; `{ all: true }` lists
+   * every model the gateway serves. `models.list(signal)` — the original
+   * signature — still works.
    */
   async list(
     opts?: ListModelsOptions | AbortSignal,
@@ -1361,6 +1369,7 @@ class ModelsNamespace {
     const query = new URLSearchParams();
     if (options.media_type) query.set("media_type", options.media_type);
     if (options.all) query.set("all", "true");
+    if (options.available) query.set("available", "true");
     const qs = query.toString();
     const resp = qs
       ? await this.client.request<ModelListResponse>("GET", `/v1/models?${qs}`, undefined, sig)
@@ -2503,6 +2512,16 @@ class AdminProvidersNamespace {
    */
   patch(name: string, changes: PatchProviderConfigRequest, signal?: AbortSignal): Promise<ProviderConfigView> {
     return this.client.request("PATCH", `/v1/admin/providers/${encodeURIComponent(name)}`, changes, signal);
+  }
+  /**
+   * Copy provider keys from a file on the server's disk into its database,
+   * encrypted (`POST /v1/admin/providers/import-keys`). Only a file the
+   * operator listed in `provider_key_files` can be read; `file` may be left
+   * out when one is listed. The answer names providers, variables and each
+   * key's last four characters, never a key. `{ dry_run: true }` stores nothing.
+   */
+  importKeys(what: ImportProviderKeysRequest = {}, signal?: AbortSignal): Promise<ImportProviderKeysResponse> {
+    return this.client.request("POST", "/v1/admin/providers/import-keys", what, signal);
   }
   /** Drop the runtime config; the provider falls back to its env/YAML config. */
   reset(name: string, signal?: AbortSignal): Promise<ProviderConfigView> {

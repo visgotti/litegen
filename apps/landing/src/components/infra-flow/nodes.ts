@@ -112,7 +112,6 @@ const PROVIDER_NODES_RAW: FlowNode[] = [
   // minimum node separation respected. `kind` is the headline modality (halo
   // tint); the Image/Video tags shown on each node come from `outputs` below.
   { id: 'openai', role: 'provider', name: 'OpenAI', initial: 'OA', logo: 'openai.png', kind: 'image', pos: { x: 60.7, y: 87.7 }, posMobile: { x: 13, y: 37.3 } },
-  { id: 'stability', role: 'provider', name: 'Stability', initial: 'St', logo: 'stability-ai.webp', kind: 'image', pos: { x: 21.4, y: 32.2 }, posMobile: { x: 40.9, y: 35.8 } },
   { id: 'replicate', role: 'provider', name: 'Replicate', initial: 'Re', logo: 'replicate.png', kind: 'image', pos: { x: 48.6, y: 21.6 }, posMobile: { x: 76.1, y: 36.8 } },
   { id: 'bfl', role: 'provider', name: 'BFL', initial: 'BF', logo: 'black-forest-labs.png', kind: 'image', pos: { x: 45, y: 88.9 }, posMobile: { x: 24.9, y: 45.3 } },
   { id: 'ideogram', role: 'provider', name: 'Ideogram', initial: 'Id', logo: 'ideogram.svg', kind: 'image', pos: { x: 21.2, y: 74 }, posMobile: { x: 54.5, y: 46.3 } },

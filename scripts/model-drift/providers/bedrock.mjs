@@ -4,8 +4,9 @@
 // provider pages.
 //
 // We carry Stability AI's three text-to-image models on Bedrock (since
-// 2026-11-04) and Luma Ray 2 (since 2026-11-10, beside luma/ray-2 under the
-// hub-route policy); models/bedrock.yaml. Nova Canvas and Nova Reel reached
+// 2026-11-04; Legacy since 2026-11-09, EOL 2027-05-09) and Luma Ray 2 (since
+// 2026-11-10, beside luma/ray-2 under the hub-route policy);
+// models/bedrock.yaml. Nova Canvas and Nova Reel reached
 // end of life on 2026-09-30 and left the catalog (their sources went with
 // them). The sources are:
 //   lifecycle        index: our models' Legacy/EOL rows, under the section
@@ -97,7 +98,9 @@ function lifecycleSnapshot(md, ours) {
 // image (and some a mask), not text-to-image. Exact ids, so a new Stability
 // text-to-image model on Bedrock still surfaces as new.
 // @see https://docs.aws.amazon.com/bedrock/latest/userguide/stable-image-services.md
-const STABILITY_TOOLS = 'skipped 2026-09-11: Stable Image service — an edit/upscale tool needing an input image; not adapter-ready';
+// All thirteen are Legacy: "New customers can't use Legacy models".
+// @see https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.md (2026-12-23)
+const STABILITY_TOOLS = 'skipped 2026-12-23: Stable Image service, Legacy since 2026-11-09 and closed to new Bedrock customers; EOL 2027-05-09';
 const STABILITY_TOOL_IDS = [
   'stability.stable-conservative-upscale-v1:0',
   'stability.stable-creative-upscale-v1:0',

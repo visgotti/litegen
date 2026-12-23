@@ -955,8 +955,8 @@ async fn runtime_models_get_the_catalog_validation() {
     m["params"] = json!({ "frobnicate": { "kind": "seed", "min": 0, "max": 1 } });
     assert_eq!(post(m).await.0, StatusCode::BAD_REQUEST);
     // A provider with no adapter for the media type.
-    let mut m = runtime_model("vidu/still");
-    m["provider"] = json!("vidu");
+    let mut m = runtime_model("pixverse/still");
+    m["provider"] = json!("pixverse");
     let (s, b) = post(m).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(b["error"]["message"].as_str().unwrap().contains("no image adapter"), "{b}");

@@ -16,16 +16,22 @@ use crate::types::*;
 /// Ideogram video: the models Ideogram resells on its v2 API, on the same
 /// `Api-Key` as its images (image/ideogram.rs).
 ///
-/// Asynchronous: `POST /v2/video/generate/{model}-{text,image,reference}-to-video`
-/// answers {generation_id, created}; `GET /v2/generations/{generation_id}`
-/// says pending | completed | failed, and a completed one carries a
-/// `video.generation` with "The direct link to the generated video". Text to
-/// video is JSON; image and reference to video are `multipart/form-data`
-/// (`image` + `end_image`, or `reference_images`).
+/// Asynchronous, one endpoint a model: `POST /v2/video/generate/{model}`, where
+/// "What the request does follows from the inputs you send" (a prompt alone;
+/// `image` and an optional `end_image`, or Kling 4.0's `frames`;
+/// `reference_images`). It answers a `generation_id`; `GET
+/// /v2/generations/{generation_id}` says pending | completed | failed, and a
+/// completed one carries a `video.generation` with "The direct link to the
+/// generated video". A prompt alone goes as JSON, as the pages' samples send
+/// it; images are "Multipart requests only".
 ///
-/// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-11-10)
-///   Verbatim: "Upload the first frame as `image`, and optionally a final frame as `end_image`, using `multipart/form-data`. Returns a `generation_id`; poll `GET /v2/generations/{generation_id}` or supply a `webhook_url`."
-/// @see <https://developer.ideogram.ai/v2/api-reference/video/generate/kling-3-standard-text-to-video.md> (2026-11-10)
+/// Until 2026-12 each mode had an endpoint of its own
+/// (`{model}-{text,image,reference}-to-video`); the docs and the spec no longer
+/// name those.
+///
+/// @see <https://developer.ideogram.ai/v2/ideogram-api/video.md> (2026-12-23)
+///   Verbatim: "Each model has one endpoint, `POST /v2/video/generate/{model}`."
+/// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
 pub struct IdeogramVideoProvider {
     config: Option<ProviderInstanceConfig>,
     key_pool: Option<ApiKeyPool>,
@@ -33,41 +39,35 @@ pub struct IdeogramVideoProvider {
     client: Client,
 }
 
-/// A video model Ideogram resells: its endpoints' slug and what they take.
-/// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-11-10)
+/// A video model Ideogram resells: its endpoint's slug and what it takes.
+/// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
 struct Model {
-    /// `/v2/video/generate/{slug}-{mode}-to-video`.
+    /// `/v2/video/generate/{slug}`.
     slug: &'static str,
-    /// Has a `…-reference-to-video` endpoint (all but Kling).
+    /// Takes `reference_images` (all but Kling 3.0).
     reference: bool,
-    /// Its image-to-video takes `aspect_ratio` (Seedance 2.0 only; the others'
-    /// frame sets it).
-    i2v_aspect: bool,
+    /// Takes them beside frames: "Frames and references can't be combined in
+    /// one request, except on `kling-4`."
+    mixes: bool,
+    /// Takes `aspect_ratio` beside a first frame (Seedance 2.0 and Kling 4.0).
+    /// The others "take the shape from the first frame and refuse a set ratio".
+    frame_aspect: bool,
 }
 
 const MODELS: &[(&str, Model)] = &[
-    ("ideogram/kling-3-standard", Model { slug: "kling-3-standard", reference: false, i2v_aspect: false }),
-    ("ideogram/minimax-h3", Model { slug: "minimax-h3", reference: true, i2v_aspect: false }),
-    ("ideogram/seedance-2", Model { slug: "seedance-2", reference: true, i2v_aspect: true }),
-    ("ideogram/seedance-2-5", Model { slug: "seedance-2-5", reference: true, i2v_aspect: false }),
+    ("ideogram/kling-3-standard", Model { slug: "kling-3-standard", reference: false, mixes: false, frame_aspect: false }),
+    ("ideogram/kling-4", Model { slug: "kling-4", reference: true, mixes: true, frame_aspect: true }),
+    ("ideogram/minimax-h3", Model { slug: "minimax-h3", reference: true, mixes: false, frame_aspect: false }),
+    ("ideogram/seedance-2", Model { slug: "seedance-2", reference: true, mixes: false, frame_aspect: true }),
+    ("ideogram/seedance-2-5", Model { slug: "seedance-2-5", reference: true, mixes: false, frame_aspect: false }),
 ];
 
 /// What litegen sends; `extra` cannot replace it. `webhook_url` is never sent
 /// (litegen fires its own webhooks), nor `reference_audios`.
 const OWNED_FIELDS: &[&str] = &[
-    "prompt", "negative_prompt", "aspect_ratio", "resolution", "duration", "generate_audio", "image", "end_image",
+    "prompt", "negative_prompt", "aspect_ratio", "resolution", "duration", "generate_audio", "image", "end_image", "frames",
     "reference_images", "reference_audios", "webhook_url",
 ];
-
-/// `prompt_expansion_mode` is in MiniMax H3's reference-to-video schema only.
-const REFERENCE_ONLY_EXTRAS: &[&str] = &["prompt_expansion_mode"];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Text,
-    Image,
-    Reference,
-}
 
 impl IdeogramVideoProvider {
     /// The client for the vendor's API, carrying the operator's `extra_headers`.
@@ -92,58 +92,32 @@ impl IdeogramVideoProvider {
         Ok(base)
     }
 
-    /// The model's endpoints for a litegen id; `None` for an id with no arm,
+    /// The model's endpoint for a litegen id; `None` for an id with no arm,
     /// which is refused rather than run as another model (L13).
     fn resolve_model(model_id: &str) -> Option<&'static Model> {
         MODELS.iter().find(|(id, _)| *id == model_id).map(|(_, m)| m)
     }
 
-    /// The endpoint the request's images choose, by the fields their roles go
-    /// to: reference images → reference to video; a start frame (and an
-    /// optional last) → image to video; none → text to video. What Ideogram
-    /// would refuse there is refused here. One copy: the `preflight` the
-    /// quote runs and the submit both ask it, so a request is refused at both
-    /// or at neither, in the same words.
-    fn mode(model: &ModelSchema, m: &Model, extras: &VideoExtras, roles: &[&str]) -> Result<Mode, ProviderError> {
-        let refuse = |why: String| Err(ProviderError::InvalidRequest(format!("{}: {why}", model.id)));
-        // Each role's multipart field: the row's `field_map`, as the
-        // materializer names it, else the field Ideogram gives that role.
-        let field_map = match model.ref_inputs.as_ref().map(|r| &r.provider_format) {
-            Some(crate::capabilities::RefProviderFormat::Multipart(f)) => Some(&f.field_map),
-            _ => None,
-        };
-        let fields: Vec<&str> = roles
-            .iter()
-            .map(|role| match field_map.and_then(|f| f.get(*role)) {
-                Some(field) => field.as_str(),
-                None => match *role {
-                    "first_frame" => "image",
-                    "last_frame" => "end_image",
-                    "reference" => "reference_images",
-                    other => other,
-                },
-            })
-            .collect();
-        let has = |field: &str| fields.contains(&field);
-        let mode = match (has("image") || has("end_image"), has("reference_images")) {
-            (true, true) => return refuse("frames and reference images go to different endpoints: send one or the other".into()),
-            (false, true) if !m.reference => return refuse("takes no reference images (it has no reference-to-video endpoint)".into()),
-            (false, true) => Mode::Reference,
-            (true, false) if !has("image") => return refuse("a last frame needs a first frame (`image` is required)".into()),
-            (true, false) => Mode::Image,
-            (false, false) => Mode::Text,
-        };
-        for (k, _) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)) {
-            if REFERENCE_ONLY_EXTRAS.contains(&k.as_str()) && mode != Mode::Reference {
-                return refuse(format!("`{k}` is taken by reference-to-video only (attach reference images)"));
-            }
+    /// What the model's endpoint would refuse of the request's images. One
+    /// copy: the `preflight` the quote runs and the submit both ask it, so a
+    /// request is refused at both or at neither, in the same words.
+    fn check(model: &ModelSchema, m: &Model, roles: &[&str]) -> Result<(), ProviderError> {
+        let refuse = |why: &str| Err(ProviderError::InvalidRequest(format!("{}: {why}", model.id)));
+        let has = |role: &str| roles.contains(&role);
+        if has("reference") && !m.reference {
+            return refuse("takes no reference images");
         }
-        Ok(mode)
+        if has("last_frame") && !has("first_frame") {
+            return refuse("a last frame needs a first frame (\"An end image needs a first frame\")");
+        }
+        if has("reference") && has("first_frame") && !m.mixes {
+            return refuse("frames and reference images can't be combined in one request: send one or the other");
+        }
+        Ok(())
     }
 
-    /// The submit's body as text fields (JSON or multipart alike) for `mode`
-    /// ([`Self::mode`] refused what the endpoint doesn't take).
-    fn fields(model: &ModelSchema, m: &Model, mode: Mode, base: &BaseGenerationRequest, extras: &VideoExtras) -> Vec<(String, Value)> {
+    /// The submit's body as text fields (JSON or multipart alike).
+    fn fields(model: &ModelSchema, m: &Model, from_frame: bool, base: &BaseGenerationRequest, extras: &VideoExtras) -> Vec<(String, Value)> {
         use crate::capabilities::schema::ParamSpec;
         let default = |param: &str| match model.params.get(param) {
             Some(ParamSpec::AspectRatio(a)) => a.default.clone(),
@@ -154,16 +128,16 @@ impl IdeogramVideoProvider {
         if let Some(n) = base.negative_prompt.as_deref().filter(|n| !n.is_empty()) {
             out.push(("negative_prompt".into(), json!(n)));
         }
-        // "16:9" → Ideogram's "16x9", where this endpoint takes one.
-        let takes_aspect = mode != Mode::Image || m.i2v_aspect;
+        // "16:9" → Ideogram's "16x9", where this request takes one.
+        let takes_aspect = !from_frame || m.frame_aspect;
         if let Some(aspect) = extras.aspect_ratio.clone().or_else(|| default("aspect_ratio")).filter(|_| takes_aspect) {
             out.push(("aspect_ratio".into(), json!(aspect.replace(':', "x"))));
         }
         if let Some(tier) = extras.resolution.clone().or_else(|| default("resolution")) {
             out.push(("resolution".into(), json!(tier)));
         }
-        // Always: Seedance's "When omitted, the model picks the best duration",
-        // and litegen bills the duration it asks for.
+        // Always: on Seedance "When omitted, the model picks the best
+        // duration", and litegen bills the duration it asks for.
         out.push(("duration".into(), json!(extras.duration_seconds.round() as u64)));
         if let Some(audio) = extras.audio {
             out.push(("generate_audio".into(), json!(audio)));
@@ -215,15 +189,15 @@ impl VideoProvider for IdeogramVideoProvider {
         self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
     }
 
-    /// What Ideogram would refuse on the endpoint the images choose:
-    /// [`IdeogramVideoProvider::mode`], which the submit asks too. An id with
-    /// no arm is the submit's `ModelNotSupported`, not this.
-    fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &VideoExtras, roles: &[&str]) -> Result<(), ProviderError> {
+    /// What Ideogram would refuse of the images: [`IdeogramVideoProvider::check`],
+    /// which the submit asks too. An id with no arm is the submit's
+    /// `ModelNotSupported`, not this.
+    fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, _extras: &VideoExtras, roles: &[&str]) -> Result<(), ProviderError> {
         let Some(m) = Self::resolve_model(&model.id) else { return Ok(()) };
-        Self::mode(model, m, extras, roles).map(drop)
+        Self::check(model, m, roles)
     }
 
-    /// Submit to the endpoint the request's images choose ([`IdeogramVideoProvider::mode`]).
+    /// Submit to the model's endpoint.
     async fn generate(
         &self,
         model: &ModelSchema,
@@ -233,26 +207,13 @@ impl VideoProvider for IdeogramVideoProvider {
     ) -> Result<VideoGenerationHandle, ProviderError> {
         let m = Self::resolve_model(&model.id)
             .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "ideogram".into() })?;
-        // The endpoint the images' roles choose, refused as the quote refused it.
+        // Refused as the quote refused it.
         let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
-        let mode = Self::mode(model, m, extras, &roles)?;
-        let files: Vec<(&str, &[u8], &str)> = materialized
-            .refs
-            .iter()
-            .filter_map(|r| match &r.form {
-                MaterializedRefForm::MultipartField { field_name, bytes, content_type } => Some((field_name.as_str(), bytes.as_ref(), content_type.as_str())),
-                _ => None,
-            })
-            .collect();
-        let fields = Self::fields(model, m, mode, base, extras);
-        let path = match mode {
-            Mode::Text => "text",
-            Mode::Image => "image",
-            Mode::Reference => "reference",
-        };
-        let url = format!("{}/v2/video/generate/{}-{path}-to-video", self.api_base(), m.slug);
+        Self::check(model, m, &roles)?;
+        let fields = Self::fields(model, m, roles.contains(&"first_frame"), base, extras);
+        let url = format!("{}/v2/video/generate/{}", self.api_base(), m.slug);
         let creds = self.creds()?;
-        let builder = if mode == Mode::Text {
+        let builder = if materialized.refs.is_empty() {
             let body: serde_json::Map<String, Value> = fields.into_iter().collect();
             self.client.post(&url).json(&Value::Object(body))
         } else {
@@ -260,10 +221,19 @@ impl VideoProvider for IdeogramVideoProvider {
             for (k, v) in fields {
                 form = form.text(k, v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
             }
-            // In order: image, then end_image; reference_images in prompt order.
-            for field in ["image", "end_image", "reference_images"] {
-                for (f, bytes, ct) in files.iter().filter(|(f, ..)| *f == field) {
-                    form = form.part(f.to_string(), Self::file_part(f, bytes, ct)?);
+            // In timeline order: the first frame, then the last (`image` and
+            // `end_image`, or both as Kling 4.0's `frames`, where "The first
+            // opens the video and, with two or more, the last closes it");
+            // then the references in prompt order.
+            let mut refs: Vec<_> = materialized.refs.iter().collect();
+            refs.sort_by_key(|r| match r.role.as_str() {
+                "first_frame" => 0,
+                "last_frame" => 1,
+                _ => 2,
+            });
+            for r in refs {
+                if let MaterializedRefForm::MultipartField { field_name, bytes, content_type } = &r.form {
+                    form = form.part(field_name.clone(), Self::file_part(field_name, bytes, content_type)?);
                 }
             }
             self.client.post(&url).multipart(form)
@@ -393,11 +363,19 @@ mod tests {
     /// field_map: first_frame → image, last_frame → end_image, reference →
     /// reference_images.
     fn refs(roles: &[&str]) -> MaterializedRequest {
-        let field = |role: &str| match role {
+        refs_as(roles, |role| match role {
             "first_frame" => "image",
             "last_frame" => "end_image",
             _ => "reference_images",
-        };
+        })
+    }
+
+    /// [`refs`] for Kling 4.0, whose two frames both go as `frames`.
+    fn kling_4_refs(roles: &[&str]) -> MaterializedRequest {
+        refs_as(roles, |role| if role == "reference" { "reference_images" } else { "frames" })
+    }
+
+    fn refs_as(roles: &[&str], field: impl Fn(&str) -> &'static str) -> MaterializedRequest {
         MaterializedRequest {
             refs: roles
                 .iter()
@@ -448,19 +426,19 @@ mod tests {
         dir.push("models");
         let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
         let rows: Vec<_> = catalog.for_provider("ideogram").filter(|m| m.media_type == crate::capabilities::MediaType::Video).collect();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         for m in rows {
             assert!(IdeogramVideoProvider::resolve_model(&m.id).is_some(), "{} has no arm", m.id);
         }
-        assert!(IdeogramVideoProvider::resolve_model("ideogram/kling-4").is_none());
+        assert!(IdeogramVideoProvider::resolve_model("ideogram/kling-4-5-preview").is_none());
     }
 
-    /// Text to video is JSON at `/v2/video/generate/{model}-text-to-video`,
-    /// with the Api-Key header from the pool: the prompt, duration (always),
-    /// aspect_ratio as "16x9", the tier spelled Ideogram's way, generate_audio
-    /// and negative_prompt where the row has them, allowlisted extras; never
-    /// webhook_url.
-    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-11-10)
+    /// "Each model has one endpoint, `POST /v2/video/generate/{model}`": a
+    /// prompt alone goes there as JSON, with the Api-Key header from the pool:
+    /// the prompt, duration (always), aspect_ratio as "16x9", the tier spelled
+    /// Ideogram's way, generate_audio and negative_prompt where the row has
+    /// them, allowlisted extras; never webhook_url.
+    /// @see <https://developer.ideogram.ai/v2/ideogram-api/video.md> (2026-12-23)
     #[tokio::test]
     async fn text_to_video_is_json_with_the_fields_its_endpoint_takes() {
         let server = accepting().await;
@@ -472,28 +450,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((h.provider_job_id.as_str(), h.provider.as_str()), ("gen_1", "ideogram"));
-        let _ = p.generate(&ref_schema("ideogram/minimax-h3"), &base("a fox", "ideogram/minimax-h3"), &extras(None, None, 5.0, None, None), &refs(&[])).await.unwrap();
+        let _ = p.generate(&ref_schema("ideogram/minimax-h3"), &base("a fox", "ideogram/minimax-h3"), &extras(None, None, 5.0, None, Some(json!({ "prompt_expansion_mode": "fast" }))), &refs(&[])).await.unwrap();
         let _ = p.generate(&ref_schema("ideogram/seedance-2-5"), &base("a fox", "ideogram/seedance-2-5"), &extras(None, Some("1080p"), 30.0, None, None), &refs(&[])).await.unwrap();
 
         let sent = server.received_requests().await.unwrap();
-        assert_eq!(sent[0].url.path(), "/v2/video/generate/kling-3-standard-text-to-video");
+        assert_eq!(sent[0].url.path(), "/v2/video/generate/kling-3-standard");
         assert_eq!(sent[0].headers.get("api-key").unwrap(), "id-key");
         let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
         assert_eq!(body, json!({ "prompt": "a fox in snow", "duration": 10, "aspect_ratio": "9x16", "generate_audio": true, "negative_prompt": "blur", "shot_type": "intelligent" }));
-        assert_eq!(sent[1].url.path(), "/v2/video/generate/minimax-h3-text-to-video");
+        assert_eq!(sent[1].url.path(), "/v2/video/generate/minimax-h3");
         let body: Value = serde_json::from_slice(&sent[1].body).unwrap();
-        assert_eq!(body, json!({ "prompt": "a fox", "duration": 5, "aspect_ratio": "16x9", "resolution": "2K" }));
+        assert_eq!(body, json!({ "prompt": "a fox", "duration": 5, "aspect_ratio": "16x9", "resolution": "2K", "prompt_expansion_mode": "fast" }));
         // Seedance's aspect defaults to the vendor's "auto": none is sent unless asked.
         let body: Value = serde_json::from_slice(&sent[2].body).unwrap();
         assert_eq!(body, json!({ "prompt": "a fox", "duration": 30, "resolution": "1080p" }));
     }
 
-    /// A start frame (and an optional last one) goes multipart to
-    /// `…-image-to-video` as `image` and `end_image`; reference images go to
-    /// `…-reference-to-video` as `reference_images`. Image to video takes no
-    /// aspect_ratio on Kling, MiniMax and Seedance 2.5, so none is sent there.
+    /// Images go multipart to the same endpoint: a start frame (and an
+    /// optional last one) as `image` and `end_image`, references as
+    /// `reference_images`. With a frame, "Seedance 2.5, Kling v3 Standard and
+    /// MiniMax H3 take the shape from the first frame and refuse a set ratio",
+    /// so none is sent there.
+    /// @see <https://developer.ideogram.ai/v2/ideogram-api/video.md> (2026-12-23)
     #[tokio::test]
-    async fn frames_and_references_go_multipart_to_their_own_endpoints() {
+    async fn frames_and_references_go_multipart_to_the_models_endpoint() {
         let server = accepting().await;
         let p = make_provider(&server.uri());
         let _ = p.generate(&ref_schema("ideogram/minimax-h3"), &base("a fox", "ideogram/minimax-h3"), &extras(Some("1:1"), Some("768P"), 6.0, None, None), &refs(&["last_frame", "first_frame"])).await.unwrap();
@@ -504,14 +484,14 @@ mod tests {
         let _ = p.generate(&ref_schema("ideogram/seedance-2"), &base("a fox", "ideogram/seedance-2"), &extras(Some("21:9"), None, 4.0, Some(false), None), &refs(&["first_frame"])).await.unwrap();
 
         let sent = server.received_requests().await.unwrap();
-        assert_eq!(sent[0].url.path(), "/v2/video/generate/minimax-h3-image-to-video");
+        assert_eq!(sent[0].url.path(), "/v2/video/generate/minimax-h3");
         let mut got = parts(&sent[0]);
         got.sort();
         assert_eq!(got, vec![
             ("duration".into(), "6".into()), ("end_image".into(), "<file>".into()), ("image".into(), "<file>".into()),
             ("prompt".into(), "a fox".into()), ("resolution".into(), "768P".into()),
         ]);
-        assert_eq!(sent[1].url.path(), "/v2/video/generate/minimax-h3-reference-to-video");
+        assert_eq!(sent[1].url.path(), "/v2/video/generate/minimax-h3");
         let mut got = parts(&sent[1]);
         got.sort();
         assert_eq!(got, vec![
@@ -519,16 +499,44 @@ mod tests {
             ("prompt_expansion_mode".into(), "fast".into()), ("reference_images".into(), "<file>".into()), ("reference_images".into(), "<file>".into()),
             ("resolution".into(), "2K".into()),
         ]);
-        // Seedance 2.0's image to video does take an aspect.
-        assert_eq!(sent[2].url.path(), "/v2/video/generate/seedance-2-image-to-video");
+        // Seedance 2.0 does take an aspect beside a frame.
+        assert_eq!(sent[2].url.path(), "/v2/video/generate/seedance-2");
         let got = parts(&sent[2]);
         assert!(got.contains(&("aspect_ratio".into(), "21x9".into())) && got.contains(&("generate_audio".into(), "false".into())), "{got:?}");
     }
 
+    /// Kling 4.0 (`POST /v2/video/generate/kling-4`): its frames go as one
+    /// `frames` list in timeline order ("The first opens the video and, with
+    /// two or more, the last closes it"), references beside them, and an asked
+    /// ratio with either; unasked, it picks "the ratio nearest the first
+    /// frame's shape". It takes no generate_audio: "Every video has sound."
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
+    /// @see <https://ideogram.ai/api/usage-pricing/catalog> (2026-12-23)
+    #[tokio::test]
+    async fn kling_4_takes_its_frames_as_one_list_beside_references() {
+        let server = accepting().await;
+        let p = make_provider(&server.uri());
+        let id = "ideogram/kling-4";
+        let all = kling_4_refs(&["reference", "last_frame", "reference", "first_frame"]);
+        let _ = p.generate(&ref_schema(id), &base("[Image1] turns", id), &extras(Some("21:9"), Some("720p"), 12.0, None, None), &all).await.unwrap();
+        let _ = p.generate(&ref_schema(id), &base("a fox", id), &extras(None, None, 10.0, None, None), &kling_4_refs(&["first_frame"])).await.unwrap();
+        let _ = p.generate(&ref_schema(id), &base("a fox", id), &extras(None, None, 10.0, None, None), &kling_4_refs(&[])).await.unwrap();
+        let sent = server.received_requests().await.unwrap();
+        assert!(sent.iter().all(|r| r.url.path() == "/v2/video/generate/kling-4"));
+        let names: Vec<String> = parts(&sent[0]).into_iter().map(|(k, v)| if v == "<file>" { k } else { format!("{k}={v}") }).collect();
+        assert_eq!(names, ["prompt=[Image1] turns", "aspect_ratio=21x9", "resolution=720p", "duration=12", "frames", "frames", "reference_images", "reference_images"]);
+        let body = String::from_utf8_lossy(&sent[0].body).to_string();
+        let at = |tag: &str| body.find(tag).unwrap_or_else(|| panic!("{tag} missing"));
+        assert!(at("first_frame3") < at("last_frame1") && at("last_frame1") < at("reference0") && at("reference0") < at("reference2"), "timeline order, then the references");
+        let framed: Vec<String> = parts(&sent[1]).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(framed, ["prompt", "resolution", "duration", "frames"], "no ratio is made up for it");
+        let text: Value = serde_json::from_slice(&sent[2].body).unwrap();
+        assert_eq!(text, json!({ "prompt": "a fox", "duration": 10, "resolution": "1080p" }));
+    }
+
     /// Requests no endpoint takes are refused before any call: frames with
-    /// references, a last frame alone ("`image` … required"), references on
-    /// Kling (no reference endpoint), prompt_expansion_mode off reference
-    /// to video.
+    /// references anywhere but on Kling 4.0, a last frame alone ("An end image
+    /// needs a first frame"), references on Kling 3.0.
     #[tokio::test]
     async fn a_request_no_endpoint_takes_is_refused_before_any_call() {
         let server = accepting().await;
@@ -536,8 +544,8 @@ mod tests {
         for (id, materialized, extra) in [
             ("ideogram/minimax-h3", refs(&["first_frame", "reference"]), None),
             ("ideogram/seedance-2", refs(&["last_frame"]), None),
+            ("ideogram/kling-4", kling_4_refs(&["last_frame"]), None),
             ("ideogram/kling-3-standard", refs(&["reference"]), None),
-            ("ideogram/minimax-h3", refs(&[]), Some(json!({ "prompt_expansion_mode": "fast" }))),
         ] {
             let err = p.generate(&ref_schema(id), &base("x", id), &extras(None, None, 5.0, None, extra), &materialized).await.unwrap_err();
             assert!(matches!(err, ProviderError::InvalidRequest(_)), "{id}: {err:?}");

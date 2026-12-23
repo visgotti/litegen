@@ -1,0 +1,11 @@
+input: string
+model: string, default `v3.5-20260815` — v3.5-20260815, S-v1.0-20261209, v3.0-20250812
+texture_prompt: object — text, images
+pbr: boolean, default `true`
+texture_seed: integer
+texture_alignment: string, default `original_image` — original_image, geometry
+texture_quality: string, default `standard` — fast, standard, detailed, extreme
+part_names: string[]
+compress: string — geometry
+bake: boolean, default `true`
+delight: boolean

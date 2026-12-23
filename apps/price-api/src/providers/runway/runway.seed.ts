@@ -149,6 +149,24 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.75 }],
   },
   {
+    id: "runway/happywan",
+    displayName: "HappyWan (Runway)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1 }],
+  },
+  {
+    id: "runway/happywan_prime",
+    displayName: "HappyWan Prime (Runway)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1.4 }],
+  },
+  {
+    id: "runway/hunyuan_3d_3_1_pro",
+    displayName: "Hunyuan 3D 3.1 Pro (Runway)",
+    mediaType: MediaType.MODEL_3D,
+    prices: [{ unit: PriceUnit.PER_REQUEST, amountUsd: 0.38 }],
+  },
+  {
     id: "runway/ideogram_4_0",
     displayName: "Ideogram 4.0 (Runway)",
     mediaType: MediaType.IMAGE,
@@ -167,10 +185,22 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.17 }],
   },
   {
+    id: "runway/ideogram_vectorize",
+    displayName: "Ideogram Vectorize (Runway)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.11 }],
+  },
+  {
     id: "runway/kling_4",
     displayName: "Kling 4.0 (Runway)",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2.35 }],
+  },
+  {
+    id: "runway/kling_4_5",
+    displayName: "Kling 4.5 (Runway)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1.23 }],
   },
   {
     id: "runway/kling_4_flash",
@@ -221,16 +251,58 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.65 }],
   },
   {
+    id: "runway/krea_image_3",
+    displayName: "Krea Image 3 (Runway)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.06 }],
+  },
+  {
+    id: "runway/minimax_h3_image",
+    displayName: "MiniMax H3 Image (Runway)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.03 }],
+  },
+  {
     id: "runway/muse_image",
     displayName: "Muse Image (Runway)",
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.01 }],
   },
   {
+    id: "runway/muse_image_2",
+    displayName: "Muse Image 2 (Runway)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.01 }],
+  },
+  {
+    id: "runway/muse_video_2",
+    displayName: "Muse Video 2 (Runway)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.8 }],
+  },
+  {
     id: "runway/nano_banana_2.1",
     displayName: "Nano Banana 2.1 (Runway)",
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.04 }],
+  },
+  {
+    id: "runway/nano_banana_3",
+    displayName: "Nano Banana 3 (Runway)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.04 }],
+  },
+  {
+    id: "runway/nano_banana_3_upscale",
+    displayName: "Nano Banana 3 Upscale (Runway)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.06 }],
+  },
+  {
+    id: "runway/pixverse_v7",
+    displayName: "PixVerse V7 (Runway)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.3552 }],
   },
   {
     id: "runway/seedance2",
@@ -243,6 +315,18 @@ export const seed: SeedModel[] = [
     displayName: "Seedance 2.5 (Runway)",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1.5 }],
+  },
+  {
+    id: "runway/seedance2_5_flash",
+    displayName: "Seedance 2.5 Flash (Runway)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1 }],
+  },
+  {
+    id: "runway/seedance2_6",
+    displayName: "Seedance 2.6 (Runway)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1.6 }],
   },
   {
     id: "runway/seedance2_fast",
@@ -273,6 +357,30 @@ export const seed: SeedModel[] = [
     displayName: "Seedream 5.0 Pro (Runway)",
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.05 }],
+  },
+  {
+    id: "runway/seedream5.5",
+    displayName: "Seedream 5.5 (Runway)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.02 }],
+  },
+  {
+    id: "runway/trellis_2",
+    displayName: "TRELLIS 2 (Runway)",
+    mediaType: MediaType.MODEL_3D,
+    prices: [{ unit: PriceUnit.PER_REQUEST, amountUsd: 0.3 }],
+  },
+  {
+    id: "runway/tripo3d_h3_1",
+    displayName: "Tripo H3.1 (Runway)",
+    mediaType: MediaType.MODEL_3D,
+    prices: [{ unit: PriceUnit.PER_REQUEST, amountUsd: 0.2 }],
+  },
+  {
+    id: "runway/tripo3d_h3_5",
+    displayName: "Tripo H3.5 (Runway)",
+    mediaType: MediaType.MODEL_3D,
+    prices: [{ unit: PriceUnit.PER_REQUEST, amountUsd: 0.4 }],
   },
   {
     id: "runway/veo3.1",

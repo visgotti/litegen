@@ -46,6 +46,7 @@ components:
           type: string
           enum:
             - image-01
+            - image-01-live
         prompt:
           type: string
         aspect_ratio:

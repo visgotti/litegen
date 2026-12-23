@@ -32,11 +32,12 @@ async fn the_listing_says_each_models_lifecycle() {
         "{old}"
     );
     // The changelog (Oct 6): "The `gemini-3.1-flash-image` model is deprecated
-    // (no shutdown date announced). Migrate to `gemini-nano-banana-2.1`."
+    // (no shutdown date announced)."; the deprecations table (2026-12-23) names
+    // `gemini-nano-banana-3` its replacement, 2.1 until then.
     let flash = model(&list, "google/gemini-3.1-flash-image");
     assert_eq!(
         (flash["status"].as_str(), flash["deprecated_at"].as_str(), flash.get("retires_at"), flash["replaced_by"].as_str()),
-        (Some("deprecated"), Some("2026-10-06"), None, Some("google/gemini-nano-banana-2.1")),
+        (Some("deprecated"), Some("2026-10-06"), None, Some("google/gemini-nano-banana-3")),
         "{flash}"
     );
     let current = model(&list, "mock/image-gen");

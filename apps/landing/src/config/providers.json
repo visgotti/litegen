@@ -1,7 +1,6 @@
 [
   { "id": "openai", "name": "OpenAI", "logo": "openai.png" },
   { "id": "google", "name": "Google", "logo": "google.png" },
-  { "id": "stability", "name": "Stability AI", "logo": "stability-ai.webp" },
   { "id": "bfl", "name": "Black Forest Labs", "logo": "black-forest-labs.png" },
   { "id": "ideogram", "name": "Ideogram", "logo": "ideogram.svg" },
   { "id": "recraft", "name": "Recraft", "logo": "recraft.png" },

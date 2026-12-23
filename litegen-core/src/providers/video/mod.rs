@@ -1,4 +1,5 @@
 pub mod bedrock;
+pub mod bfl;
 pub mod bytedance;
 pub mod google;
 pub mod hunyuan;

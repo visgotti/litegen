@@ -178,7 +178,10 @@ the name is misspelled.
 status, code and message the HTTP API gives. Common ones:
 - `budget_exceeded` (402): a budget on the key, org, app, member or end user
   is spent. `get_my_limits` shows which.
-- `model_not_allowed` (403): the org or app restricts models.
+- `model_not_allowed` (403): the org, the app or a limit on your key restricts
+  models. `list_models` shows the ones you can use.
+- `provider_not_configured` (400): the gateway has no key for that model's
+  provider. `list_models` leaves such models out.
 - `invalid_request_error` (400): a parameter is wrong; `get_model` shows the
   model's parameters.
 - `request_unsupported` (400): the model can't make this combination (for
@@ -188,6 +191,18 @@ status, code and message the HTTP API gives. Common ones:
   counts as one request, and each status read `wait_for_generation` makes
   counts too. It paces itself to use at most half the key's limit and sits
   out a 429 instead of failing.
+
+**`list_models` comes back empty.** Nothing you may use has its provider set
+up, or your limits allow nothing of that `media_type`. `all: true` lists every
+model, with `is_available` saying which have a provider. On your own gateway,
+set one up on `/admin/mcp` with `import_provider_keys`
+([importing keys](../provider-config.md#importing-keys-from-a-file)).
+
+**`import_provider_keys` answers `key_import_disabled` or
+`key_file_not_allowed`.** LiteGen reads only files listed in its
+`provider_key_files` setting, on its own server. Add the file or its directory
+there and restart. A path on your machine doesn't count when LiteGen runs
+elsewhere, a container included.
 
 **"LiteGen ignored these parameters".** The call used `strict: false` and
 the model doesn't take those parameters. Drop them, or check `get_model`.

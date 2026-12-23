@@ -182,6 +182,584 @@ models:
       output_quality: { kind: int, min: 0, max: 100 }
     tags: [text-to-image, image-to-image]
 
+  # FLUX 3.1 Image on Replicate: an official model, served versionless (POST
+  # /v1/models/black-forest-labs/flux-3.1-image/predictions), with BFL's own
+  # fields — prompt, images ("Up to 10 input images to edit or draw from (9 when
+  # you also pass a mask)."), mask, aspect_ratio, resolution, width/height, mode,
+  # grounding, safety_tolerance — and Replicate's output_format webp | jpg | png
+  # and output_quality; `bounding_boxes` is a JSON string here. No seed, steps or
+  # guidance.
+  # @see https://replicate.com/black-forest-labs/flux-3.1-image/llms.txt (2026-12-23)
+  - id: replicate/flux-3.1-image
+    provider: replicate
+    media_type: image
+    display_name: FLUX 3.1 Image (Replicate)
+    description: Black Forest Labs FLUX 3.1 Image on Replicate — generation and editing up to 4K with a painted mask, up to ten references, placed objects and text, and a fast mode.
+    docs_url: https://replicate.com/black-forest-labs/flux-3.1-image/api/schema
+    # "per output image", by mode and size: "Quality 1MP (1K)" $0.03, "Quality 2MP
+    # (1.5K)" $0.042, "Quality 4MP (2K)" $0.06, "Quality 8MP (2.5K)" $0.13,
+    # "Quality 12MP (3.5K)" $0.203, "Quality 16MP (4K)" $0.28; fast $0.015, $0.024,
+    # $0.04, $0.066, $0.089, $0.11: BFL's own list prices. Replicate names no rule
+    # for a size between two tiers, so it bills here as BFL's does, at the
+    # nearest. A request naming no size runs at 1K, not at Replicate's default
+    # ("'auto' picks from the prompt"), whose price the quote can't know.
+    # @see https://replicate.com/black-forest-labs/flux-3.1-image (2026-12-23)
+    # @see https://replicate.com/black-forest-labs/flux-3.1-image/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.03
+      variable_pricing:
+        - { when: { resolution: "1.5K" }, usd: 0.042 }
+        - { when: { resolution: "2K" }, usd: 0.06 }
+        - { when: { resolution: "4K" }, usd: 0.28 }
+        - { when: { size: '*', megapixels: { lt: 1.5 } }, usd: 0.03 }
+        - { when: { size: '*', megapixels: { gte: 1.5, lt: 3 } }, usd: 0.042 }
+        - { when: { size: '*', megapixels: { gte: 3, lt: 6 } }, usd: 0.06 }
+        - { when: { size: '*', megapixels: { gte: 6, lt: 10 } }, usd: 0.13 }
+        - { when: { size: '*', megapixels: { gte: 10, lt: 14 } }, usd: 0.203 }
+        - { when: { size: '*', megapixels: { gte: 14 } }, usd: 0.28 }
+        - { when: { quality: fast }, usd: 0.015 }
+        - { when: { quality: fast, resolution: "1.5K" }, usd: 0.024 }
+        - { when: { quality: fast, resolution: "2K" }, usd: 0.04 }
+        - { when: { quality: fast, resolution: "4K" }, usd: 0.11 }
+        - { when: { quality: fast, size: '*', megapixels: { lt: 1.5 } }, usd: 0.015 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 1.5, lt: 3 } }, usd: 0.024 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 3, lt: 6 } }, usd: 0.04 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 6, lt: 10 } }, usd: 0.066 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 10, lt: 14 } }, usd: 0.089 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 14 } }, usd: 0.11 }
+    capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
+    prompt: { required: true }
+    # As bfl/flux-3.1-image: a mask locks pixels at the image's own size only.
+    preserves_unmasked: similar
+    params:
+      # "Format of the output images." webp (Replicate's default) | jpg | png;
+      # litegen asks for png unless told otherwise, jpeg sent as jpg.
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: png }
+      # Sent as `mode`: "'quality' is best for typography, fine detail,
+      # multi-image consistency, and 4K. 'fast' is quicker for high-volume work
+      # and previews."
+      quality: { kind: string, enum_values: [quality, fast], default: quality }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","2:1","16:9","3:2","7:5","4:3","5:4","1:1","4:5","3:4","5:7","2:3","9:16","1:2","9:21"]
+      # Sent as `1k`, `2MP`, `2k` and `4k` ("1k/2k/4k are the pixels of a
+      # 1024/2048/4096 square"; 2 MP is the size priced as 1.5K).
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K", "4K"], default: "1K" }
+      # `bounding_boxes`: "JSON list of up to 32 boxes that place objects in the
+      # output. Coordinates are [y_min, x_min, y_max, x_max] from 0 to 1, from the
+      # top-left corner.", each `id` named in the prompt; written by the adapter
+      # from litegen's layout.
+      layout:
+        kind: layout
+        kinds: [object, text]
+        max_items: 32
+        label: Layout
+        description: Objects and lines of text to place, as fractions of the canvas.
+      # A region is drawn as the mask (white edits), as on every mask-taking row.
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+      # "width x height must be 0.25 to 16.8 megapixels, with an aspect ratio
+      # within 8:1", each side at least 177: BFL's own bounds. 11600 is the longest
+      # side they allow (11600 x 1450). Sent as width/height.
+      size:
+        kind: size
+        mode: freeform
+        min_width: 177
+        max_width: 11600
+        min_height: 177
+        max_height: 11600
+        min_pixels: 250000
+        max_pixels: 16822272
+        max_aspect: 8
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+        # "white areas may change, black areas are kept. Must have the same
+        # aspect ratio as the first image."
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: [grounding, safety_tolerance, output_quality]
+    extra_params:
+      # "'auto' lets the model decide, 'force' always looks things up, 'off'
+      # never does."
+      grounding: { kind: string, enum_values: ["off", "auto", "force"], default: "off" }
+      # "0 is the strictest, 4 is the most permissive."
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+      output_quality: { kind: int, min: 0, max: 100, default: 80 }
+    tags: [text-to-image, image-to-image, inpainting, premium]
+
+  # ─── BFL's other models on Replicate, 2026-12-23 ──────────────────────────
+  # Official models, served versionless (POST
+  # /v1/models/black-forest-labs/{name}/predictions), carried beside BFL's own
+  # and fal's routes: a hub's route is carried whether or not the vendor is
+  # carried direct. Each names its inputs its own way
+  # (litegen-core/src/providers/image/replicate.rs).
+
+  # FLUX.2 [pro], [max] and [flex] take the same input: prompt, input_images,
+  # aspect_ratio, resolution ("0.5 MP", "1 MP", "2 MP", "4 MP"), seed,
+  # safety_tolerance, output_format, output_quality; width and height apply only
+  # with aspect_ratio `custom`. Offered as tiers: Replicate bills by the
+  # megapixel and doesn't say how it counts part of one, so neither "0.5 MP" nor
+  # an exact size has a price a quote could give.
+  - id: replicate/flux-2-pro
+    provider: replicate
+    media_type: image
+    display_name: FLUX.2 [pro] (Replicate)
+    description: Black Forest Labs FLUX.2 pro on Replicate — text-to-image, or edits from up to 8 images.
+    docs_url: https://replicate.com/black-forest-labs/flux-2-pro/api/schema
+    # $0.015 a run + $0.015 a megapixel out: $0.03 at 1 MP, $0.045 at 2, $0.075 at
+    # 4; and $0.015 an input megapixel, each image counted as one, since its size
+    # isn't known at the quote (a larger one bills more at Replicate than here).
+    # @see https://replicate.com/black-forest-labs/flux-2-pro (2026-12-23)
+    pricing:
+      base_cost_usd: 0.03
+      variable_pricing:
+        - { when: { resolution: "1.5K" }, usd: 0.045 }
+        - { when: { resolution: "2K" }, usd: 0.075 }
+        - { when: { references: 1 }, add_usd: 0.015 }
+        - { when: { references: 2 }, add_usd: 0.03 }
+        - { when: { references: 3 }, add_usd: 0.045 }
+        - { when: { references: 4 }, add_usd: 0.06 }
+        - { when: { references: 5 }, add_usd: 0.075 }
+        - { when: { references: 6 }, add_usd: 0.09 }
+        - { when: { references: 7 }, add_usd: 0.105 }
+        - { when: { references: 8 }, add_usd: 0.12 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # webp | jpg | png (Replicate's default is webp); litegen's jpeg goes as jpg.
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: webp }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      # 1:1 from text alone (Replicate's default); an edit that names none keeps
+      # its first image's ("Use 'match_input_image' to match the first input
+      # image's aspect ratio.").
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "3:2", "2:3", "4:5", "5:4", "9:16", "3:4", "4:3"]
+      # Sent as "1 MP", "2 MP" and "4 MP".
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K"], default: "1K" }
+    # input_images: "Maximum 8 images."
+    ref_inputs:
+      max_total: 8
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 8 }
+    extra_allowlist: [safety_tolerance, output_quality]
+    extra_params:
+      # "1 is most strict and 5 is most permissive".
+      safety_tolerance: { kind: int, min: 1, max: 5, default: 2 }
+      output_quality: { kind: int, min: 0, max: 100, default: 80 }
+    tags: [text-to-image, image-to-image]
+
+  - id: replicate/flux-2-max
+    provider: replicate
+    media_type: image
+    display_name: FLUX.2 [max] (Replicate)
+    description: Black Forest Labs FLUX.2 max on Replicate — the highest-fidelity FLUX.2, from text or up to 8 images.
+    docs_url: https://replicate.com/black-forest-labs/flux-2-max/api/schema
+    # $0.04 a run + $0.03 a megapixel out: $0.07 at 1 MP, $0.1 at 2, $0.16 at
+    # 4; and $0.03 an input megapixel, each image counted as one, since its size
+    # isn't known at the quote (a larger one bills more at Replicate than here).
+    # @see https://replicate.com/black-forest-labs/flux-2-max (2026-12-23)
+    pricing:
+      base_cost_usd: 0.07
+      variable_pricing:
+        - { when: { resolution: "1.5K" }, usd: 0.1 }
+        - { when: { resolution: "2K" }, usd: 0.16 }
+        - { when: { references: 1 }, add_usd: 0.03 }
+        - { when: { references: 2 }, add_usd: 0.06 }
+        - { when: { references: 3 }, add_usd: 0.09 }
+        - { when: { references: 4 }, add_usd: 0.12 }
+        - { when: { references: 5 }, add_usd: 0.15 }
+        - { when: { references: 6 }, add_usd: 0.18 }
+        - { when: { references: 7 }, add_usd: 0.21 }
+        - { when: { references: 8 }, add_usd: 0.24 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # webp | jpg | png (Replicate's default is webp); litegen's jpeg goes as jpg.
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: webp }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      # 1:1 from text alone (Replicate's default); an edit that names none keeps
+      # its first image's ("Use 'match_input_image' to match the first input
+      # image's aspect ratio.").
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "3:2", "2:3", "4:5", "5:4", "9:16", "3:4", "4:3"]
+      # Sent as "1 MP", "2 MP" and "4 MP".
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K"], default: "1K" }
+    # input_images: "Maximum 8 images."
+    ref_inputs:
+      max_total: 8
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 8 }
+    extra_allowlist: [safety_tolerance, output_quality]
+    extra_params:
+      # "1 is most strict and 5 is most permissive".
+      safety_tolerance: { kind: int, min: 1, max: 5, default: 2 }
+      output_quality: { kind: int, min: 0, max: 100, default: 80 }
+    tags: [text-to-image, image-to-image, premium]
+
+  - id: replicate/flux-2-flex
+    provider: replicate
+    media_type: image
+    display_name: FLUX.2 [flex] (Replicate)
+    description: Black Forest Labs FLUX.2 flex on Replicate — adjustable steps and guidance, from text or up to 10 images.
+    docs_url: https://replicate.com/black-forest-labs/flux-2-flex/api/schema
+    # $0.06 a megapixel out: $0.06 at 1 MP, $0.12 at 2, $0.24 at
+    # 4; and $0.06 an input megapixel, each image counted as one, since its size
+    # isn't known at the quote (a larger one bills more at Replicate than here).
+    # @see https://replicate.com/black-forest-labs/flux-2-flex (2026-12-23)
+    pricing:
+      base_cost_usd: 0.06
+      variable_pricing:
+        - { when: { resolution: "1.5K" }, usd: 0.12 }
+        - { when: { resolution: "2K" }, usd: 0.24 }
+        - { when: { references: 1 }, add_usd: 0.06 }
+        - { when: { references: 2 }, add_usd: 0.12 }
+        - { when: { references: 3 }, add_usd: 0.18 }
+        - { when: { references: 4 }, add_usd: 0.24 }
+        - { when: { references: 5 }, add_usd: 0.3 }
+        - { when: { references: 6 }, add_usd: 0.36 }
+        - { when: { references: 7 }, add_usd: 0.42 }
+        - { when: { references: 8 }, add_usd: 0.48 }
+        - { when: { references: 9 }, add_usd: 0.54 }
+        - { when: { references: 10 }, add_usd: 0.6 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # webp | jpg | png (Replicate's default is webp); litegen's jpeg goes as jpg.
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: webp }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      steps: { kind: int, min: 1, max: 50, default: 30 }
+      # Sent as `guidance`.
+      guidance_scale: { kind: float, min: 1.5, max: 10, default: 4.5 }
+      # 1:1 from text alone (Replicate's default); an edit that names none keeps
+      # its first image's ("Use 'match_input_image' to match the first input
+      # image's aspect ratio.").
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "3:2", "2:3", "4:5", "5:4", "9:16", "3:4", "4:3"]
+      # Sent as "1 MP", "2 MP" and "4 MP".
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K"], default: "1K" }
+    # input_images: "Maximum 10 images."
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [safety_tolerance, output_quality, prompt_upsampling]
+    extra_params:
+      # "1 is most strict and 5 is most permissive".
+      safety_tolerance: { kind: int, min: 1, max: 5, default: 2 }
+      output_quality: { kind: int, min: 0, max: 100, default: 80 }
+      prompt_upsampling: { kind: bool, default: true }
+    tags: [text-to-image, image-to-image, typography]
+
+  # FLUX.2 [dev], the open-weights FLUX.2: prompt, input_images, go_fast,
+  # aspect_ratio, seed, output_format, output_quality. It has no resolution;
+  # width and height apply only with aspect_ratio `custom`, not offered: its
+  # price would follow a megapixel count Replicate doesn't define.
+  - id: replicate/flux-2-dev
+    provider: replicate
+    media_type: image
+    display_name: FLUX.2 [dev] (Replicate)
+    description: Black Forest Labs FLUX.2 dev, the open-weights FLUX.2, on Replicate — text-to-image, or edits from up to 5 images.
+    docs_url: https://replicate.com/black-forest-labs/flux-2-dev/api/schema
+    # $0.012 a megapixel, out and in, with `go_fast` (the default), $0.014
+    # without: one megapixel out, and one for each image, since its size isn't
+    # known at the quote.
+    # @see https://replicate.com/black-forest-labs/flux-2-dev (2026-12-23)
+    pricing:
+      base_cost_usd: 0.012
+      variable_pricing:
+        - { when: { extra.go_fast: false }, usd: 0.014 }
+        - { when: { references: 1 }, add_usd: 0.012 }
+        - { when: { references: 2 }, add_usd: 0.024 }
+        - { when: { references: 3 }, add_usd: 0.036 }
+        - { when: { references: 4 }, add_usd: 0.048 }
+        - { when: { references: 5 }, add_usd: 0.06 }
+        # Without go_fast each image is $0.002 more.
+        - { when: { references: 1, extra.go_fast: false }, add_usd: 0.002 }
+        - { when: { references: 2, extra.go_fast: false }, add_usd: 0.004 }
+        - { when: { references: 3, extra.go_fast: false }, add_usd: 0.006 }
+        - { when: { references: 4, extra.go_fast: false }, add_usd: 0.008 }
+        - { when: { references: 5, extra.go_fast: false }, add_usd: 0.01 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # webp | jpg | png (Replicate's default is webp); litegen's jpeg goes as jpg.
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: webp }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      # 1:1 from text alone (Replicate's default); an edit that names none keeps
+      # its first image's ("Use 'match_input_image' to match the first input
+      # image's aspect ratio.").
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "3:2", "2:3", "4:5", "5:4", "9:16", "3:4", "4:3"]
+    # input_images: "Maximum 5 images."
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 5 }
+    extra_allowlist: [go_fast, output_quality]
+    extra_params:
+      # "Run faster predictions with additional optimizations.", priced above.
+      go_fast: { kind: bool, default: true }
+      output_quality: { kind: int, min: 0, max: 100, default: 80 }
+    tags: [text-to-image, image-to-image]
+
+  # FLUX.2 [klein] 9B and 4B: prompt, images, aspect_ratio, output_megapixels
+  # ("0.25", "0.5", "1", "2", "4"), seed, go_fast, output_format,
+  # output_quality. "0.25" and "0.5" aren't offered, as on FLUX.2 [pro].
+  - id: replicate/flux-2-klein-9b
+    provider: replicate
+    media_type: image
+    display_name: FLUX.2 [klein] 9B (Replicate)
+    description: Black Forest Labs FLUX.2 klein 9B on Replicate — a 4-step distilled FLUX.2, from text or up to 5 images.
+    docs_url: https://replicate.com/black-forest-labs/flux-2-klein-9b/api/schema
+    # $0.015 an output megapixel ($0.03 at 2, $0.06 at 4) and $0.002 an
+    # input one, each image counted as one.
+    # @see https://replicate.com/black-forest-labs/flux-2-klein-9b (2026-12-23)
+    pricing:
+      base_cost_usd: 0.015
+      variable_pricing:
+        - { when: { resolution: "1.5K" }, usd: 0.03 }
+        - { when: { resolution: "2K" }, usd: 0.06 }
+        - { when: { references: 1 }, add_usd: 0.002 }
+        - { when: { references: 2 }, add_usd: 0.004 }
+        - { when: { references: 3 }, add_usd: 0.006 }
+        - { when: { references: 4 }, add_usd: 0.008 }
+        - { when: { references: 5 }, add_usd: 0.01 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # webp | jpg | png (Replicate's default is jpg, litegen's jpeg).
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: jpeg }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      # 1:1 from text alone (Replicate's default); an edit that names none keeps
+      # its first image's ("Use 'match_input_image' to match the first input
+      # image's aspect ratio.").
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "9:16", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "21:9", "9:21"]
+      # Sent as `output_megapixels` "1", "2" and "4".
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K"], default: "1K" }
+    # images: "Maximum 5 images."
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 5 }
+    extra_allowlist: [go_fast, output_quality]
+    extra_params:
+      # "Run faster predictions with additional optimizations."
+      go_fast: { kind: bool, default: false }
+      output_quality: { kind: int, min: 0, max: 100, default: 95 }
+    tags: [text-to-image, image-to-image, fast]
+
+  - id: replicate/flux-2-klein-4b
+    provider: replicate
+    media_type: image
+    display_name: FLUX.2 [klein] 4B (Replicate)
+    description: Black Forest Labs FLUX.2 klein 4B on Replicate — the fastest and cheapest FLUX.2, from text or up to 5 images.
+    docs_url: https://replicate.com/black-forest-labs/flux-2-klein-4b/api/schema
+    # $0.001 an output megapixel ($0.002 at 2, $0.004 at 4) and $0.001 an
+    # input one, each image counted as one.
+    # @see https://replicate.com/black-forest-labs/flux-2-klein-4b (2026-12-23)
+    pricing:
+      base_cost_usd: 0.001
+      variable_pricing:
+        - { when: { resolution: "1.5K" }, usd: 0.002 }
+        - { when: { resolution: "2K" }, usd: 0.004 }
+        - { when: { references: 1 }, add_usd: 0.001 }
+        - { when: { references: 2 }, add_usd: 0.002 }
+        - { when: { references: 3 }, add_usd: 0.003 }
+        - { when: { references: 4 }, add_usd: 0.004 }
+        - { when: { references: 5 }, add_usd: 0.005 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # webp | jpg | png (Replicate's default is jpg, litegen's jpeg).
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: jpeg }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      # 1:1 from text alone (Replicate's default); an edit that names none keeps
+      # its first image's ("Use 'match_input_image' to match the first input
+      # image's aspect ratio.").
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "9:16", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "21:9", "9:21"]
+      # Sent as `output_megapixels` "1", "2" and "4".
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K"], default: "1K" }
+    # images: "Maximum 5 images."
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 5 }
+    extra_allowlist: [go_fast, output_quality]
+    extra_params:
+      # "Run faster predictions with additional optimizations."
+      go_fast: { kind: bool, default: false }
+      output_quality: { kind: int, min: 0, max: 100, default: 95 }
+    tags: [text-to-image, image-to-image, fast]
+
+  # FLUX.1 Kontext [pro] and [max]: prompt, input_image, aspect_ratio, seed,
+  # output_format, safety_tolerance, prompt_upsampling.
+  - id: replicate/flux-kontext-pro
+    provider: replicate
+    media_type: image
+    display_name: FLUX.1 Kontext [pro] (Replicate)
+    description: Black Forest Labs FLUX.1 Kontext pro on Replicate — edits an image from an instruction, or generates from text.
+    docs_url: https://replicate.com/black-forest-labs/flux-kontext-pro/api/schema
+    # $0.04 "per output image".
+    # @see https://replicate.com/black-forest-labs/flux-kontext-pro (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # jpg | png (Replicate's default is png); litegen's jpeg goes as jpg.
+      output_format: { kind: string, enum_values: [png, jpeg], default: png }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      # Unnamed, the input image's own (`match_input_image`, Replicate's default).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4", "21:9", "9:21", "2:1", "1:2"]
+    # "input_image (optional): Image to use as reference."
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [safety_tolerance, prompt_upsampling]
+    extra_params:
+      # "0 is most strict and 6 is most permissive. 2 is currently the maximum
+      # allowed when input images are used." (the adapter refuses more first).
+      safety_tolerance: { kind: int, min: 0, max: 6, default: 2 }
+      prompt_upsampling: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image, editing]
+
+  - id: replicate/flux-kontext-max
+    provider: replicate
+    media_type: image
+    display_name: FLUX.1 Kontext [max] (Replicate)
+    description: Black Forest Labs FLUX.1 Kontext max on Replicate — Kontext's best prompt following and typography.
+    docs_url: https://replicate.com/black-forest-labs/flux-kontext-max/api/schema
+    # $0.08 "per output image".
+    # @see https://replicate.com/black-forest-labs/flux-kontext-max (2026-12-23)
+    pricing: { base_cost_usd: 0.08 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # jpg | png (Replicate's default is png); litegen's jpeg goes as jpg.
+      output_format: { kind: string, enum_values: [png, jpeg], default: png }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      # Unnamed, the input image's own (`match_input_image`, Replicate's default).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4", "21:9", "9:21", "2:1", "1:2"]
+    # "input_image (optional): Image to use as reference."
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [safety_tolerance, prompt_upsampling]
+    extra_params:
+      # "0 is most strict and 6 is most permissive. 2 is currently the maximum
+      # allowed when input images are used." (the adapter refuses more first).
+      safety_tolerance: { kind: int, min: 0, max: 6, default: 2 }
+      prompt_upsampling: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image, editing]
+
+  # FLUX1.1 [pro] ultra: prompt, image_prompt ("Image to use with Flux Redux"),
+  # image_prompt_strength, aspect_ratio, raw, seed, safety_tolerance,
+  # output_format. "Images are up to 4 megapixels."
+  - id: replicate/flux-1.1-pro-ultra
+    provider: replicate
+    media_type: image
+    display_name: FLUX1.1 [pro] ultra (Replicate)
+    description: Black Forest Labs FLUX1.1 pro ultra on Replicate — images up to 4 megapixels, with an optional image prompt and a raw mode.
+    docs_url: https://replicate.com/black-forest-labs/flux-1.1-pro-ultra/api/schema
+    # $0.06 "per output image".
+    # @see https://replicate.com/black-forest-labs/flux-1.1-pro-ultra (2026-12-23)
+    pricing: { base_cost_usd: 0.06 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # jpg | png (Replicate's default is jpg, litegen's jpeg).
+      output_format: { kind: string, enum_values: [png, jpeg], default: jpeg }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "9:21"]
+        default: "1:1"
+    ref_inputs:
+      max_total: 1
+      default_role: redux
+      provider_format: { form: url }
+      roles:
+        redux: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [safety_tolerance, raw, image_prompt_strength]
+    extra_params:
+      # "1 is most strict and 6 is most permissive".
+      safety_tolerance: { kind: int, min: 1, max: 6, default: 2 }
+      # "Generate less processed, more natural-looking images".
+      raw: { kind: bool, default: false }
+      # "Blend between the prompt and the image prompt."
+      image_prompt_strength: { kind: float, min: 0, max: 1, default: 0.1 }
+    tags: [text-to-image, image-to-image, premium]
+
+  # FLUX.1 Fill [pro]: prompt, image, mask ("Black areas will be preserved while
+  # white areas will be inpainted. Must have the same size as image. Optional if
+  # you provide an alpha mask in the original image."), steps, guidance, seed,
+  # safety_tolerance, prompt_upsampling, output_format. litegen sends a mask, or
+  # a region drawn as one. `outpaint`, a list of presets, isn't carried.
+  - id: replicate/flux-fill-pro
+    provider: replicate
+    media_type: image
+    display_name: FLUX.1 Fill [pro] (Replicate)
+    description: Black Forest Labs FLUX.1 Fill pro on Replicate — repaints the masked part of an image from a prompt.
+    docs_url: https://replicate.com/black-forest-labs/flux-fill-pro/api/schema
+    # $0.05 "per output image".
+    # @see https://replicate.com/black-forest-labs/flux-fill-pro (2026-12-23)
+    pricing: { base_cost_usd: 0.05 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    prompt: { required: true }
+    params:
+      # jpg | png (Replicate's default is jpg, litegen's jpeg).
+      output_format: { kind: string, enum_values: [png, jpeg], default: jpeg }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      steps: { kind: int, min: 15, max: 50, default: 50 }
+      # Sent as `guidance`.
+      guidance_scale: { kind: float, min: 1.5, max: 100, default: 60 }
+      # A region is drawn as the mask (white edits), as on every mask-taking row.
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+    ref_inputs:
+      max_total: 2
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: [safety_tolerance, prompt_upsampling]
+    extra_params:
+      # "1 is most strict and 6 is most permissive".
+      safety_tolerance: { kind: int, min: 1, max: 6, default: 2 }
+      prompt_upsampling: { kind: bool, default: false }
+    tags: [image-to-image, inpainting]
+
   - id: replicate/sdxl
     provider: replicate
     media_type: image
@@ -248,119 +826,6 @@ models:
     extra_allowlist: []
     tags: [text-to-image]
 
-
-  # Stability AI's SD 3.5 on Replicate (official models, versionless: POST
-  # /v1/models/stability-ai/stable-diffusion-3.5-*/predictions), carried as
-  # Replicate routes beside stability/* (the user, 2026-11-04: "like how
-  # litellm can still use openrouter"). Inputs: prompt, aspect_ratio, cfg,
-  # seed, image, output_format, negative_prompt, prompt_strength (no steps).
-  # @see https://replicate.com/stability-ai/stable-diffusion-3.5-large/llms.txt (2026-11-04)
-
-  - id: replicate/sd3.5-large
-    provider: replicate
-    media_type: image
-    display_name: Stable Diffusion 3.5 Large (Replicate)
-    description: Stability AI SD 3.5 Large on Replicate — text-to-image and image-to-image.
-    docs_url: https://replicate.com/stability-ai/stable-diffusion-3.5-large/api/schema
-    # "price": "$0.065", "title": "per output image" (the model page's price).
-    pricing: { base_cost_usd: 0.065 }
-    capabilities: { text_to_image: true, image_to_image: true }
-    prompt: { required: true }
-    params:
-      # "aspect_ratio … ignored if you are using an input image" (default 1:1).
-      aspect_ratio:
-        kind: aspect_ratio
-        allowed: ["16:9", "1:1", "21:9", "2:3", "3:2", "4:5", "5:4", "9:16", "9:21"]
-        default: "1:1"
-      # "output_format" webp | jpg | png (default webp); litegen's jpeg goes as jpg.
-      output_format: { kind: string, enum_values: [webp, jpeg, png], default: webp }
-      negative_prompt: { kind: string }
-      seed: { kind: seed, min: 0, max: 4294967294 }
-      # "cfg … The guidance scale" (1-10, default 5).
-      guidance_scale: { kind: float, min: 1.0, max: 10.0, default: 5.0 }
-      # "prompt_strength … when using image to image. 1.0 corresponds to full
-      # destruction of information in image" (0-1, default 0.85).
-      strength: { kind: float, min: 0.0, max: 1.0, default: 0.85 }
-    # "image … Input image for image to image mode" (a URL or a data URI).
-    ref_inputs:
-      max_total: 1
-      default_role: init
-      provider_format: { form: url }
-      roles:
-        init: { required: false, min_count: 0, max_count: 1 }
-    extra_allowlist: []
-    tags: [text-to-image, image-to-image]
-
-  - id: replicate/sd3.5-large-turbo
-    provider: replicate
-    media_type: image
-    display_name: Stable Diffusion 3.5 Large Turbo (Replicate)
-    description: Stability AI SD 3.5 Large Turbo on Replicate — fast text-to-image and image-to-image.
-    docs_url: https://replicate.com/stability-ai/stable-diffusion-3.5-large-turbo/api/schema
-    # "price": "$0.04", "title": "per output image" (the model page's price).
-    pricing: { base_cost_usd: 0.04 }
-    capabilities: { text_to_image: true, image_to_image: true }
-    prompt: { required: true }
-    params:
-      # "aspect_ratio … ignored if you are using an input image" (default 1:1).
-      aspect_ratio:
-        kind: aspect_ratio
-        allowed: ["16:9", "1:1", "21:9", "2:3", "3:2", "4:5", "5:4", "9:16", "9:21"]
-        default: "1:1"
-      # "output_format" webp | jpg | png (default webp); litegen's jpeg goes as jpg.
-      output_format: { kind: string, enum_values: [webp, jpeg, png], default: webp }
-      negative_prompt: { kind: string }
-      seed: { kind: seed, min: 0, max: 4294967294 }
-      # "cfg … The guidance scale" (1-10, default 1).
-      guidance_scale: { kind: float, min: 1.0, max: 10.0, default: 1.0 }
-      # "prompt_strength … when using image to image. 1.0 corresponds to full
-      # destruction of information in image" (0-1, default 0.85).
-      strength: { kind: float, min: 0.0, max: 1.0, default: 0.85 }
-    # "image … Input image for image to image mode" (a URL or a data URI).
-    ref_inputs:
-      max_total: 1
-      default_role: init
-      provider_format: { form: url }
-      roles:
-        init: { required: false, min_count: 0, max_count: 1 }
-    extra_allowlist: []
-    tags: [text-to-image, image-to-image]
-
-  - id: replicate/sd3.5-medium
-    provider: replicate
-    media_type: image
-    display_name: Stable Diffusion 3.5 Medium (Replicate)
-    description: Stability AI SD 3.5 Medium on Replicate — text-to-image and image-to-image.
-    docs_url: https://replicate.com/stability-ai/stable-diffusion-3.5-medium/api/schema
-    # "price": "$0.035", "title": "per output image" (the model page's price).
-    pricing: { base_cost_usd: 0.035 }
-    capabilities: { text_to_image: true, image_to_image: true }
-    prompt: { required: true }
-    params:
-      # "aspect_ratio … ignored if you are using an input image" (default 1:1).
-      aspect_ratio:
-        kind: aspect_ratio
-        allowed: ["16:9", "1:1", "21:9", "2:3", "3:2", "4:5", "5:4", "9:16", "9:21"]
-        default: "1:1"
-      # "output_format" webp | jpg | png (default webp); litegen's jpeg goes as jpg.
-      output_format: { kind: string, enum_values: [webp, jpeg, png], default: webp }
-      negative_prompt: { kind: string }
-      seed: { kind: seed, min: 0, max: 4294967294 }
-      # "cfg … The guidance scale" (1-10, default 5).
-      guidance_scale: { kind: float, min: 1.0, max: 10.0, default: 5.0 }
-      # "prompt_strength … when using image to image. 1.0 corresponds to full
-      # destruction of information in image" (0-1, default 0.85).
-      strength: { kind: float, min: 0.0, max: 1.0, default: 0.85 }
-    # "image … Input image for image to image mode" (a URL or a data URI).
-    ref_inputs:
-      max_total: 1
-      default_role: init
-      provider_format: { form: url }
-      roles:
-        init: { required: false, min_count: 0, max_count: 1 }
-    extra_allowlist: []
-    tags: [text-to-image, image-to-image]
-
   - id: replicate/video
     provider: replicate
     media_type: video
@@ -393,3 +858,58 @@ models:
       steps: { kind: int, min: 1, max: 100, default: 25 }
       guidance_scale: { kind: float, min: 1, max: 10, default: 7.5 }
     tags: [text-to-video]
+
+  # FLUX 3 on Replicate ("early access preview"): an official model, served
+  # versionless (POST /v1/models/black-forest-labs/flux-3/predictions). Input:
+  # prompt; images ("One image opens the clip (image-to-video). Two images start
+  # and end it. Three or more (up to 10) become a storyboard — the first starts
+  # it, the last ends it, and the rest fall evenly in between (needs a
+  # duration)."); aspect_ratio; resolution; duration; generate_audio; draft;
+  # safety_tolerance. `start_video`, a clip to continue, isn't carried. No seed.
+  # @see https://replicate.com/black-forest-labs/flux-3/llms.txt (2026-12-23)
+  - id: replicate/flux-3-video
+    provider: replicate
+    media_type: video
+    display_name: FLUX 3 Video (Replicate)
+    description: Black Forest Labs FLUX 3 on Replicate (preview) — text-to-video, a first and last frame, or an evenly spaced storyboard of up to 10 images, with sound, 5 to 20 s at 720p or 1080p, and a cheap draft mode.
+    docs_url: https://replicate.com/black-forest-labs/flux-3/api/schema
+    # "per second of output video", from text or images: $0.17 at 720p, $0.29 at
+    # 1080p, a draft $0.06 (always 720p). The default request is 5 s at 720p:
+    # 5 × $0.17 = $0.85.
+    # @see https://replicate.com/black-forest-labs/flux-3 (2026-12-23)
+    pricing:
+      base_cost_usd: 0.85
+      variable_pricing:
+        - { per_second_usd: 0.17 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.29 }
+        - { when: { extra.draft: true }, per_second_usd: 0.06 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true }
+    params:
+      # `generate_audio`: "Generate synchronized audio (ambient sound, speech,
+      # effects). Set to false for a silent clip."
+      audio: { kind: bool, default: true }
+      # "5" to "20", or "auto" (Replicate's default): litegen always names one,
+      # as the price follows it.
+      duration_seconds: { kind: int, min: 5, max: 20, default: 5 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"]
+      resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        keyframe: { required: false, min_count: 0, max_count: 10, timing: even, not_with: [first_frame, last_frame] }
+    extra_allowlist: [draft, safety_tolerance]
+    extra_params:
+      # "Generate a fast, low-cost draft preview instead of a full-quality clip.
+      # Drafts are 720p." (the adapter refuses one at 1080p first).
+      draft: { kind: bool, default: false }
+      # "0 (strictest) to 4 (most permissive). Requests with image or video inputs
+      # are limited to 2." (the adapter refuses more first).
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [text-to-video, image-to-video, keyframes, preview]

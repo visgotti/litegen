@@ -22,7 +22,7 @@
 `recraftv2_vector` | SVG | 0.044 USD | 1,000
 
 # Models: Parameter | V4.1 Flash V2 | V4.1, V4 | V4 Styles | V3 | V2
-`prompt`, `n`, `size`, `random_seed`, `response_format`, `image_format` | yes | yes | yes | yes | yes
+`prompt`, `n`, `size`, `random_seed`, `response_format`, `image_format`, `zdr` | yes | yes | yes | yes | yes
 `controls.colors`, `controls.background_color` | yes | yes | yes | yes | yes
 `style_id`, `style_reference_urls`, `style_references` | no | yes | yes, one is required | yes | yes
 `style_match` | no | `flexible`, `precise` | `flexible`, `precise` | `regular` | `regular`
@@ -47,9 +47,26 @@
 `random_seed` | integer
 `response_format` | string, `url`
 `image_format` | string, `webp`
+`zdr` | boolean
 
 # Generate image: Models | Sizes
 V4.1, V4.1 Utility, V4.1 Flash V2, V4, V4 Styles (1K) | `1024x1024`, `1536x768`, `768x1536`, `1280x832`, `832x1280`, `1216x896`, `896x1216`, `1152x896`, `896x1152`, `832x1344`, `1280x896`, `896x1280`, `1344x768`, `768x1344`
 V4.1 Pro, V4.1 Utility Pro, V4 Pro, V4 Styles Pro (2K) | `2048x2048`, `3072x1536`, `1536x3072`, `2560x1664`, `1664x2560`, `2432x1792`, `1792x2432`, `2304x1792`, `1792x2304`, `1664x2688`, `2560x1792`, `1792x2560`, `2688x1536`, `1536x2688`
 V3, V2 | `1024x1024`, `2048x1024`, `1024x2048`, `1536x1024`, `1024x1536`, `1365x1024`, `1024x1365`, `1280x1024`, `1024x1280`, `1024x1707`, `1434x1024`, `1024x1434`, `1820x1024`, `1024x1820`
 All vector models | `w:h` ratios only
+
+# Edit an image: Endpoint | What it does | Required fields | Useful optional fields | Models | Price
+`POST /v1/images/imageToImage` | New image from an image and a prompt | `image_url`, `prompt`, `strength` (0 to 1, 1 = least similar) | `model`, `n`, `controls`; V3 only: `style`, `negative_prompt` | V3, V4, V4.1 (not Flash V2); default `recraftv4_1` | 0.04 USD / 0.08 USD with V3; see [Pricing](https://www.recraft.ai/docs/api-reference/pricing.md)
+`POST /v1/images/inpaint` | Regenerate the masked area | `image_url`, `mask_url`, `prompt` | `negative_prompt`, `style`, `style_id`, `n`, `controls` | `recraftv3`, `recraftv3_vector` | 0.04 USD / 0.08 USD
+`POST /v1/images/outpaint` | Extend beyond the borders | `image_url`, `prompt`, and at least one of: `size`, `expand_left` / `expand_right` / `expand_top` / `expand_bottom` (pixels), `zoom_out_percentage`. `size` and `expand_*` can't be combined; `zoom_out_percentage` alone works | `negative_prompt`, `style`, `n` | `recraftv3`, `recraftv3_vector` | 0.04 USD / 0.08 USD
+`POST /v1/images/replaceBackground` | New background from a prompt | `image_url`, `prompt` | `negative_prompt`, `style`, `n` | `recraftv3`, `recraftv3_vector` | 0.04 USD / 0.08 USD
+`POST /v1/images/generateBackground` | Generate the masked background | `image_url`, `mask_url`, `prompt` | `negative_prompt`, `style`, `n` | `recraftv3`, `recraftv3_vector` | 0.04 USD / 0.08 USD
+`POST /v1/images/eraseRegion` | Remove the masked objects. Returns `image`, not `data` (see Process an image) | `image_url`, `mask_url` | none | none | 0.002 USD
+`POST /v1/images/variateImage` | Remix: variations without a prompt | `image_url`, `size` | `model`, `n`, `random_seed` | optional `model` | 0.04 USD
+
+# Process an image: Endpoint | What it does | Optional fields | Price
+`POST /v1/images/vectorize` | Raster to SVG | `version`: `v1` (default, the standard vectorizer) or `v1_pro` (Vectorizer Pro); `shape_stacking`: `hierarchical` (default) or `cut_out` | 0.01 USD (`v1`), 0.04 USD (`v1_pro`)
+`POST /v1/images/removeBackground` | Transparent cutout; SVG in, SVG out | `image_format` | 0.01 USD
+`POST /v1/images/crispUpscale` | Higher resolution, same content | `image_format` | 0.004 USD
+`POST /v1/images/creativeUpscale` | Higher resolution with regenerated detail and faces | `image_format` | 0.25 USD
+`POST /v1/images/enhance` | Re-render with V4.1 Pro, sharper textures | `refinement`: `moderate` (default) or `subtle` | 0.21 USD

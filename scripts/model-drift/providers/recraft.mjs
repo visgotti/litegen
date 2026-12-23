@@ -1,9 +1,9 @@
 // Recraft — three views of the generation endpoint our adapter calls (POST
 // /v1/images/generations, body `model`; GET /v1/users/me is only a health
-// check), plus the docs index. The tools it calls, POST
-// /v1/images/removeBackground and /v1/images/replaceBackground, are ids of
-// their own (`images/<tool>`, present while the spec has the path) with their
-// schemas in the openapi excerpt:
+// check), plus the docs index. Recraft's image tools are endpoints of their
+// own, `POST /v1/images/<tool>`; each is an id here (`images/<tool>`), so a new
+// tool surfaces as a new model does, with the schemas of those we call in the
+// openapi excerpt:
 //  • openapi: the OpenAPI spec the API host serves behind its Swagger UI
 //    (docs/api-reference/swagger → external.api.recraft.ai/doc →
 //    doc/ui/?spec=external-api.yaml → doc/spec/external-api.yaml). It is YAML,
@@ -13,8 +13,8 @@
 //  • models: the docs' one-page API summary for agents (agents.md). Its
 //    "Models" table is the docs' list of every `model` value, with output,
 //    price and prompt limit; the snapshot keeps that table, the per-family
-//    parameter-support table, and the Generate image field and exact-size
-//    tables.
+//    parameter-support table, the Generate image field and exact-size tables,
+//    and the two tables of image tools with their fields and prices.
 //  • endpoints: the docs' markdown twin of the Endpoints page — the "Generate
 //    image" parameter table (names, types/defaults, per-model compatibility).
 //    Its `model` row stopped listing values in 2026-10 (it links the All
@@ -24,7 +24,24 @@
 import { openapiModelIds, openapiExcerpt, parseYaml } from '../extract.mjs';
 
 const ENDPOINTS = ['/v1/images/generations'];
-const TOOLS = ['/v1/images/removeBackground', '/v1/images/replaceBackground'];
+// The tools the adapter calls, by the id each has here.
+const TOOLS = {
+  'recraft/remove-background': 'images/removeBackground',
+  'recraft/replace-background': 'images/replaceBackground',
+  'recraft/inpaint': 'images/inpaint',
+  'recraft/generate-background': 'images/generateBackground',
+  'recraft/outpaint': 'images/outpaint',
+  'recraft/erase-region': 'images/eraseRegion',
+  // `version` v1 (the default) and v1_pro.
+  'recraft/vectorize': 'images/vectorize',
+  'recraft/vectorize-pro': 'images/vectorize',
+  'recraft/upscale-crisp': 'images/crispUpscale',
+  'recraft/upscale-creative': 'images/creativeUpscale',
+  'recraft/enhance-details': 'images/enhance',
+  'recraft/remix': 'images/variateImage',
+};
+const IMAGE_TO_IMAGE = 'images/imageToImage';
+const calledTools = [...new Set([...Object.values(TOOLS), IMAGE_TO_IMAGE])].map((id) => `/v1/${id}`);
 const DOCS = 'https://www.recraft.ai/docs/api-reference';
 
 // Both callbacks of the openapi source parse the same body; parse it once.
@@ -100,7 +117,7 @@ function modelTableIds(md) {
 /** agents.md's typings tables, cell for cell, minus the prose "Notes" column. */
 function agentsTables(md) {
   const out = [];
-  for (const heading of ['Models', 'Generate image']) {
+  for (const heading of ['Models', 'Generate image', 'Edit an image', 'Process an image']) {
     for (const { header, rows } of tables(agentsSection(md, heading))) {
       const keep = header.map((h, k) => (h === 'Notes' ? -1 : k)).filter((k) => k >= 0);
       out.push(`# ${heading}: ${keep.map((k) => header[k]).join(' | ')}`);
@@ -114,20 +131,30 @@ function agentsTables(md) {
 export default {
   provider: 'recraft',
   models: {
-    'recraft/recraftv3': 'recraftv3',
-    'recraft/recraftv3_vector': 'recraftv3_vector',
+    // Image to image too, on V3 (its price: "The image-to-image price is for V3.").
+    'recraft/recraftv3': ['recraftv3', IMAGE_TO_IMAGE],
+    'recraft/recraftv3_vector': ['recraftv3_vector', IMAGE_TO_IMAGE],
     'recraft/recraftv2': 'recraftv2',
     'recraft/recraftv4_1': 'recraftv4_1',
-    // Deprecated 2026-11-16: Recraft "Replaced V4.1 Flash" with V4.1 Flash V2,
-    // so this id reads `missing upstream` until the row is removed.
-    'recraft/recraftv4_1_flash': 'recraftv4_1_flash',
     'recraft/recraftv4_1_flash_v2': 'recraftv4_1_flash_v2',
     'recraft/recraftv4_1_pro': 'recraftv4_1_pro',
     'recraft/recraftv4_1_vector': 'recraftv4_1_vector',
     'recraft/recraftv4_1_pro_vector': 'recraftv4_1_pro_vector',
     'recraft/recraftv2_vector': 'recraftv2_vector',
-    'recraft/remove-background': 'images/removeBackground',
-    'recraft/replace-background': 'images/replaceBackground',
+    // Carried 2026-12-23: V4, the predictability-tuned V4.1 Utility, V4 Styles.
+    'recraft/recraftv4': 'recraftv4',
+    'recraft/recraftv4_vector': 'recraftv4_vector',
+    'recraft/recraftv4_pro': 'recraftv4_pro',
+    'recraft/recraftv4_pro_vector': 'recraftv4_pro_vector',
+    'recraft/recraftv4_1_utility': 'recraftv4_1_utility',
+    'recraft/recraftv4_1_utility_vector': 'recraftv4_1_utility_vector',
+    'recraft/recraftv4_1_utility_pro': 'recraftv4_1_utility_pro',
+    'recraft/recraftv4_1_utility_pro_vector': 'recraftv4_1_utility_pro_vector',
+    'recraft/recraftv4_styles': 'recraftv4_styles',
+    'recraft/recraftv4_styles_vector': 'recraftv4_styles_vector',
+    'recraft/recraftv4_styles_pro': 'recraftv4_styles_pro',
+    'recraft/recraftv4_styles_pro_vector': 'recraftv4_styles_pro_vector',
+    ...TOOLS,
   },
   sources: [
     {
@@ -136,11 +163,13 @@ export default {
       expect: 'text',
       extract: (_text, body) => [
         ...openapiModelIds(spec(body), { paths: ENDPOINTS }),
-        ...TOOLS.filter((p) => spec(body).paths[p]?.post).map((p) => p.replace('/v1/', '')),
+        ...Object.entries(spec(body).paths)
+          .filter(([path, ops]) => ops.post && /^\/v1\/images\/(?!generations(?:\/|$))[^/]+$/.test(path))
+          .map(([path]) => path.replace('/v1/', '')),
       ],
       snapshot: (_text, body, { ours }) =>
         `# endpoints\n${Object.keys(spec(body).paths).sort().join('\n')}\n\n` +
-        openapiExcerpt(spec(body), { paths: [...ENDPOINTS, ...TOOLS], ours }),
+        openapiExcerpt(spec(body), { paths: [...ENDPOINTS, ...calledTools], ours }),
     },
     {
       key: 'models',
@@ -180,21 +209,6 @@ export default {
       pattern: /_raster$/,
       reason:
         'explicit-raster spelling of the undecorated id (docs: "every raster model also accepts a `_raster` alias of the same model"); the OpenAPI enum and the agents.md Models table list these',
-    },
-    // recraftv4, recraftv4_vector, recraftv4_pro, recraftv4_pro_vector — not recraftv4_1*.
-    {
-      pattern: /^recraftv4(?:_pro)?(?:_vector)?$/,
-      reason: 'skipped 2026-09-11: the V4 (non-.1) generation; V4.1 is carried',
-    },
-    // recraftv4_1_utility, _utility_vector, _utility_pro, _utility_pro_vector.
-    {
-      pattern: /^recraftv4_1_utility(?:_pro)?(?:_vector)?$/,
-      reason: 'skipped 2026-09-11: the V4.1 utility variants (the predictability-tuned twins of V4.1, same prices); not carried',
-    },
-    // recraftv4_styles, _styles_vector, _styles_pro, _styles_pro_vector.
-    {
-      pattern: /^recraftv4_styles(?:_pro)?(?:_vector)?$/,
-      reason: 'skipped 2026-09-11: the V4 Styles family always requires a style (style_id or style references), a workflow we do not expose',
     },
   ],
 };

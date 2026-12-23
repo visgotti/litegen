@@ -87,6 +87,10 @@ from .image_segmentation_response_metadata_type_0 import (
     ImageSegmentationResponseMetadataType0,
 )
 from .image_view import ImageView
+from .import_provider_keys_request import ImportProviderKeysRequest
+from .import_provider_keys_request_variables import ImportProviderKeysRequestVariables
+from .import_provider_keys_response import ImportProviderKeysResponse
+from .imported_provider_key import ImportedProviderKey
 from .in_place_mode import InPlaceMode
 from .invitation import Invitation
 from .invitation_view import InvitationView
@@ -220,6 +224,7 @@ from .provider_config_view import ProviderConfigView
 from .provider_config_view_model_mapping import ProviderConfigViewModelMapping
 from .provider_credential_info import ProviderCredentialInfo
 from .provider_health import ProviderHealth
+from .provider_key_import_status import ProviderKeyImportStatus
 from .provider_settings import ProviderSettings
 from .provider_settings_extra_headers_type_0 import ProviderSettingsExtraHeadersType0
 from .provider_settings_model_mapping_type_0 import ProviderSettingsModelMappingType0
@@ -388,6 +393,10 @@ __all__ = (
     "ImageSegmentationResponse",
     "ImageSegmentationResponseMetadataType0",
     "ImageView",
+    "ImportedProviderKey",
+    "ImportProviderKeysRequest",
+    "ImportProviderKeysRequestVariables",
+    "ImportProviderKeysResponse",
     "InPlaceMode",
     "Invitation",
     "InvitationView",
@@ -507,6 +516,7 @@ __all__ = (
     "ProviderConfigViewModelMapping",
     "ProviderCredentialInfo",
     "ProviderHealth",
+    "ProviderKeyImportStatus",
     "ProviderSettings",
     "ProviderSettingsExtraHeadersType0",
     "ProviderSettingsModelMappingType0",

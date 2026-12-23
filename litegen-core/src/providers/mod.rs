@@ -309,10 +309,17 @@ mod extra_fields_tests {
 /// endpoint (or action) per row, so nothing on the wire names a model that
 /// `model_mapping` could replace.
 pub const NO_MODEL_ID: &[(&str, &str)] = &[
-    ("ideogram", "the endpoint (/v1/ideogram-v3/generate, /v1/ideogram-v4/generate) and rendering_speed pick the model"),
-    ("pixellab", "one endpoint per model (/create-image-pixflux)"),
+    ("ideogram", "the endpoint (/v1/ideogram-v3/generate, /v2/image/generate/ideogram-4-6, /v2/video/generate/kling-4…) and rendering_speed pick the model"),
+    ("pixellab", "one endpoint per model (/create-image-pixflux, /create-image-pixen, /inpaint…)"),
     ("hunyuan", "Tencent Cloud's X-TC-Action names the job type (SubmitHunyuanImageJob, SubmitHunyuanToVideoJob…)"),
     ("recraft/remove-background", "POST /images/removeBackground takes only the image"),
+    ("recraft/erase-region", "POST /images/eraseRegion takes only the image and its mask"),
+    ("recraft/vectorize", "POST /images/vectorize names its vectorizer in `version`"),
+    ("recraft/vectorize-pro", "POST /images/vectorize names its vectorizer in `version`"),
+    ("recraft/upscale-crisp", "POST /images/crispUpscale takes only the image"),
+    ("recraft/upscale-creative", "POST /images/creativeUpscale takes only the image"),
+    ("recraft/enhance-details", "POST /images/enhance always runs Recraft V4.1 Pro"),
+    ("recraft/remix", "POST /images/variateImage picks its own model unless told, and litegen tells it none"),
 ];
 
 /// Headers a default on every request would break: the framing and

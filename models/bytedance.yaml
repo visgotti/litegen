@@ -1,6 +1,13 @@
 models:
   # ByteDance Seedream/Seedance via Volcengine Ark / BytePlus ModelArk. Bearer (Ark key).
   # Host via api_base: ark.ap-southeast.bytepluses.com (intl) | ark.cn-beijing.volces.com (China).
+  # No row caps its prompt: BytePlus recommends a length and sets no limit
+  # ("Prompt length recommendation: Use no more than 300 Chinese characters or
+  # 600 English words" for images; "Recommended prompt length: no more than 500
+  # Chinese characters or 1,000 English words" for video). The 3000 characters
+  # litegen used to allow refused prompts inside both.
+  # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
+  # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api (2026-12-23)
   # ─── Seedream (image, sync, OpenAI-compatible) ────────────────────────────
   - id: bytedance/seedream-4-0-250828
     provider: bytedance
@@ -8,19 +15,21 @@ models:
     display_name: Seedream 4.0
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 4.0 text-to-image + multi-reference edit.
+    # "`seedream-4-0-250828` |Free |$0.03" (per output image; input images free).
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
     pricing: { base_cost_usd: 0.03 }
     capabilities: { text_to_image: true, image_to_image: true }
-    prompt: { required: true, max_length: 3000 }
+    prompt: { required: true }
     # No `seed`: the Image generation API has no seed parameter for Seedream 4.0
     # (it was a Seedream 3.0 / SeedEdit 3.0 option, both deactivated).
-    # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api
+    # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
     params:
-      # "Total pixels range: [`1280x720=921,600`, `4096x4096=16,777,216`]" and
-      # "Aspect ratio range: [1/16, 16]": refused before billing, never
-      # snapped (800x800 is under the floor). The edge box is the rule's
-      # extremes — 240 = sqrt(921600/16), 16384 = sqrt(16777216*16) — and every
-      # size in the vendor's 1K/2K/4K table (up to 6240x2656) fits.
-      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-11-03)
+      # "Total pixels range: [`1280x720`, `4096x4096`]" and "Aspect ratio range:
+      # [1/16, 16]": refused before billing, never snapped (800x800 is under the
+      # floor). The edge box is the rule's extremes — 240 = sqrt(921600/16),
+      # 16384 = sqrt(16777216*16) — and every size in the vendor's 1K/2K/4K table
+      # (up to 6240x2656) fits.
+      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
       size:
         kind: size
         mode: freeform
@@ -32,8 +41,8 @@ models:
         max_pixels: 16777216
         max_aspect: 16.0
     ref_inputs:
-      # "Seedream 5.0 lite, 4.5, and 4.0 support up to 14 reference images."
-      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api
+      # "Seedream-5.0-lite, 4.5, and 4.0 support up to 14 reference images."
+      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
       max_total: 14
       default_role: init
       provider_format: { form: base64 }
@@ -41,7 +50,7 @@ models:
         init: { required: false, min_count: 0, max_count: 14 }
     extra_allowlist: [watermark]
     extra_params:
-      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default: true`").
+      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default true`").
       watermark: { kind: bool, default: true }
     tags: [text-to-image, image-to-image]
 
@@ -49,34 +58,35 @@ models:
   # vendor's recommended replacement is Seedream 5.0 lite.
   # @see https://docs.byteplus.com/en/docs/modelark/model-deprecation-notice
   #
-  # Seedream 5.0 lite and 4.5 share one request contract (re-read 2026-11-03):
+  # Seedream 5.0 lite and 4.5 share one request contract (re-read 2026-12-23):
   # no `seed` (the Image generation API documents none), up to 14 reference
   # images, and WxH sizes with "Total pixels range: [`2560x1440`(3,686,400),
   # `4096x4096`(16,777,216)]" and "Aspect ratio range: [1/16, 16]" — a stricter
   # floor than 4.0's 921600, held as min_pixels/max_pixels/max_aspect so the
   # page's "Invalid example: `1500x1500`" is refused before billing. The edge
   # box is the rule's extremes: 480 = sqrt(3686400/16), 16384 =
-  # sqrt(16777216*16). The vendor default is 2048x2048. Only 5.0 lite takes
-  # `output_format` ("Supported models: … Seedream 5.0 lite").
-  # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-11-03)
+  # sqrt(16777216*16). The vendor default is 2048x2048. Of the two only 5.0
+  # lite takes `output_format` ("Default `jpeg`; Options `png`, `jpeg`").
+  # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
   - id: bytedance/seedream-5-0-lite-260128
     provider: bytedance
     media_type: image
     display_name: Seedream 5.0 Lite
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 5.0 lite text-to-image + multi-reference edit.
-    # "seedream-5-0-lite-260128 | Free | 0.035" (USD per output image).
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing
+    # "`seedream-5-0-lite-260128` |Free |$0.035" (per output image; input images free).
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
     pricing: { base_cost_usd: 0.035 }
     capabilities: { text_to_image: true, image_to_image: true }
-    prompt: { required: true, max_length: 3000 }
+    prompt: { required: true }
     # Region: deactivated in eu-west-1 on 2026-09-10 ("Please use these models in
     # ap-southeast-1"); still served in ap-southeast-1, the adapter's default
     # api_base (ark.ap-southeast.bytepluses.com). An api_base pointed at the
     # eu-west-1 host will fail for this model.
-    # @see https://docs.byteplus.com/en/docs/modelark/model-deprecation-notice
+    # @see https://docs.byteplus.com/en/docs/modelark/model-deprecation-notice (2026-12-23)
     params:
-      # "output_format `string` `Default: jpeg` … Valid values: `png`, `jpeg`".
+      # Seedream-5.0-lite: "Default `jpeg`; Options `png`, `jpeg`".
+      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
       output_format: { kind: string, enum_values: [png, jpeg], default: jpeg }
       size:
         kind: size
@@ -89,8 +99,8 @@ models:
         max_pixels: 16777216
         max_aspect: 16.0
     ref_inputs:
-      # "Seedream 5.0 lite, 4.5, and 4.0 support up to 14 reference images."
-      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api
+      # "Seedream-5.0-lite, 4.5, and 4.0 support up to 14 reference images."
+      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
       max_total: 14
       default_role: init
       provider_format: { form: base64 }
@@ -98,7 +108,7 @@ models:
         init: { required: false, min_count: 0, max_count: 14 }
     extra_allowlist: [watermark]
     extra_params:
-      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default: true`").
+      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default true`").
       watermark: { kind: bool, default: true }
     tags: [text-to-image, image-to-image]
 
@@ -108,11 +118,11 @@ models:
     display_name: Seedream 4.5
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 4.5 text-to-image + multi-reference edit.
-    # "seedream-4-5-251128 | Free | 0.04" (USD per output image).
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing
+    # "`seedream-4-5-251128` |Free |$0.04" (per output image; input images free).
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
     pricing: { base_cost_usd: 0.04 }
     capabilities: { text_to_image: true, image_to_image: true }
-    prompt: { required: true, max_length: 3000 }
+    prompt: { required: true }
     params:
       size:
         kind: size
@@ -125,8 +135,8 @@ models:
         max_pixels: 16777216
         max_aspect: 16.0
     ref_inputs:
-      # "Seedream 5.0 lite, 4.5, and 4.0 support up to 14 reference images."
-      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api
+      # "Seedream-5.0-lite, 4.5, and 4.0 support up to 14 reference images."
+      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
       max_total: 14
       default_role: init
       provider_format: { form: base64 }
@@ -134,37 +144,113 @@ models:
         init: { required: false, min_count: 0, max_count: 14 }
     extra_allowlist: [watermark]
     extra_params:
-      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default: true`").
+      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default true`").
+      watermark: { kind: bool, default: true }
+    tags: [text-to-image, image-to-image]
+
+  # Seedream 5.5 (`dola-seedream-5-5-261028`, new 2026-10-28) on the same Image
+  # generation API; ark_model_id swaps `dola-` for `doubao-` on a Volcengine
+  # host.
+  #   - "Seedream-5.5, Seedream-5.0-pro, and Seedream-5.0-flash support up to 10
+  #     reference images."
+  #   - WxH "Total pixel range: [`1280x720` (921,600), `2880x2880` (8,294,400)]"
+  #     and "Aspect ratio range: [1/16, 16]" — the edge box is the rule's
+  #     extremes, 240 = sqrt(921600/16) and 11520 = sqrt(8294400*16). The vendor
+  #     default with no size is the `2K` preset.
+  #   - `output_format`: "Default `png`; Options `png`, `jpeg`" (the siblings'
+  #     default is jpeg).
+  #   - `background`: "Default `auto`; Options `auto`, `transparent`,
+  #     `opaque`", from text or up to 10 references. litegen's
+  #     two values are declared; none named leaves the vendor's `auto`. "The
+  #     request fails when `output_format` is `jpeg` and `background` is
+  #     `transparent`", a pair litegen refuses first.
+  #   - no `seed`; "Sequential image generation, web search, and streaming output
+  #     are not currently supported."
+  # Not carried: layer decomposition (one answer of up to 100 images) and its
+  # text recognition.
+  # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
+  # @see https://docs.byteplus.com/en/docs/modelark/model-list (2026-12-23)
+  - id: bytedance/dola-seedream-5-5-261028
+    provider: bytedance
+    media_type: image
+    display_name: Seedream 5.5
+    docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
+    description: ByteDance Seedream 5.5 text-to-image + up to 10-reference edit, up to 4K, with native transparency.
+    # "`dola-seedream-5-5-261028` |$0.008 |921,600 ≤ P ≤ 1536² × 1.05²
+    # (2,601,123.84): $0.020", then "(4,624,220.16): $0.035" and "2880²
+    # (8,294,400): $0.079" (P: the output's pixels). The default request (2K,
+    # every ratio of it 4.0 to 4.5 megapixels) is $0.035. "Σ (each input image ×
+    # input image unit price)": $0.008 for each reference, the first included.
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.035
+      variable_pricing:
+        - { when: { size: '*', megapixels: { lte: 2.60112384 } }, usd: 0.02 }
+        - { when: { size: '*', megapixels: { gt: 4.62422016 } }, usd: 0.079 }
+        - { when: { references: 1 }, add_usd: 0.008 }
+        - { when: { references: 2 }, add_usd: 0.016 }
+        - { when: { references: 3 }, add_usd: 0.024 }
+        - { when: { references: 4 }, add_usd: 0.032 }
+        - { when: { references: 5 }, add_usd: 0.04 }
+        - { when: { references: 6 }, add_usd: 0.048 }
+        - { when: { references: 7 }, add_usd: 0.056 }
+        - { when: { references: 8 }, add_usd: 0.064 }
+        - { when: { references: 9 }, add_usd: 0.072 }
+        - { when: { references: 10 }, add_usd: 0.08 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      output_format: { kind: string, enum_values: [png, jpeg], default: png }
+      background: { kind: string, enum_values: [transparent, opaque] }
+      size:
+        kind: size
+        mode: freeform
+        min_width: 240
+        max_width: 11520
+        min_height: 240
+        max_height: 11520
+        min_pixels: 921600
+        max_pixels: 8294400
+        max_aspect: 16.0
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [watermark]
+    extra_params:
+      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default true`").
       watermark: { kind: bool, default: true }
     tags: [text-to-image, image-to-image]
 
   # Seedream 5.0 pro and 5.0 flash (new 2026-11-03) on the same Image
   # generation API: BytePlus ids `dola-seedream-5-0-pro-260628` and
   # `dola-seedream-5-0-flash-260915` (ark_model_id swaps `dola-` for
-  # `doubao-` on a Volcengine host). "Seedream 5.0 pro and Seedream 5.0 flash
-  # support up to 10 reference images"; WxH "Total pixels range: [`1280x720`
-  # (921,600), `2048x2048x1.1025`(4,624,220)]", "Aspect ratio range: [1/16,
-  # 16]" — the edge box is the rule's extremes, 240 = sqrt(921600/16) and 8601 =
-  # floor(sqrt(4624220*16)); "sequential_image_generation is not supported"
-  # (litegen never sends it); no `seed`. The vendor default with no size is the
-  # `2K` preset. Not carried: layer decomposition, interactive editing, the
-  # transparent background (one alpha input image only) and
+  # `doubao-` on a Volcengine host). "Seedream-5.5, Seedream-5.0-pro, and
+  # Seedream-5.0-flash support up to 10 reference images."; WxH "Total pixels
+  # range: [`1280x720`(921,600), `2048x2048x1.1025`(4,624,220)]", "Aspect ratio
+  # range: [1/16, 16]" — the edge box is the rule's extremes, 240 =
+  # sqrt(921600/16) and 8601 = floor(sqrt(4624220*16));
+  # "`sequential_image_generation` is not supported" (litegen never sends it);
+  # no `seed`. The vendor default with no size is the `2K` preset. Not carried:
+  # layer decomposition, interactive editing, the transparent background ("Only
+  # one reference image is supported", and it needs an alpha channel) and
   # optimize_prompt_options.
-  # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-11-03)
-  # @see https://docs.byteplus.com/en/docs/modelark/model-list (2026-11-03)
+  # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
+  # @see https://docs.byteplus.com/en/docs/modelark/model-list (2026-12-23)
   - id: bytedance/dola-seedream-5-0-pro-260628
     provider: bytedance
     media_type: image
     display_name: Seedream 5.0 Pro
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 5.0 pro text-to-image + up to 10-reference edit.
-    # "dola-seedream-5-0-pro-260628 | First image: Free · From the second
-    # image: $0.003 | Up to 2.61 million pixels (1.5K or lower): $0.045 · More
-    # than 2.61 million pixels (higher than 1.5K): $0.09". The default request
-    # (2K) is $0.09; a size of 2.61 MP or less is $0.045 (the first rule).
-    # References after the first add $0.003 each (the rules after it; at most
-    # 10 are sent).
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-11-03)
+    # "First image: Free", "From the second image: $0.003"; single-image
+    # generation "P ≤ 2.61 million (1.5K or lower): $0.045", "2.61 million (higher
+    # than 1.5K): $0.09". The default request (2K) is $0.09; a size of 2.61 MP or
+    # less is $0.045 (the first rule). References after the first add $0.003 each
+    # (the rules after it; at most 10 are sent).
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
     pricing:
       base_cost_usd: 0.09
       variable_pricing:
@@ -179,9 +265,10 @@ models:
         - { when: { references: 9 }, add_usd: 0.024 }
         - { when: { references: 10 }, add_usd: 0.027 }
     capabilities: { text_to_image: true, image_to_image: true }
-    prompt: { required: true, max_length: 3000 }
+    prompt: { required: true }
     params:
-      # "output_format `string` `Default: jpeg` … Valid values: `png`, `jpeg`".
+      # Seedream-5.0-pro: "Default `jpeg`; Options `png`, `jpeg`".
+      # @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
       output_format: { kind: string, enum_values: [png, jpeg], default: jpeg }
       size:
         kind: size
@@ -201,7 +288,7 @@ models:
         init: { required: false, min_count: 0, max_count: 10 }
     extra_allowlist: [watermark]
     extra_params:
-      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default: true`").
+      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default true`").
       watermark: { kind: bool, default: true }
     tags: [text-to-image, image-to-image]
 
@@ -211,12 +298,12 @@ models:
     display_name: Seedream 5.0 Flash
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 5.0 flash — fast text-to-image + up to 10-reference edit.
-    # "dola-seedream-5-0-flash-260915 | Free | $0.018" (input images free;
-    # USD per output image).
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-11-03)
+    # "`dola-seedream-5-0-flash-260915` |Free |$0.018" (per output image; input
+    # images free).
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
     pricing: { base_cost_usd: 0.018 }
     capabilities: { text_to_image: true, image_to_image: true }
-    prompt: { required: true, max_length: 3000 }
+    prompt: { required: true }
     params:
       output_format: { kind: string, enum_values: [png, jpeg], default: jpeg }
       size:
@@ -237,21 +324,45 @@ models:
         init: { required: false, min_count: 0, max_count: 10 }
     extra_allowlist: [watermark]
     extra_params:
-      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default: true`").
+      # From Ark's image API (drift snapshot bytedance/image-api.txt: "watermark `boolean` `Default true`").
       watermark: { kind: bool, default: true }
     tags: [text-to-image, image-to-image, fast]
 
   # ─── Seedance (video, async task) ─────────────────────────────────────────
+  # What every Seedance row shares (the create-task page, restructured 2026-12-22):
+  #   - The prompt is optional beside an image ("Text (optional) + image") and
+  #     needed for text-to-video: bytedance.rs sends no empty text block.
+  #   - `seed`: "Seed integer used to control the randomness of generated
+  #     content.", "[-1, 2147483647]" (-1 = random; omit it instead). The page
+  #     named the 1.x models beside it until 2026-12-22 and names none now
+  #     (`camera_fixed` beside it still lists "Seedance-1.0-pro"), so every row
+  #     declares it.
+  #   - Tokens a second = width x height x 24 fps / 1024: "(Input video duration
+  #     + output video duration) × output video width × output video height ×
+  #     output video frame rate" / 1024 (model-pricing). Images add none.
+  # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api (2026-12-23)
+  # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+  #
+  # Seedance 1.0 pro and pro fast: the create-task page no longer gives their
+  # resolutions and lengths; the model list does ("seedance-1-0-pro-250528":
+  # `480p`, `720p`, `1080p`, "2-12 seconds"), and the video tutorial (the 1.0
+  # "series: `[2, 12]`", with a 1080p pixel table). The price
+  # table's 1080p column reads "Not supported" for both, against that list, the
+  # tutorial and its own billing example ("1920×1088 … $0.61"), so 1080p stays;
+  # it is litegen's default for both, sent on every request.
+  # @see https://docs.byteplus.com/en/docs/modelark/model-list (2026-12-23)
+  # @see https://docs.byteplus.com/en/docs/modelark/video-generation-tutorial (2026-12-23)
+  # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
   - id: bytedance/doubao-seedance-1-0-pro-250528
     provider: bytedance
     media_type: video
     display_name: Seedance 1.0 Pro
     docs_url: https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
     description: ByteDance Seedance 1.0 Pro text/image-to-video (first/last frame).
-    # $2.5 per 1M tokens; the default request (1080p, 16:9 1920x1088, 5 s, 24
-    # fps = 244800 tokens) is listed at $0.61. Verified 2026-09-11.
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing
-    # @see scripts/model-drift/snapshots/bytedance/pricing.txt ("billing example", re-read 2026-11-03)
+    # $2.50 per 1M tokens; the default request (1080p, 16:9 1920x1088, 5 s, 24
+    # fps = 244800 tokens) is listed at $0.61.
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    # @see scripts/model-drift/snapshots/bytedance/pricing.txt ("billing example", re-read 2026-12-23)
     pricing:
       base_cost_usd: 0.612
       # $2.5 per 1M tokens, at width x height x 24 fps / 1024 tokens a second
@@ -263,20 +374,14 @@ models:
         - { when: { resolution: 720p }, per_second_usd: 0.05148 }
         - { when: { resolution: 480p }, per_second_usd: 0.0243 }
     capabilities: { text_to_video: true, image_to_video: true }
-    prompt: { required: true, max_length: 3000 }
+    prompt: { required: false, required_for_text_to_video: true }
     params:
       # PixelGenie L10: camera fixed is sent as camera_fixed: true (default false).
       camera: { kind: string, enum_values: [fixed, auto], default: auto }
-      # "Dreamina Seedance 1.0 pro: Default 5; supports [2, 12]."
-      # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
-      # "duration `integer`": whole seconds, so a fraction is rounded once,
-      # before the per-second price (C5).
+      # "2-12 seconds" (above). "duration `integer`": whole seconds, so a
+      # fraction is rounded once, before the per-second price (C5).
       duration_seconds: { kind: int, min: 2, max: 12, default: 5 }
-      # seed: [-1, 2147483647], supported by Seedance 1.0 pro (-1 = random;
-      # omit it instead). @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
       seed: { kind: seed, min: 0, max: 2147483647 }
-      # "Seedance 1.0 pro: Default 1080p; supports 480p, 720p, and 1080p."
-      # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api (2026-10-12)
       resolution:
         kind: string
         enum_values: [480p, 720p, 1080p]
@@ -290,14 +395,14 @@ models:
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame needs a first: "Two image_url objects must be provided" (bytedance.rs refuses one alone).
+        # A last frame needs a first: "Provide two `image_url` objects." (bytedance.rs refuses one alone).
         last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     # Extras are merged into the request body, where the documented field is
     # `camera_fixed` (`camerafixed` was the legacy `--camerafixed` prompt flag).
     # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
     extra_allowlist: [watermark]
     extra_params:
-      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default value: false`").
+      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default false`").
       watermark: { kind: bool, default: false }
     tags: [text-to-video, image-to-video]
 
@@ -312,8 +417,8 @@ models:
     description: ByteDance Seedance 1.0 Pro Fast text-to-video and first-frame image-to-video.
     # $1 per 1M tokens; the default request (1080p, 16:9 1920x1088, 5 s, 24 fps
     # = 244800 tokens) is listed at $0.24.
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing
-    # @see scripts/model-drift/snapshots/bytedance/pricing.txt ("billing example", re-read 2026-11-03)
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    # @see scripts/model-drift/snapshots/bytedance/pricing.txt ("billing example", re-read 2026-12-23)
     pricing:
       base_cost_usd: 0.2448
       # $1 per 1M tokens at the same token rates as 1.0 Pro: 5 s at 1080p is
@@ -322,23 +427,18 @@ models:
         - { per_second_usd: 0.04896 }
         - { when: { resolution: 720p }, per_second_usd: 0.020592 }
         - { when: { resolution: 480p }, per_second_usd: 0.00972 }
-    # "Dreamina Seedance 1.0 pro fast: Supports image-to-video (first frame) and
-    # text-to-video" — no first-and-last-frame mode, so no last_frame role.
-    # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+    # "Supports image-to-video (first frame) and text-to-video." — no
+    # first-and-last-frame mode, so no last_frame role.
+    # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
-    prompt: { required: true, max_length: 3000 }
+    prompt: { required: false, required_for_text_to_video: true }
     params:
       # PixelGenie L10: camera fixed is sent as camera_fixed: true (default false).
       camera: { kind: string, enum_values: [fixed, auto], default: auto }
-      # "Dreamina Seedance 1.0 pro fast: Default 5; supports [2, 12]."
-      # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
-      # "duration `integer`": whole seconds, so a fraction is rounded once,
-      # before the per-second price (C5).
+      # "2-12 seconds" (above). "duration `integer`": whole seconds, so a
+      # fraction is rounded once, before the per-second price (C5).
       duration_seconds: { kind: int, min: 2, max: 12, default: 5 }
-      # seed: [-1, 2147483647], supported by Seedance 1.0 pro fast (-1 = random;
-      # omit it instead). @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
       seed: { kind: seed, min: 0, max: 2147483647 }
-      # "Dreamina Seedance 1.0 pro fast: Default 1080p; supports 480p, 720p, and 1080p."
       resolution:
         kind: string
         enum_values: [480p, 720p, 1080p]
@@ -354,77 +454,359 @@ models:
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-    # watermark, camera_fixed (1.5 pro / 1.0 pro / 1.0 pro fast) and
-    # callback_url are documented request-body fields. callback_url is
-    # litegen's (it polls the task and fires the key's webhook), so it is
-    # never allowlisted.
-    # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+    # watermark, camera_fixed (1.0 pro / 1.0 pro fast) and callback_url are
+    # documented request-body fields. callback_url is litegen's (it polls the
+    # task and fires the key's webhook), so it is never allowlisted.
+    # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api (2026-12-23)
     extra_allowlist: [watermark]
     extra_params:
-      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default value: false`").
+      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default false`").
       watermark: { kind: bool, default: false }
     tags: [text-to-video, image-to-video, fast]
 
-  # Seedance 2.0 mini: text-to-video plus first-frame and first-and-last-frame
-  # image-to-video. The 2.0 series' omni reference-to-video (reference_image /
-  # reference_video / reference_audio roles) is NOT declared: the adapter only
-  # sends image_url blocks and tags only first_frame / last_frame roles.
-  # Activation: the 2.0 series (mini included) needs USD 30 in BytePlus credits,
-  # an AI Savings Plan or a resource pack before the model can be enabled.
-  # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
-  # @see https://docs.byteplus.com/en/docs/modelark/seedance-model-activation-usage-and-refund
+  # Seedance 2.0, 2.0 fast and 2.0 mini (one contract, re-read 2026-12-23;
+  # 2.0 and 2.0 fast carried since then):
+  #   - text-to-video, first-frame and first-and-last-frame image-to-video, or
+  #     up to 9 reference images (`role` "to `reference_image` for every reference
+  #     image."): the three "are mutually exclusive and cannot be combined."
+  #   - duration "Range `[4, 15]`; or set to `-1` (automatic selection)", whole
+  #     seconds; litegen's default is 5. `-1` is not offered: the model would
+  #     pick the length, and so the price.
+  #   - ratio "Supports `adaptive` or a specified aspect ratio", with a frame
+  #     too; none named leaves the vendor's default, `adaptive`.
+  # Not carried: reference videos and audio, video editing and extension
+  # (litegen's request has no such inputs here). "The request body size must not
+  # exceed 64 MB" with every image in it as base64 (can't express).
+  # Activation: a 2.x model needs a BytePlus balance over USD 30, an AI Savings
+  # Plan or a resource pack before it can be enabled. Pictures of real people
+  # are refused ("do not support directly uploading reference images or videos
+  # that contain real human faces").
+  # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api (2026-12-23)
+  # @see https://docs.byteplus.com/en/docs/modelark/seedance-model-activation-usage-and-refund (2026-12-23)
   - id: bytedance/dreamina-seedance-2-0-mini-260615
     provider: bytedance
     media_type: video
     display_name: Seedance 2.0 Mini
     docs_url: https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
-    description: ByteDance Dreamina Seedance 2.0 mini text/image-to-video (first/last frame), with generated audio.
-    # $3.5 per 1M tokens (480p/720p, input without video); the default request
-    # (720p, 5 s) is listed at $0.38 per video. List price, no discount
-    # (re-read 2026-11-09; the 60% launch discount ended 2026-10-07).
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-11-09)
-    # @see scripts/model-drift/snapshots/bytedance/video-api.txt (sizes, re-read 2026-11-03)
+    description: ByteDance Dreamina Seedance 2.0 mini text-to-video, first/last-frame image-to-video or up to 9 reference images, with generated audio.
+    # $3.50 per 1M tokens (480p and 720p, input without video) at the 2.0 series'
+    # 16:9 sizes: 720p 1280x720 = 21600 tokens a second, 480p 864x496 = 10044.
+    # The default request (720p, 5 s) is $0.378, listed as "$0.38 per video";
+    # 480p "$0.18 per video". Other ratios run within 5% of these.
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
     pricing:
       base_cost_usd: 0.378
-      # $3.5 per 1M tokens (no input video) at the 2.0 series' 16:9 sizes,
-      # 24 fps: 720p 1280x720 = 21600 tokens a second ($0.378 for 5 s), 480p
-      # 864x496 = 10044.
       variable_pricing:
         - { per_second_usd: 0.0756 }
         - { when: { resolution: 480p }, per_second_usd: 0.035154 }
     capabilities: { text_to_video: true, image_to_video: true }
-    prompt: { required: true, max_length: 3000 }
-    # No `seed` and no `camera_fixed`: both are documented for Seedance 1.5 pro
-    # / 1.0 pro / 1.0 pro fast only.
-    # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+    prompt: { required: false, required_for_text_to_video: true }
     params:
-      # PixelGenie L10: audio is sent as generate_audio (default true).
+      # PixelGenie L10: audio is sent as generate_audio ("Default true").
       audio: { kind: bool, default: true }
-      # "Dreamina Seedance 2.0 series: Default 5; supports [4, 15] or -1."
-      # "duration `integer`": whole seconds, so a fraction is rounded once,
-      # before the per-second price (C5). `-1` (the model picks) is not offered.
       duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
-      # "Dreamina Seedance 2.0 mini: Default 720p; supports 480p and 720p."
-      resolution:
-        kind: string
-        enum_values: [480p, 720p]
-        default: 720p
-      # Omitting ratio gives the vendor default, `adaptive`.
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      resolution: { kind: string, enum_values: [480p, 720p], default: 720p }
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["16:9","9:16","1:1","4:3","3:4","21:9"]
     ref_inputs:
-      max_total: 2
+      max_total: 9
       default_role: first_frame
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame needs a first: "Two image_url objects must be provided" (bytedance.rs refuses one alone).
+        # A last frame needs a first: "Provide two `image_url` objects." (bytedance.rs refuses one alone).
         last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
-    # generate_audio (default true) is a 2.5 / 2.0 series / 1.5 pro body field.
-    # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+        # Frames or references, never both (above; bytedance.rs refuses the mix too).
+        reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
     extra_allowlist: [watermark]
     extra_params:
-      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default value: false`").
+      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default false`").
       watermark: { kind: bool, default: false }
-    tags: [text-to-video, image-to-video, fast]
+    tags: [text-to-video, image-to-video, reference-to-video, fast]
+
+  - id: bytedance/dreamina-seedance-2-0-fast-260128
+    provider: bytedance
+    media_type: video
+    display_name: Seedance 2.0 Fast
+    docs_url: https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+    description: ByteDance Dreamina Seedance 2.0 fast text-to-video, first/last-frame image-to-video or up to 9 reference images, with generated audio.
+    # $5.60 per 1M tokens (480p and 720p, input without video), at 2.0 mini's
+    # sizes: the default request (720p, 5 s) is $0.6048, listed as "$0.60 per
+    # video"; 480p "$0.28 per video".
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.6048
+      variable_pricing:
+        - { per_second_usd: 0.12096 }
+        - { when: { resolution: 480p }, per_second_usd: 0.0562464 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      # PixelGenie L10: audio is sent as generate_audio ("Default true").
+      audio: { kind: bool, default: true }
+      duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      resolution: { kind: string, enum_values: [480p, 720p], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1","4:3","3:4","21:9"]
+    ref_inputs:
+      max_total: 9
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: "Provide two `image_url` objects." (bytedance.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, never both (above; bytedance.rs refuses the mix too).
+        reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
+    extra_allowlist: [watermark]
+    extra_params:
+      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default false`").
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video, fast]
+
+  - id: bytedance/dreamina-seedance-2-0-260128
+    provider: bytedance
+    media_type: video
+    display_name: Seedance 2.0
+    docs_url: https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+    description: ByteDance Dreamina Seedance 2.0 text-to-video, first/last-frame image-to-video or up to 9 reference images, up to 4K, with generated audio.
+    # Per 1M tokens (input without video): $7.00 at 480p and 720p, $7.70 at
+    # 1080p, $4.00 at 4K, at 2.0 mini's sizes, 1080p 1920x1080 = 48600 tokens a
+    # second and 4K 3840x2160 = 194400. The default request (720p, 5 s) is
+    # $0.756, listed as "$0.76 per video"; 480p "$0.35 per video", 1080p "$1.87
+    # per video", 4K "$3.89 per video". 4K comes as 10-bit H.265.
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.756
+      variable_pricing:
+        - { per_second_usd: 0.1512 }
+        - { when: { resolution: 480p }, per_second_usd: 0.070308 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.37422 }
+        - { when: { resolution: 4k }, per_second_usd: 0.7776 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      # PixelGenie L10: audio is sent as generate_audio ("Default true").
+      audio: { kind: bool, default: true }
+      duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p, 4k], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1","4:3","3:4","21:9"]
+    ref_inputs:
+      max_total: 9
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: "Provide two `image_url` objects." (bytedance.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, never both (above; bytedance.rs refuses the mix too).
+        reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
+    extra_allowlist: [watermark]
+    extra_params:
+      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default false`").
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video, premium]
+
+  # Seedance 2.6, 2.6 flash, 2.5 and 2.5 flash (one contract; 2.6 new 2026-12-15,
+  # 2.5 flash 2026-11-15; read 2026-12-23). As the 2.0 series, except:
+  #   - duration "Default `-1`; Range `[4, 30]`; or set to `-1` (automatic
+  #     selection)".
+  #   - With a first frame `ratio` "Defaults to and only supports `adaptive`":
+  #     "the model automatically preserves the aspect ratio of the first-frame
+  #     image specified by" `first_frame`. So a frame sets the shape (E5) and no
+  #     ratio goes out with one.
+  #   - reference images: 30 on 2.6 and 2.5, 10 on the flash models.
+  #   - 1080p and 4K come as 10-bit H.265.
+  # Not carried either: `output_format: mov`, and 2.5's draft mode (a second task
+  # that renders the first one's id).
+  # @see https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api (2026-12-23)
+  # @see https://docs.byteplus.com/en/docs/modelark/seedance-2-6 (2026-12-23)
+  - id: bytedance/dreamina-seedance-2-6-261215
+    provider: bytedance
+    media_type: video
+    display_name: Seedance 2.6
+    docs_url: https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+    description: ByteDance Dreamina Seedance 2.6 text-to-video, first/last-frame image-to-video or up to 30 reference images; 4-30 s, 720p to 4K, with generated audio.
+    # Per 1M tokens (input without video): $11.70 at 720p, $12.80 at 1080p, $5.20
+    # at 4K ("Not supported" at 480p): 720p 1280x720 = 21600 tokens a second,
+    # 1080p 1920x1080 = 48600, 4K 3840x2160 = 194400. The default request (720p,
+    # 5 s) is $1.2636, listed as "$1.264 per video"; 1080p "$3.110 per video", 4K
+    # "$5.054 per video". Other ratios run within 1% of these.
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 1.2636
+      variable_pricing:
+        - { per_second_usd: 0.25272 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.62208 }
+        - { when: { resolution: 4k }, per_second_usd: 1.01088 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      # PixelGenie L10: audio is sent as generate_audio ("Default true").
+      audio: { kind: bool, default: true }
+      duration_seconds: { kind: int, min: 4, max: 30, default: 5 }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      resolution: { kind: string, enum_values: [720p, 1080p, 4k], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1","4:3","3:4","21:9"]
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 30
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: "Provide two `image_url` objects." (bytedance.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, never both (above; bytedance.rs refuses the mix too).
+        reference:   { required: false, min_count: 0, max_count: 30, not_with: [first_frame, last_frame] }
+    extra_allowlist: [watermark]
+    extra_params:
+      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default false`").
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video, premium]
+
+  - id: bytedance/dreamina-seedance-2-6-flash-261215
+    provider: bytedance
+    media_type: video
+    display_name: Seedance 2.6 Flash
+    docs_url: https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+    description: ByteDance Dreamina Seedance 2.6 flash text-to-video, first/last-frame image-to-video or up to 10 reference images; 4-30 s, 480p to 1080p, with generated audio.
+    # List prices per 1M tokens (input without video): $5.20 at 480p, $4.70 at
+    # 720p, $4.20 at 1080p; 480p 854x480 = 9607.5 tokens a second, 720p and 1080p
+    # as 2.6. The default request (720p, 5 s) is $0.5076, listed as "$0.508 per
+    # video"; 480p "$0.250 per video", 1080p "$1.021 per video". "available at 20%
+    # off the list price across all resolutions for a limited time" (to
+    # 2027-01-31 for enterprise users, 2027-01-14 for individuals); litegen bills
+    # the list price. 480p ratios other than 16:9 cost up to 5% more.
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.5076
+      variable_pricing:
+        - { per_second_usd: 0.10152 }
+        - { when: { resolution: 480p }, per_second_usd: 0.049959 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.20412 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      # PixelGenie L10: audio is sent as generate_audio ("Default true").
+      audio: { kind: bool, default: true }
+      duration_seconds: { kind: int, min: 4, max: 30, default: 5 }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1","4:3","3:4","21:9"]
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: "Provide two `image_url` objects." (bytedance.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, never both (above; bytedance.rs refuses the mix too).
+        reference:   { required: false, min_count: 0, max_count: 10, not_with: [first_frame, last_frame] }
+    extra_allowlist: [watermark]
+    extra_params:
+      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default false`").
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video, fast]
+
+  - id: bytedance/dreamina-seedance-2-5-260628
+    provider: bytedance
+    media_type: video
+    display_name: Seedance 2.5
+    docs_url: https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+    description: ByteDance Dreamina Seedance 2.5 text-to-video, first/last-frame image-to-video or up to 30 reference images; 4-30 s, 480p to 4K, with generated audio.
+    # Per 1M tokens (input without video): $10.70 at 480p and 720p, $11.70 at
+    # 1080p, $4.70 at 4K, at the 2.6 models' sizes. The default request (720p,
+    # 5 s) is $1.1556, listed as "$1.156 per video"; 480p "$0.514 per video",
+    # 1080p "$2.843 per video", 4K "$4.568 per video".
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 1.1556
+      variable_pricing:
+        - { per_second_usd: 0.23112 }
+        - { when: { resolution: 480p }, per_second_usd: 0.10280025 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.56862 }
+        - { when: { resolution: 4k }, per_second_usd: 0.91368 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      # PixelGenie L10: audio is sent as generate_audio ("Default true").
+      audio: { kind: bool, default: true }
+      duration_seconds: { kind: int, min: 4, max: 30, default: 5 }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p, 4k], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1","4:3","3:4","21:9"]
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 30
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: "Provide two `image_url` objects." (bytedance.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, never both (above; bytedance.rs refuses the mix too).
+        reference:   { required: false, min_count: 0, max_count: 30, not_with: [first_frame, last_frame] }
+    extra_allowlist: [watermark]
+    extra_params:
+      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default false`").
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video, premium]
+
+  - id: bytedance/dreamina-seedance-2-5-flash-261115
+    provider: bytedance
+    media_type: video
+    display_name: Seedance 2.5 Flash
+    docs_url: https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
+    description: ByteDance Dreamina Seedance 2.5 flash text-to-video, first/last-frame image-to-video or up to 10 reference images; 4-30 s, 480p or 720p, with generated audio.
+    # $7.00 per 1M tokens (480p and 720p, input without video), at the 2.6 models'
+    # sizes. The default request (720p, 5 s) is $0.756, listed as "$0.76 per
+    # video"; 480p "$0.34 per video".
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.756
+      variable_pricing:
+        - { per_second_usd: 0.1512 }
+        - { when: { resolution: 480p }, per_second_usd: 0.0672525 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      # PixelGenie L10: audio is sent as generate_audio ("Default true").
+      audio: { kind: bool, default: true }
+      duration_seconds: { kind: int, min: 4, max: 30, default: 5 }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      resolution: { kind: string, enum_values: [480p, 720p], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1","4:3","3:4","21:9"]
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: "Provide two `image_url` objects." (bytedance.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, never both (above; bytedance.rs refuses the mix too).
+        reference:   { required: false, min_count: 0, max_count: 10, not_with: [first_frame, last_frame] }
+    extra_allowlist: [watermark]
+    extra_params:
+      # From Ark's video API (drift snapshot bytedance/video-api.txt: "watermark `boolean` `Default false`").
+      watermark: { kind: bool, default: false }
+    tags: [text-to-video, image-to-video, reference-to-video, fast]

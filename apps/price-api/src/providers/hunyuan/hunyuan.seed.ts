@@ -5,12 +5,6 @@ import { SeedModel } from '../types';
 
 export const seed: SeedModel[] = [
   {
-    id: "hunyuan/hunyuan-image",
-    displayName: "Hunyuan Image",
-    mediaType: MediaType.IMAGE,
-    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0745 }],
-  },
-  {
     id: "hunyuan/hunyuan-video",
     displayName: "Hunyuan Video",
     mediaType: MediaType.VIDEO,

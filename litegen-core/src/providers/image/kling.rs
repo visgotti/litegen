@@ -12,21 +12,31 @@ use crate::providers::{
 };
 use crate::types::*;
 
-/// Kling (Kuaishou) image generation provider.
+/// Kling (Kuaishou) image generation provider, on the two designs Kling
+/// serves side by side. Both are async and take the account's API key,
+/// `Authorization: Bearer <key>` ([`AuthSpec::bearer`]), from the dashboard's
+/// `api_keys` pool (Kling's access/secret-key JWT works only on the legacy
+/// one, and no Kling adapter uses it since 2026-11-03):
 ///
-/// Async: `POST /v1/images/generations` returns `data.task_id`; poll
-/// `GET /v1/images/generations/{task_id}` until `data.task_status == "succeed"`,
-/// then download `data.task_result.images[0].url`. Auth: the account's API
-/// key, `Authorization: Bearer <key>` ([`AuthSpec::bearer`]), from the
-/// dashboard's `api_keys` pool. Kling's access/secret-key JWT works only on
-/// its legacy design, and no Kling adapter uses it since 2026-11-03.
+/// - legacy (Image 2.1 and 3.0): `POST /v1/images/generations` with the model
+///   as `model_name` returns `data.task_id`; poll
+///   `GET /v1/images/generations/{task_id}` until `data.task_status ==
+///   "succeed"`, then download `data.task_result.images[0].url`;
+/// - current (Image 4.0, 3.0 Omni and O1, [`path_model`]):
+///   `POST /image-generation/<model>` (`contents`, `settings`) returns
+///   `data.id`; poll `GET /tasks?task_ids=<id>` until `data[0].status ==
+///   "succeeded"`, then download the `outputs[]` entry of `type: image`.
 ///
 /// @see <https://kling.ai/document-api/api/get-started/authentication.md> (2026-11-03)
 ///   Verbatim: "API Key (for all models) … API Key authentication must be used to call Kling AI API"
 ///   Verbatim: "Format: **Authorization = "Bearer XXX"**, where XXX is the **API Key**"
-/// @see <https://kling.ai/document-api/api/image/3-0-omni/image-generation.md> (2026-11-03)
+/// @see <https://kling.ai/document-api/api/image/2-1/image-generation.md> (2026-12-23)
 ///   Verbatim: "- Path: `/v1/images/generations` - Auth: `Authorization: Bearer <API_KEY>`"
 ///   (response envelope {code, message, data:{task_id, task_status, task_result}})
+/// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23)
+///   Verbatim: "- Method: `POST` - Path: `/image-generation/kling-4.0`"
+///   Verbatim (Query Task): "- Method: `GET` - Path: `/tasks`", "Task status, Enum values: submitted, processing,
+///   succeeded, failed"
 pub struct KlingImageProvider {
     config: Option<ProviderInstanceConfig>,
     key_pool: Option<ApiKeyPool>,
@@ -90,9 +100,17 @@ impl KlingImageProvider {
         model_id.strip_prefix("kling/").unwrap_or(model_id)
     }
 
-    async fn poll_task(&self, task_id: &str) -> Result<Value, ProviderError> {
+    /// Poll an accepted task until its image URL is known, on the design it
+    /// was submitted to (`current`: [`path_model`]'s rows).
+    async fn poll_task(&self, task_id: &str, current: bool) -> Result<String, ProviderError> {
         let creds = self.creds()?;
-        let url = format!("{}/v1/images/generations/{}", self.api_base(), task_id);
+        let url = if current {
+            reqwest::Url::parse_with_params(&format!("{}/tasks", self.api_base()), &[("task_ids", task_id)])
+                .map_err(|e| ProviderError::RequestFailed { message: format!("Kling poll URL: {e}"), status_code: None, provider_error: None, retryable: false })?
+                .to_string()
+        } else {
+            format!("{}/v1/images/generations/{}", self.api_base(), task_id)
+        };
         // As long as litegen waits for this call (the vendor timeout,
         // docs/gateway-settings.md); 180 s when called directly.
         let started = std::time::Instant::now();
@@ -111,17 +129,27 @@ impl KlingImageProvider {
                 Err(ProviderError::RequestFailed { retryable: true, .. } | ProviderError::RateLimited { .. }) => continue,
                 Err(e) => return Err(e),
             };
-            match data["data"]["task_status"].as_str() {
-                Some("succeed") => return Ok(data),
-                Some("failed") => {
-                    return Err(ProviderError::RequestFailed {
-                        message: format!("Kling task failed: {}", data["data"]["task_status_msg"].as_str().unwrap_or("")),
-                        status_code: None,
-                        provider_error: Some(data),
-                        retryable: false,
-                    })
+            // Each design's task, its state and its reason: `data` with
+            // `task_status` submitted | processing | succeed | failed, or
+            // `data[]` with `status` submitted | processing | succeeded | failed.
+            let verdict = |message: String, data: &Value| ProviderError::RequestFailed { message, status_code: None, provider_error: Some(data.clone()), retryable: false };
+            let (state, why, image) = if current {
+                // A task the answer does not list can never be learned.
+                let tasks = data["data"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let Some(task) = tasks.iter().find(|t| t["id"].as_str() == Some(task_id)).or(tasks.first()) else {
+                    return Err(verdict(format!("Kling knows no task {task_id}"), &data));
+                };
+                let image = task["outputs"].as_array().and_then(|outs| outs.iter().find(|o| o["type"] == "image")).and_then(|o| o["url"].as_str());
+                (task["status"].as_str(), task["message"].as_str(), image)
+            } else {
+                let task = &data["data"];
+                (task["task_status"].as_str(), task["task_status_msg"].as_str(), task["task_result"]["images"][0]["url"].as_str())
+            };
+            match state {
+                Some("succeed") | Some("succeeded") => {
+                    return image.map(str::to_string).ok_or_else(|| verdict("Kling finished the task with no image URL".to_string(), &data))
                 }
-                // task_status: submitted | processing | succeed | failed.
+                Some("failed") => return Err(verdict(format!("Kling task failed: {}", why.unwrap_or("")), &data)),
                 Some("submitted") | Some("processing") => continue,
                 other => return Err(super::unknown_state("kling", other)),
             }
@@ -143,33 +171,131 @@ impl Default for KlingImageProvider {
 impl KlingImageProvider {
     /// A finished job's result, as `generate` returns it: its image
     /// downloaded, with the vendor's ids.
-    async fn finish(&self, task_id: &str, result: Value) -> Result<GenerationOutput, ProviderError> {
-        let image_url = result["data"]["task_result"]["images"][0]["url"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Kling result missing task_result.images[0].url".to_string(),
-            status_code: None,
-            provider_error: Some(result.clone()),
-            retryable: false,
-        })?;
-
-        let bytes = self.fetch_image_bytes(image_url).await?;
+    async fn finish(&self, task_id: &str, image_url: String) -> Result<GenerationOutput, ProviderError> {
+        let bytes = self.fetch_image_bytes(&image_url).await?;
         let mut metadata = HashMap::new();
         metadata.insert("task_id".to_string(), Value::String(task_id.to_string()));
-        metadata.insert("url".to_string(), Value::String(image_url.to_string()));
+        metadata.insert("url".to_string(), Value::String(image_url));
+        // Kling names no output format: the bytes say what they are.
+        let content_type = crate::util::content::image_content_type(&bytes).unwrap_or("image/png").to_string();
 
-        Ok(GenerationOutput { data: bytes, content_type: "image/png".to_string(), metadata, more: Vec::new() })
+        Ok(GenerationOutput { data: bytes, content_type, metadata, more: Vec::new() })
+    }
+
+    /// Send a create and read Kling's envelope.
+    async fn submit(&self, creds: &ProviderCredentials, url: &str, body: &Value) -> Result<Value, ProviderError> {
+        let builder = crate::providers::auth::apply(
+            &self.auth,
+            creds,
+            self.client.post(url).header("Content-Type", "application/json").json(body),
+        )?;
+        let resp = crate::providers::inject_trace_headers(builder)
+            .send()
+            .await
+            .map_err(|e| ProviderError::RequestFailed {
+                message: format!("Kling request failed: {e}"),
+                status_code: e.status().map(|s| s.as_u16()),
+                provider_error: None,
+                // A call that timed out may still run, and bill.
+                retryable: e.is_connect(),
+            })?;
+        crate::providers::video::kling::read_kling(resp, "image submit").await
+    }
+
+    /// The image of an accepted create, whose task id is `data.<id_field>`.
+    async fn deliver(&self, extras: &ImageExtras, submit: &Value, id_field: &str, current: bool) -> Result<GenerationOutput, ProviderError> {
+        let task_id = submit["data"][id_field].as_str().filter(|id| !id.is_empty()).ok_or_else(|| ProviderError::RequestFailed {
+            message: format!("Kling response missing data.{id_field}"),
+            status_code: None,
+            provider_error: Some(submit.clone()),
+            retryable: false,
+        })?;
+        // Accepted: from here on a failure must not re-send the job (L1).
+        extras.vendor_job.record(task_id);
+
+        let url = self.poll_task(task_id, current).await?;
+        self.finish(task_id, url).await
+    }
+
+    /// A generation on the current design: `contents` holds the prompt and
+    /// each reference image, named `image_1`, `image_2`, … in the caller's
+    /// order so a prompt can cite it ("Reference ID for this input, used to
+    /// reference it in the prompt; must be unique within the task");
+    /// `settings` the tier and the ratio, and one image ("`settings.result_type`
+    /// … `single`", "`settings.n`").
+    /// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23)
+    async fn generate_current(
+        &self,
+        model: &ModelSchema,
+        native: &str,
+        base: &BaseGenerationRequest,
+        extras: &ImageExtras,
+        materialized: &MaterializedRequest,
+    ) -> Result<GenerationOutput, ProviderError> {
+        let creds = self.creds()?;
+        let mut contents = vec![json!({ "type": "prompt", "text": base.prompt })];
+        let images = materialized.refs.iter().filter_map(|r| crate::providers::video::kling::kling_image(&r.form, false));
+        contents.extend(images.enumerate().map(|(i, url)| json!({ "type": "refer_image", "url": url, "id": format!("image_{}", i + 1) })));
+        // One image: litegen returns and bills one, whatever `n` was.
+        let mut settings = json!({ "result_type": "single", "n": 1 });
+        // The row's default when none is asked: the image is made at the tier
+        // it was quoted and charged at.
+        if let Some(tier) = extras.resolution.as_deref().or(model.string_default("resolution")).and_then(kling_resolution) {
+            settings["resolution"] = Value::String(tier.into());
+        }
+        if let Some(ratio) = extras.aspect_ratio.as_deref() {
+            settings["aspect_ratio"] = Value::String(ratio.to_string());
+        }
+        if let Some(obj) = settings.as_object_mut() {
+            let owned = |k: &str| matches!(k, "result_type" | "n" | "series_amount" | "resolution" | "aspect_ratio");
+            for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), owned) {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        let wire = crate::providers::wire_model(self.config.as_ref(), &model.id, native);
+        let url = format!("{}/image-generation/{wire}", self.api_base());
+        let submit = self.submit(&creds, &url, &json!({ "contents": contents, "settings": settings })).await?;
+        self.deliver(extras, &submit, "id", true).await
     }
 }
 
-/// litegen's tier as Kling's: "resolution: 1k (default) | 2k" (Image 2.1 and
-/// 3.0, the same price).
-/// @see <https://kling.ai/document-api/api/image/2-1/image-generation.md> (2026-11-03)
+/// The path model of a catalog row on Kling's current image design
+/// (`POST /image-generation/<model>`); `None` for one on the legacy
+/// `/v1/images/generations`, which names its model as `model_name`.
+/// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23) — "Path: `/image-generation/kling-4.0`"
+/// @see <https://kling.ai/document-api/api/image/3-0-omni/image-omni.md> (2026-12-23) — "Path: `/image-generation/kling-3.0-omni`"
+/// @see <https://kling.ai/document-api/api/image/o1/image-generation.md> (2026-12-23) — "Path: `/image-generation/kling-image-o1`"
+/// Prices: <https://kling.ai/document-api/pricing/base/image.md>.
+pub(crate) fn path_model(model_id: &str) -> Option<&'static str> {
+    match model_id {
+        "kling/kling-v4" => Some("kling-4.0"),
+        "kling/kling-v3-omni" => Some("kling-3.0-omni"),
+        "kling/kling-image-o1" => Some("kling-image-o1"),
+        _ => None,
+    }
+}
+
+/// litegen's tier as Kling's: "`1k`, `2k`" on Image 2.1 and 3.0, up to 4k on
+/// 3.0 Omni and "`2k`, `4k`, `8k`" on 4.0 (whose 8k no row offers).
+/// @see <https://kling.ai/document-api/api/image/2-1/image-generation.md> (2026-12-23)
+/// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23)
 fn kling_resolution(resolution: &str) -> Option<&'static str> {
     match resolution {
         "1K" => Some("1k"),
         "2K" => Some("2k"),
+        "4K" => Some("4k"),
         _ => None,
     }
 }
+
+/// With more than this many reference images, Image 4.0's prompt limit drops
+/// to [`MANY_REFERENCES_PROMPT`].
+const MANY_REFERENCES: usize = 7;
+/// "8–10 reference images and elements in total: English-only prompts must not
+/// exceed 10,000 characters, and non-English-only prompts must not exceed 4,200
+/// characters": 4,200 holds in any language.
+/// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23)
+const MANY_REFERENCES_PROMPT: usize = 4200;
 
 #[async_trait]
 impl ImageProvider for KlingImageProvider {
@@ -194,14 +320,22 @@ impl ImageProvider for KlingImageProvider {
     /// What Kling's image API can't take, refused before anything is
     /// quoted, reserved or sent; `generate` asks it first: "In the
     /// Image-to-Image scenario (when the "image" field is not empty),
-    /// negative prompts are not supported", and a tier Kling names.
+    /// negative prompts are not supported", a tier Kling names, and Image
+    /// 4.0's shorter prompt beside 8 to 10 references.
     /// @see <https://kling.ai/document-api/api/image/2-1/image-generation.md>
+    /// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23)
     fn preflight(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, roles: &[&str]) -> Result<(), ProviderError> {
         if base.negative_prompt.is_some() && !roles.is_empty() {
             return Err(ProviderError::InvalidRequest(format!("{}: a negative_prompt cannot go with a reference image", model.id)));
         }
         if let Some(tier) = extras.resolution.as_deref().filter(|t| kling_resolution(t).is_none()) {
             return Err(ProviderError::InvalidRequest(format!("{}: Kling has no image resolution {tier}", model.id)));
+        }
+        if path_model(&model.id) == Some("kling-4.0") && roles.len() > MANY_REFERENCES && base.prompt.chars().count() > MANY_REFERENCES_PROMPT {
+            return Err(ProviderError::InvalidRequest(format!(
+                "{}: a prompt with more than {MANY_REFERENCES} reference images is at most {MANY_REFERENCES_PROMPT} characters",
+                model.id
+            )));
         }
         Ok(())
     }
@@ -213,12 +347,15 @@ impl ImageProvider for KlingImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
-        let native = Self::resolve_model(&model.id);
-        let url = format!("{}/v1/images/generations", self.api_base());
         // The quote asked the same before anything was reserved.
         let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
         self.preflight(model, base, extras, &roles)?;
+        if let Some(native) = path_model(&model.id) {
+            return self.generate_current(model, native, base, extras, materialized).await;
+        }
+        let creds = self.creds()?;
+        let native = Self::resolve_model(&model.id);
+        let url = format!("{}/v1/images/generations", self.api_base());
         // One image: litegen returns and bills one, whatever `n` was.
         let mut body = json!({
             "model_name": crate::providers::wire_model(self.config.as_ref(), &model.id, native),
@@ -258,34 +395,8 @@ impl ImageProvider for KlingImageProvider {
             }
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Kling request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill.
-                retryable: e.is_connect(),
-            })?;
-        let submit = crate::providers::video::kling::read_kling(resp, "image submit").await?;
-
-        let task_id = submit["data"]["task_id"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Kling response missing data.task_id".to_string(),
-            status_code: None,
-            provider_error: Some(submit.clone()),
-            retryable: false,
-        })?;
-        // Accepted: from here on a failure must not re-send the job (L1).
-        extras.vendor_job.record(task_id);
-
-        let result = self.poll_task(task_id).await?;
-        self.finish(task_id, result).await
+        let submit = self.submit(&creds, &url, &body).await?;
+        self.deliver(extras, &submit, "task_id", false).await
     }
 
     fn resumable(&self, _model: &ModelSchema) -> bool {
@@ -293,9 +404,9 @@ impl ImageProvider for KlingImageProvider {
     }
 
     /// One look at an accepted job, read as `generate`'s own poll loop reads it.
-    async fn poll_job(&self, _model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
-        match super::poll_once(self.poll_task(job)).await {
-            Ok(Some(result)) => self.finish(job, result).await.map(crate::providers::ImageJobPoll::Done),
+    async fn poll_job(&self, model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
+        match super::poll_once(self.poll_task(job, path_model(model).is_some())).await {
+            Ok(Some(url)) => self.finish(job, url).await.map(crate::providers::ImageJobPoll::Done),
             Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
             Err(e) => super::job_failed(e),
         }
@@ -545,9 +656,11 @@ mod tests {
         assert!(server.received_requests().await.unwrap().is_empty(), "nothing was sent");
     }
 
-    /// Kling's image tier: "resolution: 1k (default) | 2k" — litegen's `1K`
-    /// and `2K`. Every tier a Kling image row declares maps; nothing else does.
-    /// @see <https://kling.ai/document-api/api/image/2-1/image-generation.md> (2026-11-03)
+    /// Kling's image tiers, "`1k`, `2k`" and, on 3.0 Omni and 4.0, `4k` —
+    /// litegen's `1K`, `2K` and `4K`. Every tier a Kling image row declares
+    /// maps; nothing else does (4.0's `8k` is not offered).
+    /// @see <https://kling.ai/document-api/api/image/2-1/image-generation.md> (2026-12-23)
+    /// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23)
     #[test]
     fn every_declared_resolution_is_one_of_klings() {
         let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -559,12 +672,133 @@ mod tests {
             if let Some(crate::capabilities::ParamSpec::String(s)) = m.params.get("resolution") {
                 for v in &s.enum_values {
                     seen += 1;
-                    assert!(matches!(kling_resolution(v), Some("1k" | "2k")), "{}: {v}", m.id);
+                    assert!(matches!(kling_resolution(v), Some("1k" | "2k" | "4k")), "{}: {v}", m.id);
                 }
             }
         }
         assert!(seen > 0, "no Kling image row declares a resolution");
-        assert_eq!((kling_resolution("4K"), kling_resolution("1k")), (None, None));
+        assert_eq!((kling_resolution("8K"), kling_resolution("1k")), (None, None));
+    }
+
+    // ─── Kling's current image design, 2026-12-23 ───────────────────────────
+
+    fn init_refs(n: usize) -> MaterializedRequest {
+        MaterializedRequest {
+            refs: (0..n)
+                .map(|i| crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(format!("https://x/{i}.png")), time_s: None })
+                .collect(),
+            cleanup: Cleanup::empty(),
+        }
+    }
+
+    /// Image 4.0, 3.0 Omni and O1 go to their own paths ("Path:
+    /// `/image-generation/kling-4.0`"): the prompt and each reference as
+    /// `contents`, the reference with the `id` a prompt cites, one image at the
+    /// row's tier in `settings`. The task comes back as `data.id`, is asked
+    /// after at `GET /tasks`, and names its image in `outputs`; a JPEG answer
+    /// is labelled as one.
+    /// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23)
+    #[tokio::test]
+    async fn the_current_design_sends_contents_and_reads_the_image_from_tasks() {
+        let server = MockServer::start().await;
+        let cdn = MockServer::start().await;
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1];
+        Mock::given(method("GET")).and(path("/k.jpg")).respond_with(ResponseTemplate::new(200).set_body_bytes(jpeg.clone())).mount(&cdn).await;
+        Mock::given(method("POST"))
+            .and(path("/image-generation/kling-4.0"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "message": "SUCCEED", "data": { "id": "img-1", "status": "submitted" } })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/tasks"))
+            .and(wiremock::matchers::query_param("task_ids", "img-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "code": 0, "data": [{ "id": "img-1", "status": "succeeded", "outputs": [{ "type": "image", "url": format!("{}/k.jpg", cdn.uri()) }] }]
+            })))
+            .mount(&server)
+            .await;
+        let id = "kling/kling-v4";
+        let mut extras = make_extras();
+        extras.aspect_ratio = Some("21:9".into());
+        extras.extra = Some(json!({ "n": 9, "result_type": "series" }));
+        let mut base = make_base("the dog in @image_1 rides the bike in @image_2", id);
+        base.n = 4;
+        let out = make_provider(&server.uri()).generate(&ref_schema(id), &base, &extras, &init_refs(2)).await.unwrap();
+        assert_eq!((out.data, out.content_type.as_str()), (jpeg, "image/jpeg"));
+        assert_eq!(extras.vendor_job.get().as_deref(), Some("img-1"), "the router must never re-send an accepted job");
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received[0].headers.get("authorization").unwrap(), "Bearer kling-key");
+        let body: Value = serde_json::from_slice(&received[0].body).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "contents": [
+                    { "type": "prompt", "text": "the dog in @image_1 rides the bike in @image_2" },
+                    { "type": "refer_image", "url": "https://x/0.png", "id": "image_1" },
+                    { "type": "refer_image", "url": "https://x/1.png", "id": "image_2" },
+                ],
+                "settings": { "result_type": "single", "n": 1, "resolution": "2k", "aspect_ratio": "21:9" },
+            })
+        );
+    }
+
+    /// Every Kling image row goes where Kling documents its model: the legacy
+    /// endpoint for the two its `model_name` enum lists ("`kling-v2-1`,
+    /// `kling-v3`"), its own path for the rest.
+    /// @see <https://kling.ai/document-api/api/image/2-1/image-generation.md> (2026-12-23)
+    #[test]
+    fn every_kling_image_row_has_an_endpoint() {
+        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        dir.pop();
+        dir.push("models");
+        let reg = crate::capabilities::CapabilityRegistry::from_dir(&dir).expect("load");
+        let mut sent: Vec<String> = reg
+            .for_provider("kling")
+            .filter(|m| m.media_type == crate::capabilities::MediaType::Image)
+            .map(|m| path_model(&m.id).map_or_else(|| format!("model_name {}", KlingImageProvider::resolve_model(&m.id)), |p| format!("/image-generation/{p}")))
+            .collect();
+        sent.sort();
+        assert_eq!(sent, ["/image-generation/kling-3.0-omni", "/image-generation/kling-4.0", "/image-generation/kling-image-o1", "model_name kling-v2-1", "model_name kling-v3"]);
+    }
+
+    /// `GET /tasks` answers "Task status, Enum values: submitted, processing,
+    /// succeeded, failed" per task: a failure carries Kling's `message`, a
+    /// success with no image and a task Kling does not list are final, and a
+    /// running one is asked again (a job resumed by its row's model).
+    /// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (Query Task, 2026-12-23)
+    #[tokio::test]
+    async fn a_job_on_the_current_design_is_read_from_tasks() {
+        use crate::providers::ImageJobPoll;
+        for (tasks, want) in [
+            (json!([{ "id": "t1", "status": "failed", "message": "content risk control" }]), Some("content risk control")),
+            (json!([{ "id": "t1", "status": "succeeded", "outputs": [] }]), Some("no image")),
+            (json!([]), Some("knows no task t1")),
+            (json!([{ "id": "t1", "status": "processing" }]), None),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET")).and(path("/tasks")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": tasks }))).mount(&server).await;
+            let got = make_provider(&server.uri()).poll_job("kling/kling-image-o1", "t1", None).await.unwrap();
+            match (want, got) {
+                (Some(why), ImageJobPoll::Failed(e)) => assert!(e.contains(why), "{tasks}: {e}"),
+                (None, ImageJobPoll::Running) => {}
+                (want, got) => panic!("{tasks}: wanted {want:?}, got {got:?}"),
+            }
+        }
+    }
+
+    /// "8–10 reference images and elements in total: … non-English-only prompts
+    /// must not exceed 4,200 characters": refused before any call, and the
+    /// row's 21,000 stands with 7 or fewer.
+    /// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23)
+    #[test]
+    fn a_long_prompt_beside_eight_references_is_refused() {
+        let p = make_provider("http://unused.invalid");
+        let id = "kling/kling-v4";
+        let (schema, extras) = (ref_schema(id), make_extras());
+        let ask = |chars: usize, references: usize| p.preflight(&schema, &make_base(&"图".repeat(chars), id), &extras, &vec!["init"; references]);
+        assert!(matches!(ask(4201, 8), Err(ProviderError::InvalidRequest(why)) if why.contains("at most 4200 characters")));
+        assert!(ask(4200, 10).is_ok());
+        assert!(ask(21000, 7).is_ok());
     }
 
     /// The tier goes as Kling's own `resolution`, and `extra` cannot replace it.

@@ -237,6 +237,63 @@ pub async fn tenant_model_filter(
     Ok(allowed)
 }
 
+/// Whom a call by `ctx` counts against, and the member behind it: the
+/// signed-in person, or the one who owns the key. The principals are its key,
+/// its org, that member, `end_user` when the call names one, and its app.
+pub async fn principals(
+    state: &AppState,
+    ctx: Option<&KeyContext>,
+    end_user: Option<&str>,
+) -> Result<(Option<String>, Vec<(EntityType, String)>), sqlx::Error> {
+    let Some(ctx) = ctx else { return Ok((None, Vec::new())) };
+    let mut user_id = ctx.user.as_ref().map(|u| u.user_id.clone());
+    if user_id.is_none() {
+        if let Some(k) = ctx.key_id {
+            user_id = state.db.get_api_key(&k).await?.and_then(|k| k.owner_user_id);
+        }
+    }
+    let mut out: Vec<(EntityType, String)> = Vec::new();
+    if let Some(k) = ctx.key_id {
+        out.push((EntityType::Key, k.to_string()));
+    }
+    if let Some(o) = &ctx.org_id {
+        out.push((EntityType::Org, o.clone()));
+        if let Some(u) = &user_id {
+            out.push((EntityType::Member, member_entity_id(o, u)));
+        }
+        if let Some(eu) = end_user {
+            out.push((EntityType::EndUser, end_user_entity_id(o, eu)));
+        }
+    }
+    if let Some(a) = &ctx.app_id {
+        out.push((EntityType::App, a.clone()));
+    }
+    Ok((user_id, out))
+}
+
+/// The model ids `ctx`'s caller may generate with, or None when nothing
+/// narrows them: the org's pool and the app's access
+/// ([`tenant_model_filter`]), and every allowlist their limits set, since
+/// [`begin`] refuses a model that is outside any one of them.
+pub async fn caller_model_filter(
+    state: &AppState,
+    ctx: Option<&KeyContext>,
+) -> Result<Option<std::collections::HashSet<String>>, sqlx::Error> {
+    let org_id = ctx.and_then(|c| c.org_id.as_deref());
+    let app_id = ctx.and_then(|c| c.app_id.as_deref());
+    let mut allowed = tenant_model_filter(state, org_id, app_id).await?;
+    let Some(store) = state.db.management() else { return Ok(allowed) };
+    for (entity_type, id) in principals(state, ctx, None).await?.1 {
+        let Some(list) = store.get_limits(entity_type, &id).await?.and_then(|l| l.allowed_models) else { continue };
+        let list: std::collections::HashSet<String> = list.into_iter().collect();
+        allowed = Some(match allowed {
+            Some(so_far) => so_far.intersection(&list).cloned().collect(),
+            None => list,
+        });
+    }
+    Ok(allowed)
+}
+
 // ─── Window handling ─────────────────────────────────────────────────────────
 
 /// Load a principal's limits, rolling its budget window first if it lapsed.
@@ -456,15 +513,10 @@ pub async fn begin(
 
     let Some(store) = state.db.management() else { return Ok(passthrough(ctx, req)) };
 
-    // The member a request is billed to: the session user, or the user who owns
-    // the API key.
     let key_id = ctx.and_then(|c| c.key_id);
-    let mut user_id = ctx.and_then(|c| c.user.as_ref()).map(|u| u.user_id.clone());
-    if user_id.is_none() {
-        if let Some(k) = key_id {
-            user_id = state.db.get_api_key(&k).await.map_err(store_error)?.and_then(|k| k.owner_user_id);
-        }
-    }
+    // The member a request is billed to, and every principal whose limits it
+    // is held to.
+    let (user_id, principals) = principals(state, ctx, req.end_user.as_deref()).await.map_err(store_error)?;
 
     // End user: refuse a blocked one, record first sight / last seen.
     if let (Some(org), Some(eu)) = (org_id.as_deref(), req.end_user.as_deref()) {
@@ -475,23 +527,6 @@ pub async fn begin(
         }
         store.touch_end_user(org, eu, Utc::now()).await.map_err(store_error)?;
         super::runtime::ensure_default_end_user_limits(state, store, org, eu).await.map_err(store_error)?;
-    }
-
-    let mut principals: Vec<(EntityType, String)> = Vec::new();
-    if let Some(k) = key_id {
-        principals.push((EntityType::Key, k.to_string()));
-    }
-    if let Some(o) = &org_id {
-        principals.push((EntityType::Org, o.clone()));
-        if let Some(u) = &user_id {
-            principals.push((EntityType::Member, member_entity_id(o, u)));
-        }
-        if let Some(eu) = &req.end_user {
-            principals.push((EntityType::EndUser, end_user_entity_id(o, eu)));
-        }
-    }
-    if let Some(a) = &app_id {
-        principals.push((EntityType::App, a.clone()));
     }
 
     let mut guard = LimitGuard::new(

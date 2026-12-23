@@ -216,6 +216,29 @@ async fn live_minimax_image() {
     assert!(!out.data.is_empty());
 }
 
+/// H3-Image's cheapest image: 1K, $0.0218.
+#[tokio::test]
+#[ignore = "live: set MINIMAX_API_KEY"]
+async fn live_minimax_h3_image() {
+    skip_if_missing!("MINIMAX_API_KEY");
+    let mut p = litegen::providers::image::minimax::MiniMaxImageProvider::new();
+    p.configure(api_key_cfg(&env("MINIMAX_API_KEY").unwrap()));
+    let extras = ImageExtras { resolution: Some("1K".to_string()), ..img_extras() };
+    let out = p.generate(&schema("minimax/MiniMax-H3-Image"), &base("a koi pond", "minimax/MiniMax-H3-Image"), &extras, &empty_mat()).await.expect("minimax h3 image");
+    assert!(!out.data.is_empty());
+}
+
+/// Vidu Q2 at 1080p, from text: $0.03.
+#[tokio::test]
+#[ignore = "live: set VIDU_API_KEY"]
+async fn live_vidu_image() {
+    skip_if_missing!("VIDU_API_KEY");
+    let mut p = litegen::providers::image::vidu::ViduImageProvider::new();
+    p.configure(api_key_cfg(&env("VIDU_API_KEY").unwrap()));
+    let out = p.generate(&schema("vidu/image-viduq2"), &base("a lantern festival", "vidu/image-viduq2"), &img_extras(), &empty_mat()).await.expect("vidu image");
+    assert!(!out.data.is_empty());
+}
+
 #[tokio::test]
 #[ignore = "live: set BYTEDANCE_API_KEY"]
 async fn live_bytedance_seedream_image() {
@@ -246,15 +269,31 @@ async fn live_kling_image() {
     assert!(!out.data.is_empty());
 }
 
+/// Kling's current image design (`POST /image-generation/<model>`, `GET
+/// /tasks`), which Image 2.1 above does not use.
 #[tokio::test]
-#[ignore = "live: set TENCENT_SECRET_ID + TENCENT_SECRET_KEY"]
-async fn live_hunyuan_image() {
-    skip_if_missing!("TENCENT_SECRET_ID", "TENCENT_SECRET_KEY");
-    let region = env("TENCENT_REGION").unwrap_or_else(|| "ap-guangzhou".to_string());
-    let mut p = litegen::providers::image::hunyuan::HunyuanImageProvider::new();
-    p.configure(keypair_cfg(&env("TENCENT_SECRET_ID").unwrap(), &env("TENCENT_SECRET_KEY").unwrap(), Some(&region)));
-    let out = p.generate(&schema("hunyuan/hunyuan-image"), &base("a tranquil zen garden", "hunyuan/hunyuan-image"), &img_extras(), &empty_mat()).await.expect("hunyuan image");
+#[ignore = "live: set KLING_API_KEY"]
+async fn live_kling_image_on_the_current_design() {
+    skip_if_missing!("KLING_API_KEY");
+    let mut p = litegen::providers::image::kling::KlingImageProvider::new();
+    p.configure(api_key_cfg(&env("KLING_API_KEY").unwrap()));
+    let out = p.generate(&schema("kling/kling-v3-omni"), &base("a jade dragon", "kling/kling-v3-omni"), &img_extras(), &empty_mat()).await.expect("kling image");
     assert!(!out.data.is_empty());
+}
+
+/// Tencent's own model, answered at once (1K, $0.0225), and a resold one that
+/// is polled (2K, $0.0599).
+#[tokio::test]
+#[ignore = "live: set TOKENHUB_API_KEY"]
+async fn live_tokenhub_images() {
+    skip_if_missing!("TOKENHUB_API_KEY");
+    let mut p = litegen::providers::image::tokenhub::TokenHubImageProvider::new();
+    p.configure(api_key_cfg(&env("TOKENHUB_API_KEY").unwrap()));
+    for (id, tier) in [("tokenhub/hy-image-v3.5", "1K"), ("tokenhub/kling-image-v4", "2K")] {
+        let extras = ImageExtras { resolution: Some(tier.to_string()), ..img_extras() };
+        let out = p.generate(&schema(id), &base("a tranquil zen garden", id), &extras, &empty_mat()).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        assert!(!out.data.is_empty(), "{id}");
+    }
 }
 
 // ─── Video providers ──────────────────────────────────────────────────────
@@ -275,7 +314,34 @@ async fn live_minimax_video() {
     skip_if_missing!("MINIMAX_API_KEY");
     let mut p = litegen::providers::video::minimax::MiniMaxVideoProvider::new();
     p.configure(api_key_cfg(&env("MINIMAX_API_KEY").unwrap()));
-    let h = p.generate(&schema("minimax/MiniMax-Hailuo-02"), &base("a drone shot over a canyon", "minimax/MiniMax-Hailuo-02"), &vid_extras(), &empty_mat()).await.expect("minimax submit");
+    // Hailuo makes 6 or 10 s.
+    let extras = VideoExtras { duration_seconds: 6.0, ..vid_extras() };
+    let h = p.generate(&schema("minimax/MiniMax-Hailuo-02"), &base("a drone shot over a canyon", "minimax/MiniMax-Hailuo-02"), &extras, &empty_mat()).await.expect("minimax submit");
+    assert!(drive_video(&p, h).await.is_some());
+}
+
+/// The cheapest H3 clip: 4 s at 480P on the NC variant, $0.088.
+#[tokio::test]
+#[ignore = "live: set MINIMAX_API_KEY"]
+async fn live_minimax_h3_video() {
+    skip_if_missing!("MINIMAX_API_KEY");
+    let mut p = litegen::providers::video::minimax::MiniMaxVideoProvider::new();
+    p.configure(api_key_cfg(&env("MINIMAX_API_KEY").unwrap()));
+    let extras = VideoExtras { duration_seconds: 4.0, resolution: Some("480P".to_string()), audio: Some(false), ..vid_extras() };
+    let h = p.generate(&schema("minimax/MiniMax-H3-NC"), &base("a paper boat drifts across a pond", "minimax/MiniMax-H3-NC"), &extras, &empty_mat()).await.expect("h3 submit");
+    assert!(drive_video(&p, h).await.is_some());
+}
+
+/// A draft, BFL's cheapest clip: 5 s at $0.06 a second.
+#[tokio::test]
+#[ignore = "live: set BFL_API_KEY"]
+async fn live_bfl_video() {
+    skip_if_missing!("BFL_API_KEY");
+    let mut p = litegen::providers::video::bfl::BflVideoProvider::new();
+    p.configure(api_key_cfg(&env("BFL_API_KEY").unwrap()));
+    let mut extras = vid_extras();
+    extras.extra = Some(serde_json::json!({ "draft": true }));
+    let h = p.generate(&schema("bfl/flux-3-video"), &base("a fox running through dawn mist", "bfl/flux-3-video"), &extras, &empty_mat()).await.expect("bfl submit");
     assert!(drive_video(&p, h).await.is_some());
 }
 
@@ -299,6 +365,34 @@ async fn live_pixverse_video() {
     assert!(drive_video(&p, h).await.is_some());
 }
 
+/// V7 through Fusion with two uploaded references: 3 s at 480p, 24 credits ($0.11).
+#[tokio::test]
+#[ignore = "live: set PIXVERSE_API_KEY"]
+async fn live_pixverse_v7_references() {
+    use litegen::proxy::materializer::{MaterializedRef, MaterializedRefForm};
+    skip_if_missing!("PIXVERSE_API_KEY");
+    let mut p = litegen::providers::video::pixverse::PixverseProvider::new();
+    p.configure(api_key_cfg(&env("PIXVERSE_API_KEY").unwrap()));
+    let refs = ["a red kite", "a stone tower"]
+        .iter()
+        .map(|name| MaterializedRef {
+            role: "reference".to_string(),
+            form: MaterializedRefForm::MultipartField {
+                field_name: "image".to_string(),
+                bytes: litegen::providers::image::visual_mock::generate_visual_image_png(name).into(),
+                content_type: "image/png".to_string(),
+            },
+            time_s: None,
+        })
+        .collect();
+    let extras = VideoExtras { duration_seconds: 3.0, resolution: Some("480p".to_string()), ..vid_extras() };
+    let h = p
+        .generate(&schema("pixverse/v7"), &base("the kite from image 1 circles the tower from image 2", "pixverse/v7"), &extras, &MaterializedRequest { refs, cleanup: Cleanup::empty() })
+        .await
+        .expect("pixverse v7 submit");
+    assert!(drive_video(&p, h).await.is_some());
+}
+
 #[tokio::test]
 #[ignore = "live: set BYTEDANCE_API_KEY"]
 async fn live_bytedance_seedance_video() {
@@ -316,6 +410,31 @@ async fn live_kling_video() {
     let mut p = litegen::providers::video::kling::KlingVideoProvider::new();
     p.configure(api_key_cfg(&env("KLING_API_KEY").unwrap()));
     let h = p.generate(&schema("kling/video-kling-v2-6"), &base("a phoenix rising", "kling/video-kling-v2-6"), &vid_extras(), &empty_mat()).await.expect("kling submit");
+    assert!(drive_video(&p, h).await.is_some());
+}
+
+/// `POST /omni-video/<model>`, the only endpoint of Kling 3.0 Omni and O1.
+#[tokio::test]
+#[ignore = "live: set KLING_API_KEY"]
+async fn live_kling_omni_video() {
+    skip_if_missing!("KLING_API_KEY");
+    let mut p = litegen::providers::video::kling::KlingVideoProvider::new();
+    p.configure(api_key_cfg(&env("KLING_API_KEY").unwrap()));
+    let h = p.generate(&schema("kling/video-kling-o1"), &base("a phoenix rising", "kling/video-kling-o1"), &vid_extras(), &empty_mat()).await.expect("kling submit");
+    assert!(drive_video(&p, h).await.is_some());
+}
+
+/// The cheapest H3 clip there is: 4 s of H3 Lite at 480P, $0.096. TokenHub
+/// answers its polls with one `task` object.
+#[tokio::test]
+#[ignore = "live: set TOKENHUB_API_KEY"]
+async fn live_tokenhub_video() {
+    skip_if_missing!("TOKENHUB_API_KEY");
+    let mut p = litegen::providers::video::tokenhub::TokenHubVideoProvider::new();
+    p.configure(api_key_cfg(&env("TOKENHUB_API_KEY").unwrap()));
+    let id = "tokenhub/minimax-video-h3-lite";
+    let extras = VideoExtras { duration_seconds: 4.0, resolution: Some("480P".to_string()), ..vid_extras() };
+    let h = p.generate(&schema(id), &base("a paper boat drifts across a pond", id), &extras, &empty_mat()).await.expect("tokenhub submit");
     assert!(drive_video(&p, h).await.is_some());
 }
 

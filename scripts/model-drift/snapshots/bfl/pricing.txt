@@ -1,0 +1,61 @@
+/v1/flux-3.1-video quality t2v720 12
+/v1/flux-3.1-video quality t2v1080 22
+/v1/flux-3.1-video quality t2v1440 28
+/v1/flux-3.1-video quality t2v2160 41
+/v1/flux-3.1-video quality r2v720 13
+/v1/flux-3.1-video quality r2v1080 23
+/v1/flux-3.1-video quality r2v1440 30
+/v1/flux-3.1-video quality r2v2160 44
+/v1/flux-3.1-video fast t2v720 10
+/v1/flux-3.1-video fast t2v1080 20
+/v1/flux-3.1-video fast t2v1440 26
+/v1/flux-3.1-video fast t2v2160 39
+/v1/flux-3.1-video fast r2v720 11
+/v1/flux-3.1-video fast r2v1080 21
+/v1/flux-3.1-video fast r2v1440 28
+/v1/flux-3.1-video fast r2v2160 42
+/v1/flux-3 standard t2v720 15
+/v1/flux-3 standard t2v1080 24
+/v1/flux-3 standard t2v1440 28
+/v1/flux-3 standard t2v2160 41
+/v1/flux-3 standard v2v720 21
+/v1/flux-3 standard v2v1080 27
+/v1/flux-3 standard v2v1440 31
+/v1/flux-3 standard v2v2160 45
+/v1/flux-3 draft t2v720 6
+/v1/flux-3 draft v2v720 12
+/v1/flux-3-image tier768 4.1
+/v1/flux-3-image tier1k 4.8
+/v1/flux-3-image tier1_5k 7
+/v1/flux-3-image tier2k 10
+/v1/flux-3-image tier4k 60.7
+/v1/flux-3-image-klein tier768 0.8
+/v1/flux-3-image-klein tier1k 0.9
+/v1/flux-3-image-klein tier1_5k 1.1
+/v1/flux-3-image-klein tier2k 1.4
+/v1/flux-3-image-klein tier4k 3.6
+/v1/flux-tools/video-upscale-v2 precise mpSecondPrice 3.5
+/v1/flux-tools/video-upscale-v2 creative mpSecondPrice 5
+/v1/flux-tools/video-upscale-v1 precise mpSecondPrice 3.5
+/v1/flux-tools/video-upscale-v1 creative mpSecondPrice 5
+/v1/flux-tools/video-edit-v1 secondPrice 3
+/v1/flux-2-klein-4b firstMpPrice 1.4
+/v1/flux-2-klein-4b mpPrice 0.1
+/v1/flux-2-klein-4b inputMpPrice 0.1
+/v1/flux-2-klein-9b firstMpPrice 1.5
+/v1/flux-2-klein-9b mpPrice 0.2
+/v1/flux-2-klein-9b inputMpPrice 0.2
+/v1/flux-2-pro firstMpPrice 3
+/v1/flux-2-pro mpPrice 1.5
+/v1/flux-2-pro inputMpPrice 1.5
+/v1/flux-2-max firstMpPrice 7
+/v1/flux-2-max mpPrice 3
+/v1/flux-2-max inputMpPrice 3
+/v1/flux-2-flex firstMpPrice 5
+/v1/flux-2-flex mpPrice 5
+/v1/flux-2-flex inputMpPrice 5
+/v1/flux-kontext-pro priceUnit 4
+/v1/flux-kontext-max priceUnit 8
+/v1/flux-pro-1.1 priceUnit 4
+/v1/flux-pro-1.1-ultra priceUnit 6
+/v1/flux-pro-1.0-fill priceUnit 5

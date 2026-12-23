@@ -95,6 +95,31 @@ const IMAGE = {
   // Background removal (image/fal.rs `resolve_endpoint`).
   'fal/bria-rmbg-2': 'fal-ai/bria/background/remove',
   'fal/birefnet-v2': 'fal-ai/birefnet/v2',
+  // 2026-12-23, appended so the chunks above keep their ids. FLUX 3.1 and its fast mode,
+  // each with its edit twin.
+  'fal/flux-3.1-image': ['blackforestlabs/flux-3.1/text-to-image', 'blackforestlabs/flux-3.1/edit-image'],
+  'fal/flux-3.1-image-fast': ['blackforestlabs/flux-3.1/fast/text-to-image', 'blackforestlabs/flux-3.1/fast/edit-image'],
+  'fal/recraft-v4.1-flash-v2': 'recraft/v4.1/flash/v2/text-to-image',
+  'fal/recraft-vectorize-pro': 'recraft/vectorize/pro',
+  'fal/recraft-remove-background': 'recraft/remove-background',
+  'fal/bria-rmbg-3': 'bria/rmbg-3',
+  // Bria: FIBO 2.0 and 1.5, and the operations built on them. The eraser is in neither catalog
+  // page (fal lists it nowhere, though its registry and docs serve it): find mode alone sees it.
+  'fal/bria-fibo-2': 'bria/fibo-2/generate',
+  'fal/bria-fibo-2-edit': 'bria/fibo-2/edit',
+  'fal/bria-fibo-gen-1.5': 'bria/fibo-gen-1.5/text-to-image',
+  'fal/bria-fibo-edit-1.5': 'bria/fibo-edit-1.5/edit',
+  'fal/bria-genfill-v2': 'bria/genfill/v2',
+  'fal/bria-eraser': 'bria/fibo-edit-1.5/eraser',
+  'fal/bria-expand': 'bria/fibo-edit-1.5/expand',
+  'fal/bria-replace-background': 'bria/replace-background',
+  'fal/bria-increase-resolution': 'bria/increase-resolution',
+  'fal/bria-upscale-exact': 'bria/upscale/image/exact',
+  'fal/bria-guided-remove-background': 'bria/guided-remove-background',
+  'fal/bria-extract-object': 'bria/extract-object',
+  'fal/bria-virtual-try-on': 'bria/fibo-edit-1.5/virtual-try-on',
+  'fal/bria-product-holding': 'bria/fibo-edit-1.5/product-holding',
+  'fal/flux-pro-vto': 'fal-ai/flux-pro/v1/vto',
 };
 const VIDEO = {
   'fal/video': ['fal-ai/ltx-video', 'fal-ai/ltx-video/image-to-video'],
@@ -104,6 +129,15 @@ const VIDEO = {
   'fal/flux-3-video': ['blackforestlabs/flux-3/text-to-video', 'blackforestlabs/flux-3/image-to-video', 'blackforestlabs/flux-3/first-last-frame-to-video', 'blackforestlabs/flux-3/keyframes-to-video'],
   'fal/flux-3-video-draft': ['blackforestlabs/flux-3/text-to-video/draft', 'blackforestlabs/flux-3/image-to-video/draft', 'blackforestlabs/flux-3/first-last-frame-to-video/draft', 'blackforestlabs/flux-3/keyframes-to-video/draft'],
   'fal/flux-3-max-video': ['blackforestlabs/flux-3-max/text-to-video', 'blackforestlabs/flux-3-max/image-to-video', 'blackforestlabs/flux-3-max/keyframes-to-video'],
+  // 2026-12-23. FLUX 3.1: text, a first frame, or reference images.
+  'fal/flux-3.1-video': ['blackforestlabs/flux-3.1/text-to-video', 'blackforestlabs/flux-3.1/image-to-video', 'blackforestlabs/flux-3.1/reference-to-video'],
+  'fal/flux-3.1-video-fast': ['blackforestlabs/flux-3.1/fast/text-to-video', 'blackforestlabs/flux-3.1/fast/image-to-video', 'blackforestlabs/flux-3.1/fast/reference-to-video'],
+  // Operations on a source clip (litegen's `extend` task).
+  'fal/flux-3-extend-video': 'blackforestlabs/flux-3/extend-video',
+  'fal/flux-3-extend-video-draft': 'blackforestlabs/flux-3/extend-video/draft',
+  // LTX-2.5, the generation after fal/ltx-2.3.
+  'fal/ltx-2.5-pro': ['lightricks/ltx-2.5/text-to-video/pro', 'lightricks/ltx-2.5/image-to-video/pro'],
+  'fal/ltx-2.5-fast': ['lightricks/ltx-2.5/text-to-video/fast', 'lightricks/ltx-2.5/image-to-video/fast'],
 };
 const MODEL3D = {
   // One endpoint for both modes: text_to_3d and image_to_3d are both fal-ai/hyper3d/rodin.
@@ -117,6 +151,34 @@ const MODEL3D = {
   'fal/hunyuan3d-v3.1-pro': 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d',
   // An operation on a mesh (model3d/fal.rs `resolve_operation`): model_url in.
   'fal/meshy-rig': 'fal-ai/meshy/rigging',
+  // Read 2026-12-23, appended so the chunk above keeps its ids: each row's text, image
+  // and view endpoints, in that order.
+  'fal/hunyuan3d-v3.6': ['hunyuan-3d/v3.6/text-to-3d', 'hunyuan-3d/v3.6/image-to-3d'],
+  'fal/meshy-v7.5': ['meshy/v7.5/text-to-3d', 'meshy/v7.5/image-to-3d', 'meshy/v7.5/multi-image-to-3d'],
+  'fal/meshy-v7.1': ['meshy/v7.1/text-to-3d', 'meshy/v7.1/image-to-3d', 'meshy/v7.1/multi-image-to-3d'],
+  'fal/meshy-t3-preview': ['meshy/t3-preview/text-to-3d', 'meshy/t3-preview/image-to-3d'],
+  'fal/meshy-t2.5': ['meshy/t2.5/text-to-3d', 'meshy/t2.5/image-to-3d'],
+  'fal/meshy-t2': ['meshy/t2/text-to-3d', 'meshy/t2/image-to-3d'],
+  'fal/tripo-h3.5': ['tripo3d/h3.5/text-to-3d', 'tripo3d/h3.5/image-to-3d', 'tripo3d/h3.5/multiview-to-3d'],
+  'fal/tripo-p2': ['tripo3d/p2/text-to-3d', 'tripo3d/p2/image-to-3d'],
+  'fal/tripo-h3.1': ['tripo3d/h3.1/text-to-3d', 'tripo3d/h3.1/image-to-3d'],
+  // Image only: fal publishes no price for tripo3d/p1/text-to-3d.
+  'fal/tripo-p1': 'tripo3d/p1/image-to-3d',
+  'fal/hyper3d-rodin-v2.5': ['fal-ai/hyper3d/rodin/v2.5/text-to-3d', 'fal-ai/hyper3d/rodin/v2.5'],
+  'fal/hyper3d-rodin-v2.5-fast': ['fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast', 'fal-ai/hyper3d/rodin/v2.5/fast'],
+  'fal/hyper3d-lowpoly': ['hyper3d/lowpoly/text-to-3d', 'hyper3d/lowpoly/image-to-3d'],
+  'fal/seed3d-v3': 'bytedance/seed3d/v3',
+  'fal/trellis-2': 'fal-ai/trellis-2',
+  'fal/hi3d-v3': ['hitem3d/hi3d/v3.0/image-to-3d', 'hitem3d/hi3d/v3.0/multi-view-to-3d'],
+  'fal/idol-max': 'speridlabs/idol/max',
+  'fal/idol-max-turbo': 'speridlabs/idol/max/turbo',
+  // Operations (`resolve_operation`): rigging, and painting a mesh.
+  'fal/hyper3d-rig': 'hyper3d/rigging',
+  'fal/meshy-v7-retexture': 'meshy/v7/retexture',
+  'fal/meshy-n1-retexture': 'meshy/n1/retexture',
+  'fal/meshy-v6-lite-retexture': 'meshy/v6-lite/retexture',
+  'fal/seed3d-v3-texture': 'bytedance/seed3d/v3/texture',
+  'fal/trellis-2-retexture': 'fal-ai/trellis-2/retexture',
 };
 const GROUPS = { image: IMAGE, video: VIDEO, '3d': MODEL3D };
 const MODELS = { ...IMAGE, ...VIDEO, ...MODEL3D };
@@ -206,6 +268,51 @@ const SPEC_ALIAS = {
   'recraft/v4/style/pro/text-to-image': 'fal-ai/recraft/v4/style/pro/text-to-image',
   'recraft/v4/style/text-to-vector': 'fal-ai/recraft/v4/style/text-to-vector',
   'recraft/v4/style/pro/text-to-vector': 'fal-ai/recraft/v4/style/pro/text-to-vector',
+  // Seen 2026-12-23: input schemas identical to the queue specs the adapters cite.
+  'recraft/v4.1/flash/v2/text-to-image': 'fal-ai/recraft/v4.1/flash/v2/text-to-image',
+  'recraft/vectorize/pro': 'fal-ai/recraft/vectorize/pro',
+  'recraft/remove-background': 'fal-ai/recraft/remove-background',
+  'blackforestlabs/flux-3.1/text-to-image': 'fal-ai/flux-3.1-image',
+  'blackforestlabs/flux-3.1/edit-image': 'fal-ai/flux-3.1-image/edit',
+  'blackforestlabs/flux-3.1/fast/text-to-image': 'fal-ai/flux-3.1-image/fast',
+  'blackforestlabs/flux-3.1/fast/edit-image': 'fal-ai/flux-3.1-image/fast/edit',
+  'blackforestlabs/flux-3.1/text-to-video': 'fal-ai/flux-3.1-video/text-to-video',
+  'blackforestlabs/flux-3.1/image-to-video': 'fal-ai/flux-3.1-video/image-to-video',
+  'blackforestlabs/flux-3.1/reference-to-video': 'fal-ai/flux-3.1-video/reference-to-video',
+  'blackforestlabs/flux-3.1/fast/text-to-video': 'fal-ai/flux-3.1-video/fast/text-to-video',
+  'blackforestlabs/flux-3.1/fast/image-to-video': 'fal-ai/flux-3.1-video/fast/image-to-video',
+  'blackforestlabs/flux-3.1/fast/reference-to-video': 'fal-ai/flux-3.1-video/fast/reference-to-video',
+  'blackforestlabs/flux-3/extend-video': 'fal-ai/flux-3/extend-video',
+  'blackforestlabs/flux-3/extend-video/draft': 'fal-ai/flux-3/extend-video/draft',
+  'bria/genfill/v2': 'bria/fibo-edit/genfill',
+  'bria/fibo-edit-1.5/eraser': 'bria/fibo-edit-1.5-eraser/eraser',
+  'bria/upscale/image/exact': 'bria/fibo-2-upscaler',
+  'bria/extract-object': 'bria/object-extraction/extract-object',
+  'lightricks/ltx-2.5/text-to-video/pro': 'fal-ai/ltx-2.5/text-to-video/pro',
+  'lightricks/ltx-2.5/image-to-video/pro': 'fal-ai/ltx-2.5/image-to-video/pro',
+  'lightricks/ltx-2.5/text-to-video/fast': 'fal-ai/ltx-2.5/text-to-video/fast',
+  'lightricks/ltx-2.5/image-to-video/fast': 'fal-ai/ltx-2.5/image-to-video/fast',
+  // Seen 2026-12-23: the 3D partners' specs, most of them the same path under fal-ai/. Their
+  // input schemas are identical to the queue specs the adapter cites.
+  'hunyuan-3d/v3.6/text-to-3d': 'fal-ai/hunyuan-3d-v36/v3.6/text-to-3d',
+  'hunyuan-3d/v3.6/image-to-3d': 'fal-ai/hunyuan-3d-v36/v3.6/image-to-3d',
+  'bytedance/seed3d/v3': 'fal-ai/myth3d',
+  'bytedance/seed3d/v3/texture': 'fal-ai/myth3d/texture',
+  'hitem3d/hi3d/v3.0/image-to-3d': 'fal-ai/hitem3d/v3.0/image-to-3d',
+  'hitem3d/hi3d/v3.0/multi-view-to-3d': 'fal-ai/hitem3d/v3.0/multi-view-to-3d',
+  'speridlabs/idol/max': 'fal-ai/idol/max',
+  'speridlabs/idol/max/turbo': 'fal-ai/idol/max/turbo',
+  ...Object.fromEntries([
+    'meshy/v7.5/text-to-3d', 'meshy/v7.5/image-to-3d', 'meshy/v7.5/multi-image-to-3d',
+    'meshy/v7.1/text-to-3d', 'meshy/v7.1/image-to-3d', 'meshy/v7.1/multi-image-to-3d',
+    'meshy/t3-preview/text-to-3d', 'meshy/t3-preview/image-to-3d',
+    'meshy/t2.5/text-to-3d', 'meshy/t2.5/image-to-3d', 'meshy/t2/text-to-3d', 'meshy/t2/image-to-3d',
+    'meshy/v7/retexture', 'meshy/n1/retexture', 'meshy/v6-lite/retexture',
+    'tripo3d/h3.5/text-to-3d', 'tripo3d/h3.5/image-to-3d', 'tripo3d/h3.5/multiview-to-3d',
+    'tripo3d/p2/text-to-3d', 'tripo3d/p2/image-to-3d', 'tripo3d/h3.1/text-to-3d', 'tripo3d/h3.1/image-to-3d',
+    'tripo3d/p1/image-to-3d',
+    'hyper3d/lowpoly/text-to-3d', 'hyper3d/lowpoly/image-to-3d', 'hyper3d/rigging',
+  ].map((id) => [id, `fal-ai/${id}`])),
 };
 
 const findUrl = (ids) => `${API}?${ids.map((id) => `endpoint_id=${encodeURIComponent(id)}`).join('&')}&expand=openapi-3.0`;
@@ -322,8 +429,9 @@ export default {
     },
     {
       // FLUX 3's generation endpoints are carried since 2026-11-04 (fal/flux-3-video,
-      // -video-draft, -max-video). edit-video and extend-video stay `new`, the
-      // backlog for litegen's edit and extend tasks on fal.
+      // -video-draft, -max-video), extend-video and its draft since 2026-12-23.
+      // edit-video stays `new`: it is billed by the source clip's length, which
+      // litegen's price rules can't read.
       id: 'blackforestlabs/flux-3/draft-enhance',
       reason: "re-renders a FLUX 3 draft from the draft's draft_cache file, which litegen's video output does not keep (2026-11-04)",
     },
@@ -351,11 +459,7 @@ export default {
       reason: 'skipped 2026-09-11: FLUX.1 re-hosts, LoRA, control and community variants',
     })),
     // FLUX.1 [pro] Kontext, ultra, Redux, fill and erase are carried since
-    // 2026-11-04. These stay out:
-    {
-      id: 'fal-ai/flux-pro/v1/vto',
-      reason: 'virtual try-on (a person image and a garment image): litegen has no try-on input (2026-11-04)',
-    },
+    // 2026-11-04, and its try-on since 2026-12-23. These stay out:
     {
       pattern: /^fal-ai\/flux-pro\/(?:v1\.1-ultra-finetuned|v1\/fill-finetuned)$/,
       reason: "BFL fine-tunes (a finetune_id and finetune_strength): litegen takes no fine-tuned weights (2026-11-04)",
@@ -364,13 +468,6 @@ export default {
       pattern:
         /^fal-ai\/(?:fast-fooocus-sdxl|fast-lightning-sdxl|fast-sdxl-controlnet-canny|sdxl-controlnet-union)(?:\/|$)|^fal-ai\/fast-sdxl\/|^fal-ai\/stable-diffusion-v(?:15|3-medium|35-large)(?:\/|$)/,
       reason: 'skipped 2026-09-11: SDXL and SD 1.5/3/3.5 variants',
-    },
-    {
-      // Carried as fal/sd35-medium until 2026-11-16. Find mode, the queue
-      // OpenAPI and the model page no longer know it, but the catalog list
-      // still lists it as active, so unmapped it would read as new.
-      id: 'fal-ai/stable-diffusion-v35-medium',
-      reason: 'retired 2026-11-16 (fal/sd35-medium): fal removed it; find mode, the queue OpenAPI and the model page answer 404, though the catalog list still shows it as active',
     },
     // Recraft V2 (the listed fal-ai/recraft-20b), V3 with its image-to-image
     // twin, V4, V4.1, the V4 style endpoints, vectorize and upscale are carried
@@ -381,8 +478,54 @@ export default {
     },
     {
       pattern:
-        /^fal-ai\/ltx-2-19b\/|^fal-ai\/ltx-2\.3-(?:22b|quality)\/|^fal-ai\/ltx-2\.3\/(?:audio-to-video|extend-video|reframe|retake-video|(?:text|image)-to-video\/fast)$|^fal-ai\/ltx-video-13b-distilled\/(?:extend|multiconditioning)$|^fal-ai\/ltx-video-v095(?:\/|$)|^fal-ai\/ltxv-13b-098-distilled(?:\/|$)|^lightricks\/ltx-2\.5\//,
-      reason: 'skipped 2026-09-11: the other LTX endpoints (fal/ltx-2.3 carries the LTX-2.3 Pro text/image-to-video pair)',
+        /^fal-ai\/ltx-2-19b\/|^fal-ai\/ltx-2\.3-(?:22b|quality)\/|^fal-ai\/ltx-2\.3\/(?:audio-to-video|extend-video|reframe|retake-video|(?:text|image)-to-video\/fast)$|^fal-ai\/ltx-video-13b-distilled\/(?:extend|multiconditioning)$|^fal-ai\/ltx-video-v095(?:\/|$)|^fal-ai\/ltxv-13b-098-distilled(?:\/|$)|^lightricks\/ltx-2\.5\/(?!(?:text|image)-to-video\/(?:pro|fast)$)/,
+      reason: 'skipped 2026-09-11: the other LTX endpoints (fal/ltx-2.3 carries the LTX-2.3 Pro text/image-to-video pair; LTX-2.5 Pro and Fast text/image-to-video are carried since 2026-12-23)',
+    },
+    // Structural noise in the SAM and Bria families, acknowledged 2026-12-23.
+    {
+      pattern: /^fal-ai\/sam-3(?:-1)?\/(?:image|video)-rle$/,
+      reason: 'format twin (2026-12-23): the same model as …/image or …/video, answering run-length encoded masks instead of images',
+    },
+    {
+      id: 'fal-ai/sam-3/image/embed',
+      reason: 'answers an image embedding (embedding_b64), not an image or a mask (2026-12-23)',
+    },
+    {
+      pattern: /^bria\/(?:fibo(?:-lite)?\/generate\/structured_prompt|fibo-edit\/edit\/structured_instruction)$/,
+      reason: "answers the JSON document behind a FIBO prompt (text-to-json), not an image (2026-12-23)",
+    },
+    {
+      id: 'bria/ad-delayer',
+      reason: 'answers a JSON layer document of an ad (image-to-json), not an image (2026-12-23)',
+    },
+    {
+      id: 'bria/video/background-removal/realtime',
+      reason: 'realtime transport of bria/video/background-removal/v3 (the same VRMBG 3.0 model over a live connection), not a queue or sync request (2026-12-23)',
+    },
+    {
+      pattern: /^bria\/bria_video_eraser\/erase\/(?:keypoints|mask|prompt)$/,
+      reason: 'the earlier path of bria/video/erase/{keypoints,mask,prompt}: the same model, input and price (2026-12-23)',
+    },
+    // The 3D families' superseded endpoints, each with the shutdown its vendor announced (2026-12-23).
+    {
+      pattern: /^meshy\/v7\/(?:text|image|multi-image)-to-3d$/,
+      reason: 'Meshy retires meshy-7 geometry on 2026-12-31 (docs.meshy.ai/api/deprecations); its replacement meshy-7.1 is carried (fal/meshy-v7.1), and so is meshy-7 as a texture model (fal/meshy-v7-retexture)',
+    },
+    {
+      pattern: /^fal-ai\/meshy\/v6\/(?:text|image)-to-3d$|^meshy\/v6\/retexture$/,
+      reason: 'Meshy retires meshy-6 on 2027-01-28 for 3D models and textures (docs.meshy.ai/api/deprecations); fal/meshy-v7.5 and fal/meshy-v7-retexture are carried',
+    },
+    {
+      pattern: /^fal-ai\/hunyuan-3d\/v3\.1\/(?:pro\/text-to-3d|rapid\/(?:text|image)-to-3d)$/,
+      reason: "fal retires them on 2027-02-08 in favour of hunyuan-3d/v3.6 (the registry's retires_at and replacement), carried as fal/hunyuan3d-v3.6",
+    },
+    {
+      pattern: /^tripo3d\/tripo\/v2\.5\/(?:image|multiview)-to-3d$/,
+      reason: 'Tripo retired v2.5-20250123 on 2026-12-01 ("returns HTTP 400 (`code=2015`)", developers.tripo3d.ai); fal/tripo-h3.5 and fal/tripo-h3.1 are carried',
+    },
+    {
+      id: 'meshy/rigging',
+      reason: 'the same input schema and price as fal-ai/meshy/rigging, which fal/meshy-rig calls (compared 2026-12-23)',
     },
   ],
 };

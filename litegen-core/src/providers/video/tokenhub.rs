@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
-use crate::providers::image::tokenhub::TOKENHUB_API_BASE;
+use crate::providers::image::tokenhub::{vendor_reason, TOKENHUB_API_BASE};
 use crate::providers::{
     ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
     VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
@@ -27,10 +27,12 @@ enum Shape {
     /// (`video::kling`'s shared code).
     Kling,
     /// MiniMax v2.3, resold: flat fields (first_frame_image…), `{task_id,
-    /// base_resp}`, polled as "Processing / Success / Fail" with content.url.
+    /// base_resp}`, polled as "Preparing / Queueing / Processing / Success /
+    /// Fail" with content.url.
     MiniMaxFlat,
     /// MiniMax H3, resold: a `content` list with roled image_url parts,
-    /// polled as task.status "queued / running / succeeded / failed / cancelled".
+    /// polled as one `task` object: status "queued / running / succeeded /
+    /// failed / cancelled", content.url, error.message.
     MiniMaxContent,
     /// PixVerse, resold: PixVerse's own fields on four endpoints, `{ErrCode,
     /// Resp: {video_id}}`, polled as `Resp.status` 1 / 5 / 6 / 7 / 8.
@@ -38,9 +40,9 @@ enum Shape {
     /// Vidu, resold: Vidu's own fields on four endpoints, `{task_id, state}`,
     /// polled as `state` created / queueing / processing / success / failed.
     Vidu,
-    /// YouTu on TokenHub's OpenAI-style video API: `/api/video/submit` and a
-    /// POSTed `/api/video/query {model, id}`; `{status, progress, data: {url}}`.
-    YtVideo,
+    /// MAGI, resold: a `parts` list of one text and the reference images, with
+    /// camelCase fields; the task is `id`, the video `output.videoUrl`.
+    Magi,
 }
 
 /// A TokenHub video row's submit endpoint, poll path prefix, wire `model`
@@ -70,30 +72,36 @@ fn route(model_id: &str) -> Option<Route> {
         "tokenhub/hy-video-v1.5" => ("/wand/hunyuan-video/generation", "/wand/hunyuan-video/tasks", "hy-video-v1.5", Shape::HyVideo),
         "tokenhub/wand-vega-video-1.0-lite" => ("/wand/vega-videos/tasks", "/wand/vega-videos/tasks", "wand-vega-video-1.0-lite", Shape::WandVega),
         // Kling resold: "POST https://tokenhub.tencentmaas.com/v1/wand/kling/text-to-video" (and
-        // /image-to-video), "model … 取值：kling-video-v4、kling-video-v2.5-turbo、kling-video-v2.6、
-        // kling-video-v3-turbo、kling-video-v3"; "GET …/v1/wand/kling/tasks/{task_id}".
-        // @see <https://cloud.tencent.com/document/product/1823/135742> (2026-11-09)
+        // /image-to-video), "model … 取值：kling-video-v4-flash、kling-video-v4、kling-video-v2.5-turbo、
+        // kling-video-v2.6、kling-video-v3-turbo、kling-video-v3"; "GET …/v1/wand/kling/tasks/{task_id}".
+        // @see <https://cloud.tencent.com/document/product/1823/135742> (2026-12-23)
         "tokenhub/kling-video-v2.5-turbo" => ("/wand/kling", "/wand/kling/tasks", "kling-video-v2.5-turbo", Shape::Kling),
         "tokenhub/kling-video-v2.6" => ("/wand/kling", "/wand/kling/tasks", "kling-video-v2.6", Shape::Kling),
         "tokenhub/kling-video-v3" => ("/wand/kling", "/wand/kling/tasks", "kling-video-v3", Shape::Kling),
         "tokenhub/kling-video-v3-turbo" => ("/wand/kling", "/wand/kling/tasks", "kling-video-v3-turbo", Shape::Kling),
         "tokenhub/kling-video-v4" => ("/wand/kling", "/wand/kling/tasks", "kling-video-v4", Shape::Kling),
-        // "POST https://tokenhub.tencentmaas.com/v1/wand/kling/omni-video", "model … 取值：kling-video-v4、
-        // kling-video-v3-omni、kling-video-o1" (v4 stays on text/image-to-video).
+        "tokenhub/kling-video-v4-flash" => ("/wand/kling", "/wand/kling/tasks", "kling-video-v4-flash", Shape::Kling),
+        // "POST https://tokenhub.tencentmaas.com/v1/wand/kling/omni-video", "model … 取值：kling-video-v4-flash、
+        // kling-video-v4、kling-video-v3-omni、kling-video-o1" (the v4 models only with reference images).
         "tokenhub/kling-video-v3-omni" => ("/wand/kling", "/wand/kling/tasks", "kling-video-v3-omni", Shape::Kling),
         "tokenhub/kling-video-o1" => ("/wand/kling", "/wand/kling/tasks", "kling-video-o1", Shape::Kling),
         // MiniMax resold: "POST https://tokenhub.tencentmaas.com/v1/wand/minimax-video/generation"
-        // (v2.3, "扁平参数") and ".../minimax-video-v2/generation" (h3 / h3-max, "content 数组").
-        // @see <https://cloud.tencent.com/document/product/1823/135737> (2026-11-09)
+        // (v2.3, "扁平参数") and ".../minimax-video-v2/generation" ("h3 系列（h3 / h3-highspeed / h3-lite /
+        // h3-max）", "content 数组").
+        // @see <https://cloud.tencent.com/document/product/1823/135737> (2026-12-23)
         "tokenhub/minimax-video-v2.3" => ("/wand/minimax-video/generation", "/wand/minimax-video/tasks", "minimax-video-v2.3", Shape::MiniMaxFlat),
         "tokenhub/minimax-video-v2.3-fast" => ("/wand/minimax-video/generation", "/wand/minimax-video/tasks", "minimax-video-v2.3-fast", Shape::MiniMaxFlat),
         "tokenhub/minimax-video-h3" => ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3", Shape::MiniMaxContent),
         "tokenhub/minimax-video-h3-max" => ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3-max", Shape::MiniMaxContent),
+        "tokenhub/minimax-video-h3-highspeed" => ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3-highspeed", Shape::MiniMaxContent),
+        "tokenhub/minimax-video-h3-lite" => ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3-lite", Shape::MiniMaxContent),
         // PixVerse resold: "POST https://tokenhub.tencentmaas.com/v1/wand/pixverse/text-to-video"
         // (and image-to-video, start-end-to-video, reference-to-video), "model … 取值范围：
-        // pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-c1".
-        // @see <https://cloud.tencent.com/document/product/1823/135325> (2026-11-09)
+        // pixverse-video-v7（推荐）、pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-v6.0-max、
+        // pixverse-video-c1" (v7 has no price yet, so no row).
+        // @see <https://cloud.tencent.com/document/product/1823/135325> (2026-12-23)
         "tokenhub/pixverse-video-v6.0" => ("/wand/pixverse", "/wand/pixverse/tasks", "pixverse-video-v6.0", Shape::PixVerse),
+        "tokenhub/pixverse-video-v6.0-max" => ("/wand/pixverse", "/wand/pixverse/tasks", "pixverse-video-v6.0-max", Shape::PixVerse),
         "tokenhub/pixverse-video-c1" => ("/wand/pixverse", "/wand/pixverse/tasks", "pixverse-video-c1", Shape::PixVerse),
         "tokenhub/pixverse-video-v5.6" => ("/wand/pixverse", "/wand/pixverse/tasks", "pixverse-video-v5.6", Shape::PixVerse),
         // Vidu resold: "POST https://tokenhub.tencentmaas.com/v1/wand/vidu/text-to-video" (and
@@ -106,9 +114,10 @@ fn route(model_id: &str) -> Option<Route> {
         "tokenhub/vidu-video-q2" => ("/wand/vidu", "/wand/vidu/tasks", "vidu-video-q2", Shape::Vidu),
         "tokenhub/vidu-video-q2-pro" => ("/wand/vidu", "/wand/vidu/tasks", "vidu-video-q2-pro", Shape::Vidu),
         "tokenhub/vidu-video-q2-turbo" => ("/wand/vidu", "/wand/vidu/tasks", "vidu-video-q2-turbo", Shape::Vidu),
-        // YouTu: "base_url：https://tokenhub.tencentmaas.com/v1/api/video/submit", ".../v1/api/video/query".
-        // @see <https://cloud.tencent.com/document/product/1823/135716> (2026-11-09)
-        "tokenhub/yt-video-2.0" => ("/api/video/submit", "/api/video/query", "yt-video-2.0", Shape::YtVideo),
+        // MAGI resold: "POST https://tokenhub.tencentmaas.com/v1/wand/magi-video/generation", "GET
+        // …/v1/wand/magi-video/tasks/{task_id}", "model … 取值：magi-video-v2".
+        // @see <https://cloud.tencent.com/document/product/1823/142075> (2026-12-23)
+        "tokenhub/magi-video-v2" => ("/wand/magi-video/generation", "/wand/magi-video/tasks", "magi-video-v2", Shape::Magi),
         _ => return None,
     };
     Some(Route { submit, tasks, native, shape })
@@ -132,19 +141,8 @@ const OWNED: &[&str] = &[
     "model", "prompt", "negative_prompt", "image", "image_url", "n", "duration", "resolution", "aspect_ratio", "content", "ratio", "options",
     "first_frame_image", "last_frame_image", "extra", "prompt_expansion_mode",
     "quality", "img_id", "img_ids", "first_frame_img", "last_frame_img", "image_references", "seed", "generate_audio_switch",
+    "parts", "aspectRatio", "generateAudio",
 ];
-
-/// The vendor's reason from an answer's `error: {code, message}` ("统一错误信封").
-fn vendor_reason(body: &Value) -> Option<String> {
-    let e = body.get("error").filter(|e| e.is_object())?;
-    let code = e["code"].as_str().map(str::to_string).or_else(|| e["code"].as_i64().map(|c| c.to_string()));
-    match (code, e["message"].as_str()) {
-        (Some(c), Some(m)) => Some(format!("{c}: {m}")),
-        (Some(c), None) => Some(c),
-        (None, Some(m)) => Some(m.to_string()),
-        (None, None) => None,
-    }
-}
 
 /// The frame of a materialized ref, as the data URI (or URL) TokenHub takes.
 fn image_of(form: &MaterializedRefForm) -> Option<String> {
@@ -234,10 +232,12 @@ fn minimax_flat_body(native: &str, base: &BaseGenerationRequest, extras: &VideoE
 
 /// MiniMax H3's `content` body: a text part, then the frames (first before
 /// last) or the references as image_url parts with their role; resolution
-/// and duration always ("必选"); `ratio` on text-to-video only ("文生视频必填且不能为
-/// adaptive"; 16:9 when none is asked); H3-Max's prompt_expansion_mode as
-/// `extra.prompt_expansion_mode`.
-fn minimax_content_body(native: &str, base: &BaseGenerationRequest, extras: &VideoExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
+/// and duration always ("必选"); H3-Max's prompt_expansion_mode as
+/// `extra.prompt_expansion_mode`. `ratio` goes on text-to-video ("文生视频必填且不能为
+/// adaptive"), the row's 16:9 when none is asked, never beside a frame, which
+/// sets the shape; with references one that is asked, and on H3 Lite the
+/// row's else ("minimax-video-h3-lite 不支持 adaptive，须显式指定上述具体比例之一").
+fn minimax_content_body(model: &ModelSchema, native: &str, base: &BaseGenerationRequest, extras: &VideoExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
     let has = |role: &str| materialized.refs.iter().any(|r| r.role == role);
     let mut content = vec![json!({ "type": "text", "text": base.prompt })];
     for (role, wire) in [("first_frame", "first_frame"), ("last_frame", "last_frame"), ("reference", "reference_image")] {
@@ -253,12 +253,10 @@ fn minimax_content_body(native: &str, base: &BaseGenerationRequest, extras: &Vid
         "resolution": extras.resolution.as_deref().unwrap_or("768P"),
         "duration": extras.duration_seconds.round() as i64,
     });
-    if !has("first_frame") && !has("reference") {
-        body["ratio"] = json!(extras.aspect_ratio.as_deref().unwrap_or("16:9"));
-    } else if has("reference") {
-        if let Some(ratio) = extras.aspect_ratio.as_deref() {
-            body["ratio"] = json!(ratio);
-        }
+    let adaptive = has("reference") && model.id != "tokenhub/minimax-video-h3-lite";
+    let ratio = extras.aspect_ratio.as_deref().or(if adaptive { None } else { model.string_default("aspect_ratio") });
+    if let Some(ratio) = ratio.filter(|_| !has("first_frame")) {
+        body["ratio"] = json!(ratio);
     }
     if let Some(mode) = extras.extra.as_ref().and_then(|e| e.get("prompt_expansion_mode")) {
         body["extra"] = json!({ "prompt_expansion_mode": mode });
@@ -314,31 +312,29 @@ fn pixverse_poll_result(data: &Value) -> Result<VideoGenerationPollResult, Provi
     })
 }
 
-/// YouTu's query answer: `status` (queued / in_progress / completed / failed,
-/// the /v1/api family's states), `progress`, `data.url`.
-fn yt_poll_result(data: &Value) -> VideoGenerationPollResult {
-    let url = data["data"]["url"].as_str().filter(|u| !u.is_empty()).map(String::from);
-    let (status, error) = match data["status"].as_str() {
-        Some("queued") => (GenerationStatus::Pending, None),
-        Some("in_progress") => (GenerationStatus::Processing, None),
-        Some("completed") if url.is_some() => (GenerationStatus::Completed, None),
-        Some("completed") => (GenerationStatus::Failed, Some("TokenHub reported success without a video URL".to_string())),
-        Some("failed") => (GenerationStatus::Failed, Some(vendor_reason(data).unwrap_or_else(|| "TokenHub task failed".into()))),
-        other => return super::unknown_state("tokenhub", other),
-    };
-    let progress = match status {
-        GenerationStatus::Completed | GenerationStatus::Failed => 100,
-        _ => data["progress"].as_u64().map(|p| p.min(99) as u8).unwrap_or(50),
-    };
-    VideoGenerationPollResult {
-        status,
-        progress,
-        video_url: url.filter(|_| status == GenerationStatus::Completed),
-        video_data: None,
-        content_type: Some("video/mp4".into()),
-        error,
-        metadata: HashMap::new(),
+/// MAGI's body: `parts` = the one text ("必须包含且仅包含一条非空文本"), then the
+/// reference images by their links ("参考素材使用公网 HTTPS URL 传入"), with
+/// `duration` and `aspectRatio` always (both "必选": the row's 16:9 when no
+/// ratio is asked).
+/// @see <https://cloud.tencent.com/document/product/1823/142075> (2026-12-23)
+fn magi_body(model: &ModelSchema, native: &str, base: &BaseGenerationRequest, extras: &VideoExtras, materialized: &MaterializedRequest) -> Value {
+    let mut parts = vec![json!({ "type": "text", "text": base.prompt })];
+    parts.extend(materialized.refs.iter().filter_map(|r| image_of(&r.form)).map(|url| json!({ "type": "reference_image", "image": { "url": url } })));
+    let mut body = json!({
+        "model": native,
+        "parts": parts,
+        "duration": extras.duration_seconds.round() as i64,
+        "aspectRatio": extras.aspect_ratio.as_deref().or(model.string_default("aspect_ratio")),
+        "resolution": extras.resolution.as_deref().unwrap_or("1080p"),
+    });
+    // "是否生成音频，默认 true"; "传 0 ~ 4294967295 表示固定种子".
+    if let Some(audio) = extras.audio {
+        body["generateAudio"] = json!(audio);
     }
+    if let Some(seed) = base.seed {
+        body["seed"] = json!(seed);
+    }
+    body
 }
 
 /// Tencent TokenHub video models: submit a task, then poll it by its
@@ -385,8 +381,10 @@ impl TokenHubVideoProvider {
 }
 
 impl TokenHubVideoProvider {
-    /// Kling resold on TokenHub: the frames, TokenHub's rules, Kling's
-    /// `settings` and `contents` (`video::kling`), `model` in the body.
+    /// Kling resold on TokenHub: the images, TokenHub's rules, Kling's
+    /// `settings` and `contents` (`video::kling`), `model` in the body. V3 Omni
+    /// and O1 have only the omni endpoint; the v4 models go there with
+    /// reference images.
     async fn kling_submit(
         &self,
         model: &ModelSchema,
@@ -398,13 +396,20 @@ impl TokenHubVideoProvider {
     ) -> Result<VideoGenerationHandle, ProviderError> {
         // TokenHub's tables were checked by `preflight`.
         let (first, tail) = super::kling::kling_frames(materialized, true);
+        // A prompt names them as Kling's does: "参考图片…按传入顺序自动编号为 image_1 … 可在 prompt 中以 @image_1 … 形式引用".
+        let references: Vec<String> = materialized.refs.iter().filter(|r| r.role == "reference").filter_map(|r| image_of(&r.form)).collect();
         let creds = self.creds()?;
         let image = first.is_some();
-        let settings = super::kling::kling_settings(model, extras, image);
-        let omni = matches!(route.native, "kling-video-v3-omni" | "kling-video-o1");
-        let (kind, body) = if omni {
-            // The omni endpoint takes `contents` for text and frames alike.
-            ("omni-video", json!({ "model": native, "contents": super::kling::kling_contents(&base.prompt, first, tail), "settings": settings }))
+        let omni_only = matches!(route.native, "kling-video-v3-omni" | "kling-video-o1");
+        // A first frame sets the clip's shape, but beside references the v4
+        // models take a ratio too ("21:9 / 16:9 / 9:16 / 1:1 / adaptive，默认 adaptive").
+        let mut settings = super::kling::kling_settings(model, extras, image && (omni_only || references.is_empty()));
+        if omni_only && !image && extras.aspect_ratio.is_none() {
+            // "V3 Omni / O1 在无首帧且无参考视频时必填": the row's 16:9.
+            settings["aspect_ratio"] = json!(model.string_default("aspect_ratio"));
+        }
+        let (kind, body) = if omni_only || !references.is_empty() {
+            ("omni-video", json!({ "model": native, "contents": super::kling::omni_contents(&base.prompt, first, references, tail), "settings": settings }))
         } else if image {
             ("image-to-video", json!({ "model": native, "contents": super::kling::kling_contents(&base.prompt, first, tail), "settings": settings }))
         } else {
@@ -471,9 +476,10 @@ impl TokenHubVideoProvider {
             }
             (None, _, true) => "text-to-video",
         };
-        // "aspect_ratio" on text-to-video and references; an image sets the shape.
+        // "aspect_ratio" on text-to-video and references, the row's own when none
+        // is asked ("文生视频默认 9:16，参考生视频默认 16:9"); an image sets the shape.
         if matches!(kind, "text-to-video" | "reference-to-video") {
-            if let Some(ratio) = extras.aspect_ratio.as_deref() {
+            if let Some(ratio) = extras.aspect_ratio.as_deref().or(model.string_default("aspect_ratio")) {
                 body["aspect_ratio"] = json!(ratio);
             }
         }
@@ -602,58 +608,6 @@ impl TokenHubVideoProvider {
     }
 }
 
-impl TokenHubVideoProvider {
-    /// YouTu on TokenHub: the old action's fields in snake_case ("参数统一以小写下划线
-    /// 形式呈现"): `image` {base64 | url}, `prompt`, `resolution`, `fps`.
-    async fn yt_submit(
-        &self,
-        model: &ModelSchema,
-        route: Route,
-        native: &str,
-        base: &BaseGenerationRequest,
-        extras: &VideoExtras,
-        materialized: &MaterializedRequest,
-    ) -> Result<VideoGenerationHandle, ProviderError> {
-        let image = materialized.refs.iter().find(|r| r.role == "first_frame").and_then(|r| match &r.form {
-            // The action's Image: {Base64} or {Url}.
-            MaterializedRefForm::Base64(b64) => Some(json!({ "base64": b64 })),
-            MaterializedRefForm::Url(u) => Some(json!({ "url": u })),
-            MaterializedRefForm::MultipartField { .. } => None,
-        });
-        // `preflight` refused a request without a first_frame; this is its form.
-        let Some(image) = image else {
-            return Err(ProviderError::InvalidRequest(format!("{}: the first_frame is not an image TokenHub takes", model.id)));
-        };
-        let mut body = json!({ "model": native, "image": image, "resolution": extras.resolution.as_deref().unwrap_or("720p") });
-        if !base.prompt.trim().is_empty() {
-            body["prompt"] = json!(base.prompt);
-        }
-        if let Some(fps) = extras.fps {
-            body["fps"] = json!(fps);
-        }
-        if let Some(obj) = body.as_object_mut() {
-            for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED.contains(&k) || k == "fps") {
-                obj.entry(k.clone()).or_insert_with(|| v.clone());
-            }
-        }
-        let creds = self.creds()?;
-        let url = format!("{}{}", self.api_base(), route.submit);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).header("Content-Type", "application/json").json(&body))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("TokenHub request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: e.is_connect(),
-        })?;
-        let data = crate::providers::read_vendor_json(resp, "TokenHub").await?;
-        let Some(id) = data["id"].as_str().filter(|t| !t.is_empty()).map(str::to_string) else {
-            let why = vendor_reason(&data).unwrap_or_else(|| "the answer names no id".into());
-            return Err(ProviderError::RequestFailed { message: format!("TokenHub {native} was not accepted: {why}"), status_code: None, provider_error: Some(data), retryable: false });
-        };
-        Ok(VideoGenerationHandle { provider_job_id: id, provider: "tokenhub".into(), model: model.id.clone() })
-    }
-}
-
 impl Default for TokenHubVideoProvider {
     fn default() -> Self {
         Self::new()
@@ -685,9 +639,11 @@ impl VideoProvider for TokenHubVideoProvider {
     /// them too), and the rules of its tables across two fields, which the
     /// catalog can't say.
     /// @see <https://cloud.tencent.com/document/product/1823/135742> (Kling: "注意：V2.6 使用首尾帧生成时仅支持
-    ///   720p、audio=native 时仅支持 1080p；V2.5 Turbo 使用首尾帧生成时仅支持 1080p"; "O1 仅用首帧且无其他参考时仅支持 5 / 10")
+    ///   720p、audio=native 时仅支持 1080p；V2.5 Turbo 使用首尾帧生成时仅支持 1080p"; "O1 仅用首帧且无其他参考时仅支持 5 / 10";
+    ///   "O1 使用首尾帧时不可再加参考图与元素"; "dynamic_range … 仅当 resolution 为 1080p 或 4k 时支持 hdr")
     /// @see <https://cloud.tencent.com/document/product/1823/135737> (MiniMax v2.3: "768P：6 或 10；1080P：仅 6")
-    /// @see <https://cloud.tencent.com/document/product/1823/135325> (PixVerse: "v5.6：5/8/10（1080p 不支持 10）")
+    /// @see <https://cloud.tencent.com/document/product/1823/135325> (PixVerse: "v5.6：5/8/10（1080p 不支持 10）";
+    ///   "generate_multi_clip_switch | 仅 … 文生视频、图生视频支持；首尾帧、参考生不支持")
     /// @see <https://cloud.tencent.com/document/product/1823/135756> (Vidu: "首尾帧生视频 | … q2 系列 … 1 ~ 8";
     ///   "audio … 仅 q3 系列支持"; "直接参考方式 ≤ 2000 字符"; "非主体调用时仅 q3 支持")
     fn preflight(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &VideoExtras, roles: &[&str]) -> Result<(), ProviderError> {
@@ -725,12 +681,11 @@ impl VideoProvider for TokenHubVideoProvider {
             Shape::MiniMaxContent if last_alone => invalid("tokenhub: a last_frame needs a first_frame".into()),
             Shape::MiniMaxContent => Ok(()),
             Shape::Kling => {
-                // As `kling_frames` reads them: any image but a last frame starts the clip.
-                let (first, tail) = (roles.iter().any(|r| *r != "last_frame"), has("last_frame"));
-                let resolution = extras.resolution.as_deref().or(match route.native {
-                    "kling-video-v4" => Some("1080p"),
-                    _ => Some("720p"),
-                });
+                // As `kling_frames` reads them: any image but a last frame or a reference starts the clip.
+                let first = roles.iter().any(|r| !matches!(*r, "last_frame" | "reference"));
+                let (tail, references) = (has("last_frame"), has("reference"));
+                let resolution = extras.resolution.as_deref().or(model.string_default("resolution"));
+                let hdr = extras.extra.as_ref().and_then(|e| e["dynamic_range"].as_str()) == Some("hdr");
                 if tail && !first {
                     return refuse("a last_frame needs a first_frame");
                 }
@@ -740,10 +695,12 @@ impl VideoProvider for TokenHubVideoProvider {
                     "kling-video-v2.6" if extras.audio == Some(true) && (resolution != Some("1080p") || tail) => {
                         return refuse("native audio needs resolution 1080p, and no last frame");
                     }
+                    "kling-video-v4" if hdr && resolution == Some("720p") => return refuse("HDR (dynamic_range hdr) needs resolution 1080p or 4k"),
+                    "kling-video-o1" if first && tail && references => return refuse("a first and a last frame go without reference images on Kling O1"),
+                    "kling-video-o1" if first && !tail && !references && ![5.0, 10.0].contains(&extras.duration_seconds) => {
+                        return refuse("a first frame alone makes 5 or 10 s on Kling O1");
+                    }
                     _ => {}
-                }
-                if route.native == "kling-video-o1" && first && !tail && ![5.0, 10.0].contains(&extras.duration_seconds) {
-                    return refuse("a first frame alone makes 5 or 10 s on Kling O1");
                 }
                 Ok(())
             }
@@ -757,6 +714,10 @@ impl VideoProvider for TokenHubVideoProvider {
                 let quality = extras.resolution.as_deref().unwrap_or("540p");
                 if route.native == "pixverse-video-v5.6" && quality == "1080p" && extras.duration_seconds.round() as i64 == 10 {
                     return refuse("10 s is not made at 1080p (\"1080p 不支持 10\")");
+                }
+                let shots = extras.extra.as_ref().and_then(|e| e["generate_multi_clip_switch"].as_bool()) == Some(true);
+                if shots && (has("last_frame") || has("reference")) {
+                    return refuse("generate_multi_clip_switch goes with text or one first frame");
                 }
                 Ok(())
             }
@@ -782,8 +743,8 @@ impl VideoProvider for TokenHubVideoProvider {
                     Some(_) => Ok(()),
                 }
             }
-            Shape::YtVideo if !has("first_frame") => refuse("attach a first_frame (image-to-video only)"),
-            Shape::YtVideo => Ok(()),
+            // Its images, all references, and its ratio are the row's.
+            Shape::Magi => Ok(()),
         }
     }
 
@@ -811,15 +772,13 @@ impl VideoProvider for TokenHubVideoProvider {
         if route.shape == Shape::Vidu {
             return self.vidu_submit(model, route, &native, base, extras, materialized).await;
         }
-        if route.shape == Shape::YtVideo {
-            return self.yt_submit(model, route, &native, base, extras, materialized).await;
-        }
         let mut body = match route.shape {
             Shape::HyVideo => hy_video_body(&native, base, extras, materialized)?,
             Shape::WandVega => wand_body(&native, base, extras, materialized)?,
             Shape::MiniMaxFlat => minimax_flat_body(&native, base, extras, materialized)?,
-            Shape::MiniMaxContent => minimax_content_body(&native, base, extras, materialized)?,
-            Shape::Kling | Shape::PixVerse | Shape::Vidu | Shape::YtVideo => unreachable!("sent above"),
+            Shape::MiniMaxContent => minimax_content_body(model, &native, base, extras, materialized)?,
+            Shape::Magi => magi_body(model, &native, base, extras, materialized),
+            Shape::Kling | Shape::PixVerse | Shape::Vidu => unreachable!("sent above"),
         };
         // `extra` (revise, footnote) adds the endpoint's own fields; none can
         // replace an owned one (rule 11).
@@ -857,8 +816,7 @@ impl VideoProvider for TokenHubVideoProvider {
         }
         let id_field = match route.shape {
             Shape::HyVideo | Shape::Kling | Shape::MiniMaxFlat | Shape::MiniMaxContent | Shape::PixVerse | Shape::Vidu => "task_id",
-            Shape::YtVideo => "id",
-            Shape::WandVega => "id",
+            Shape::WandVega | Shape::Magi => "id",
         };
         let Some(task_id) = data[id_field].as_str().filter(|t| !t.is_empty()) else {
             let why = vendor_reason(&data).unwrap_or_else(|| format!("the answer names no {id_field}"));
@@ -880,96 +838,61 @@ impl VideoProvider for TokenHubVideoProvider {
         let creds = self.creds()?;
         let url = format!("{}{}/{}", self.api_base(), route.tasks, handle.provider_job_id);
         let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        if route.shape == Shape::YtVideo {
-            // "POST …/v1/api/video/query" with {model, id}.
-            let query = format!("{}{}", self.api_base(), route.tasks);
-            let builder = crate::providers::auth::apply(
-                &self.auth,
-                &creds,
-                self.client.post(&query).header("Content-Type", "application/json").json(&json!({ "model": route.native, "id": handle.provider_job_id })),
-            )?;
-            let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-                message: format!("TokenHub poll failed: {e}"),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-            let data = super::read_poll_json(resp, "tokenhub").await?;
-            return Ok(yt_poll_result(&data));
-        }
-        if route.shape == Shape::Kling {
-            // Kling's envelope: `code` 0, else an error (`read_kling`: 1302-1304
-            // and 5000-5002 may pass; TokenHub's unified codes share the ranges).
-            let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-                message: format!("TokenHub poll failed: {e}"),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-            let data = super::kling::read_kling(resp, "via TokenHub poll").await?;
-            return super::kling::kling_task_result(&data, &handle.provider_job_id, "tokenhub");
-        }
-        if route.shape == Shape::PixVerse {
-            let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-                message: format!("TokenHub poll failed: {e}"),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-            let data = super::read_poll_json(resp, "tokenhub").await?;
-            return pixverse_poll_result(&data);
-        }
         let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
             message: format!("TokenHub poll failed: {e}"),
             status_code: None,
             provider_error: None,
             retryable: true,
         })?;
+        if route.shape == Shape::Kling {
+            // Kling's envelope: `code` 0, else an error (`read_kling`: 1302-1304
+            // and 5000-5002 may pass; TokenHub's unified codes share the ranges).
+            let data = super::kling::read_kling(resp, "via TokenHub poll").await?;
+            return super::kling::kling_task_result(&data, &handle.provider_job_id, "tokenhub");
+        }
         let data = super::read_poll_json(resp, "tokenhub").await?;
+        if route.shape == Shape::PixVerse {
+            return pixverse_poll_result(&data);
+        }
 
-        // Both shapes: "queued（等待调度）/ running（生成中）/ succeeded（成功）/ failed（失败）"
-        // (Hy 生视频), "queued（排队中）、running（生成中）、succeeded（生成成功）、failed（生成失败）" (WAND).
-        let status = match route.shape {
-            // "status | string | 任务状态：Processing / Success / Fail。"
-            Shape::MiniMaxFlat => match data["status"].as_str() {
-                Some("Processing") => GenerationStatus::Processing,
-                Some("Success") => GenerationStatus::Completed,
-                Some("Fail") => GenerationStatus::Failed,
-                other => return Ok(super::unknown_state("tokenhub", other)),
-            },
+        // MiniMax H3 answers one `task` ("V2 查询响应为 task 对象，无 base_resp、无顶层 status"),
+        // the others the task itself.
+        let task = if route.shape == Shape::MiniMaxContent { &data["task"] } else { &data };
+        let state = if route.shape == Shape::Vidu { task["state"].as_str() } else { task["status"].as_str() };
+        let status = match (route.shape, state) {
+            // "任务状态枚举以实际返回为准：v2.3 / v2.3-fast 参照官方为 Preparing / Queueing / Processing /
+            // Success / Fail".
+            (Shape::MiniMaxFlat, Some("Preparing" | "Queueing")) => GenerationStatus::Pending,
+            (Shape::MiniMaxFlat, Some("Processing")) => GenerationStatus::Processing,
+            (Shape::MiniMaxFlat, Some("Success")) => GenerationStatus::Completed,
+            (Shape::MiniMaxFlat, Some("Fail")) => GenerationStatus::Failed,
             // "state | string | 处理状态：created / queueing / processing / success / failed"
-            Shape::Vidu => match data["state"].as_str() {
-                Some("created") | Some("queueing") | Some("processing") => GenerationStatus::Processing,
-                Some("success") => GenerationStatus::Completed,
-                Some("failed") => GenerationStatus::Failed,
-                other => return Ok(super::unknown_state("tokenhub", other)),
-            },
-            // "task.status | string | 任务状态：queued / running / succeeded / failed / cancelled。"
-            Shape::MiniMaxContent => match data["task"]["status"].as_str() {
-                Some("queued") => GenerationStatus::Pending,
-                Some("running") => GenerationStatus::Processing,
-                Some("succeeded") => GenerationStatus::Completed,
-                Some("failed") | Some("cancelled") => GenerationStatus::Failed,
-                other => return Ok(super::unknown_state("tokenhub", other)),
-            },
-            _ => match data["status"].as_str() {
-                Some("queued") => GenerationStatus::Pending,
-                Some("running") => GenerationStatus::Processing,
-                Some("succeeded") => GenerationStatus::Completed,
-                Some("failed") => GenerationStatus::Failed,
-                other => return Ok(super::unknown_state("tokenhub", other)),
-            },
+            (Shape::Vidu, Some("created" | "queueing" | "processing")) => GenerationStatus::Processing,
+            (Shape::Vidu, Some("success")) => GenerationStatus::Completed,
+            (Shape::Vidu, Some("failed")) => GenerationStatus::Failed,
+            // Hy: "queued（等待调度）/ running（生成中）/ succeeded（成功）/ failed（失败）", WAND the same,
+            // H3 "/ cancelled" too; MAGI: "queued / processing / succeeded / failed / canceled".
+            (Shape::HyVideo | Shape::WandVega | Shape::MiniMaxContent | Shape::Magi, Some("queued")) => GenerationStatus::Pending,
+            (Shape::HyVideo | Shape::WandVega | Shape::MiniMaxContent, Some("running")) | (Shape::Magi, Some("processing")) => GenerationStatus::Processing,
+            (Shape::HyVideo | Shape::WandVega | Shape::MiniMaxContent | Shape::Magi, Some("succeeded")) => GenerationStatus::Completed,
+            (Shape::HyVideo | Shape::WandVega | Shape::MiniMaxContent | Shape::Magi, Some("failed"))
+            | (Shape::MiniMaxContent, Some("cancelled"))
+            | (Shape::Magi, Some("canceled")) => GenerationStatus::Failed,
+            (_, other) => return Ok(super::unknown_state("tokenhub", other)),
         };
         // "仅 succeeded 时 videos[].url 有值；failed 时查看 error 字段获取失败原因。"
         let video_url = match route.shape {
-            Shape::HyVideo => data["videos"][0]["url"].as_str(),
+            Shape::HyVideo => task["videos"][0]["url"].as_str(),
             // "content.video_url | string | 生成视频的下载地址。临时地址，有效期 12 小时"
-            Shape::WandVega => data["content"]["video_url"].as_str(),
-            // "content.url | string | 生成视频的下载地址，为临时地址，有效期 12 小时"
-            Shape::MiniMaxFlat | Shape::MiniMaxContent => data["content"]["url"].as_str(),
+            Shape::WandVega => task["content"]["video_url"].as_str(),
+            // "content.url | string | 生成视频的下载地址，为临时地址，有效期 12 小时"; H3's
+            // "task.content.url".
+            Shape::MiniMaxFlat | Shape::MiniMaxContent => task["content"]["url"].as_str(),
             // "creations[].url | string | 生成视频的下载地址"
-            Shape::Vidu => data["creations"][0]["url"].as_str(),
-            Shape::Kling | Shape::PixVerse | Shape::YtVideo => None,
+            Shape::Vidu => task["creations"][0]["url"].as_str(),
+            // "output.videoUrl 为临时地址，有效期约 60 分钟"
+            Shape::Magi => task["output"]["videoUrl"].as_str(),
+            Shape::Kling | Shape::PixVerse => None,
         }
         .filter(|u| !u.is_empty())
         .map(String::from);
@@ -978,12 +901,11 @@ impl VideoProvider for TokenHubVideoProvider {
             (GenerationStatus::Failed, _) => (
                 status,
                 Some(
-                    vendor_reason(&data)
-                        .or_else(|| data["err_code"].as_str().filter(|m| !m.is_empty()).map(str::to_string))
+                    vendor_reason(task)
+                        .or_else(|| task["err_code"].as_str().filter(|m| !m.is_empty()).map(str::to_string))
                         // "base_resp.status_msg … status=Fail 时该字段承载任务失败原因"
-                        .or_else(|| data["base_resp"]["status_msg"].as_str().filter(|m| !m.is_empty()).map(str::to_string))
-                        .or_else(|| data["task"]["status"].as_str().map(|s| format!("task {s}")))
-                        .unwrap_or_else(|| "TokenHub task failed".into()),
+                        .or_else(|| task["base_resp"]["status_msg"].as_str().filter(|m| !m.is_empty()).map(str::to_string))
+                        .unwrap_or_else(|| format!("TokenHub reported the task {}", state.unwrap_or("failed"))),
                 ),
             ),
             _ => (status, None),
@@ -1578,29 +1500,53 @@ mod tests {
         assert!(quiet.received_requests().await.unwrap().is_empty());
     }
 
-    /// Flat polls: "Processing / Success / Fail" (content.url, base_resp.status_msg);
-    /// content polls: task.status "queued / running / succeeded / failed / cancelled".
+    const MINIMAX_VIDEO: &str = "https://minimax-out.example/v.mp4";
+
+    /// Flat polls: "Processing / Success / Fail" (content.url, base_resp.status_msg),
+    /// and MiniMax's own "Preparing / Queueing" before them ("任务状态枚举以实际返回为准：
+    /// v2.3 / v2.3-fast 参照官方为 Preparing / Queueing / Processing / Success / Fail").
+    /// @see <https://cloud.tencent.com/document/product/1823/135737> (2026-12-23)
     #[tokio::test]
-    async fn minimax_polls_map() {
+    async fn minimax_flat_polls_map() {
+        let url = MINIMAX_VIDEO;
+        polled("tokenhub/minimax-video-v2.3", "/wand/minimax-video/tasks/j", vec![
+            (json!({ "task_id": "j", "status": "Preparing", "base_resp": { "status_code": 0 } }), GenerationStatus::Pending, None),
+            (json!({ "task_id": "j", "status": "Queueing", "base_resp": { "status_code": 0 } }), GenerationStatus::Pending, None),
+            (json!({ "task_id": "j", "status": "Processing", "base_resp": { "status_code": 0 } }), GenerationStatus::Processing, None),
+            (json!({ "task_id": "j", "status": "Success", "content": { "url": url }, "base_resp": { "status_code": 0 } }), GenerationStatus::Completed, None),
+            (json!({ "task_id": "j", "status": "Fail", "base_resp": { "status_code": 0, "status_msg": "moderation" } }), GenerationStatus::Failed, Some("moderation")),
+        ])
+        .await;
+    }
+
+    /// H3's polls answer one `task` object ("V2 查询响应为 task 对象，无 base_resp、无顶层 status"):
+    /// task.status "queued / running / succeeded / failed / cancelled", the video at
+    /// task.content.url, the reason at task.error.message.
+    /// @see <https://cloud.tencent.com/document/product/1823/135737> (2026-12-23)
+    #[tokio::test]
+    async fn minimax_h3_polls_read_one_task() {
+        let url = MINIMAX_VIDEO;
+        polled("tokenhub/minimax-video-h3", "/wand/minimax-video-v2/tasks/j", vec![
+            (json!({ "task": { "id": "j", "status": "succeeded", "resolution": "768P", "duration": 5, "content": { "url": url } }, "tokenhub_usage": { "total_tokens": 102655 } }), GenerationStatus::Completed, None),
+            (json!({ "task": { "id": "j", "status": "queued" } }), GenerationStatus::Pending, None),
+            (json!({ "task": { "id": "j", "status": "running" } }), GenerationStatus::Processing, None),
+            (json!({ "task": { "id": "j", "status": "succeeded" } }), GenerationStatus::Failed, Some("without a video URL")),
+            (json!({ "task": { "id": "j", "status": "failed", "error": { "code": "1026", "message": "input new_sensitive" } } }), GenerationStatus::Failed, Some("input new_sensitive")),
+            (json!({ "task": { "id": "j", "status": "cancelled" } }), GenerationStatus::Failed, Some("cancelled")),
+        ])
+        .await;
+    }
+
+    /// Each answer of a poll at `at`, and what `model`'s handle reads in it.
+    async fn polled(model: &str, at: &str, cases: Vec<(Value, GenerationStatus, Option<&str>)>) {
         let server = MockServer::start().await;
-        let url = "https://minimax-out.example/v.mp4";
-        for (model, at, answer, want, err) in [
-            ("tokenhub/minimax-video-v2.3", "/wand/minimax-video/tasks/j", json!({ "task_id": "j", "status": "Processing", "base_resp": { "status_code": 0 } }), GenerationStatus::Processing, None),
-            ("tokenhub/minimax-video-v2.3", "/wand/minimax-video/tasks/j", json!({ "task_id": "j", "status": "Success", "content": { "url": url }, "base_resp": { "status_code": 0 } }), GenerationStatus::Completed, None),
-            ("tokenhub/minimax-video-v2.3", "/wand/minimax-video/tasks/j", json!({ "task_id": "j", "status": "Fail", "base_resp": { "status_code": 0, "status_msg": "moderation" } }), GenerationStatus::Failed, Some("moderation")),
-            ("tokenhub/minimax-video-h3", "/wand/minimax-video-v2/tasks/j", json!({ "task_id": "j", "task": { "status": "queued" } }), GenerationStatus::Pending, None),
-            ("tokenhub/minimax-video-h3", "/wand/minimax-video-v2/tasks/j", json!({ "task_id": "j", "task": { "status": "running" } }), GenerationStatus::Processing, None),
-            ("tokenhub/minimax-video-h3", "/wand/minimax-video-v2/tasks/j", json!({ "task_id": "j", "task": { "status": "succeeded" }, "content": { "url": url } }), GenerationStatus::Completed, None),
-            ("tokenhub/minimax-video-h3", "/wand/minimax-video-v2/tasks/j", json!({ "task_id": "j", "task": { "status": "cancelled" }, "base_resp": { "status_msg": "cancelled by system" } }), GenerationStatus::Failed, Some("cancelled")),
-        ] {
+        let h = VideoGenerationHandle { provider_job_id: "j".into(), provider: "tokenhub".into(), model: model.into() };
+        for (answer, want, err) in cases {
             server.reset().await;
             Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(answer.clone())).mount(&server).await;
-            let h = VideoGenerationHandle { provider_job_id: "j".into(), provider: "tokenhub".into(), model: model.into() };
             let r = pooled(&server.uri()).poll_status(&h).await.expect("polled");
             assert_eq!(r.status, want, "{answer}");
-            if want == GenerationStatus::Completed {
-                assert_eq!(r.video_url.as_deref(), Some(url));
-            }
+            assert_eq!(r.video_url.as_deref(), (want == GenerationStatus::Completed).then_some(MINIMAX_VIDEO), "{answer}");
             if let Some(e) = err {
                 assert!(r.error.as_deref().is_some_and(|m| m.contains(e)), "{answer}: {:?}", r.error);
             }
@@ -1823,47 +1769,6 @@ mod tests {
         }
     }
 
-    /// YouTu on TokenHub's OpenAI-style video API: POST /api/video/submit with
-    /// the old action's fields in snake_case (image {base64}, prompt,
-    /// resolution, fps), `id` as the handle; POST /api/video/query {model, id}
-    /// answers {status, progress, data: {url}}.
-    /// @see <https://cloud.tencent.com/document/product/1823/135716> (2026-11-09)
-    #[tokio::test]
-    async fn yt_video_submits_and_queries_by_post() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/api/video/submit"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "yt1", "request_id": "r", "object": "video", "created_at": 1, "status": "queued" })))
-            .mount(&server).await;
-        let id = "tokenhub/yt-video-2.0";
-        let mut e = extras();
-        e.resolution = Some("1080p".into());
-        e.fps = Some(24);
-        let h = pooled(&server.uri()).generate(&ref_schema(id), &base("the leaves rustle"), &e, &frame()).await.expect("submitted");
-        assert_eq!(h.provider_job_id, "yt1");
-        let (at, body) = posted(&server).await;
-        assert_eq!(at, "/api/video/submit");
-        assert_eq!(body, json!({ "model": "yt-video-2.0", "image": { "base64": "iVBORw0KGgoAAAANSUhEUg==" }, "prompt": "the leaves rustle", "resolution": "1080p", "fps": 24 }));
-        let url = "https://yt-out.example/v.mp4";
-        for (answer, want) in [
-            (json!({ "object": "video", "status": "queued" }), GenerationStatus::Pending),
-            (json!({ "object": "video", "status": "in_progress", "progress": 40 }), GenerationStatus::Processing),
-            (json!({ "object": "video", "status": "completed", "progress": 100, "data": { "url": url } }), GenerationStatus::Completed),
-            (json!({ "object": "video", "status": "failed", "error": { "code": "InternalError", "message": "generate failed" } }), GenerationStatus::Failed),
-            (json!({ "object": "video", "status": "paused" }), GenerationStatus::Failed),
-        ] {
-            server.reset().await;
-            Mock::given(method("POST")).and(path("/api/video/query")).respond_with(ResponseTemplate::new(200).set_body_json(answer.clone())).mount(&server).await;
-            let r = pooled(&server.uri()).poll_status(&h).await.expect("polled");
-            assert_eq!(r.status, want, "{answer}");
-            if want == GenerationStatus::Completed {
-                assert_eq!(r.video_url.as_deref(), Some(url));
-            }
-            let received = server.received_requests().await.unwrap();
-            let q: Value = serde_json::from_slice(&received[0].body).unwrap();
-            assert_eq!(q, json!({ "model": "yt-video-2.0", "id": "yt1" }));
-        }
-    }
-
     /// Kling Omni goes to /wand/kling/omni-video for text and frames alike:
     /// `contents` (the prompt, then the frames) and `settings`; O1 with only a
     /// first frame takes 5 or 10 s ("O1 仅用首帧且无其他参考时仅支持 5 / 10").
@@ -1897,6 +1802,221 @@ mod tests {
         let first = MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo=")], cleanup: Cleanup::empty() };
         assert!(matches!(pooled(&quiet.uri()).generate(&ref_schema("tokenhub/kling-video-o1"), &base("x"), &seven, &first).await, Err(ProviderError::InvalidRequest(_))));
         assert!(quiet.received_requests().await.unwrap().is_empty());
+    }
+
+    // ─── The 2026-12-23 drift run's models and rules ─────────────────────────
+
+    const GOLDEN: &str = "iVBORw0KGgo=";
+
+    fn with(refs: Vec<MaterializedRef>) -> MaterializedRequest {
+        MaterializedRequest { refs, cleanup: Cleanup::empty() }
+    }
+
+    /// Submit `id` to a vendor that takes every POST: where it went and what
+    /// it carried.
+    async fn submitted(id: &str, b: &BaseGenerationRequest, e: &VideoExtras, refs: MaterializedRequest) -> (String, Value) {
+        let server = MockServer::start().await;
+        let answer = json!({ "code": 0, "data": { "id": "t1", "status": "submitted" }, "task_id": "t1", "id": "t1", "ErrCode": 0, "Resp": { "video_id": "t1" } });
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
+        let h = pooled(&server.uri()).generate(&ref_schema(id), b, e, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        assert_eq!((h.provider_job_id.as_str(), h.model.as_str()), ("t1", id));
+        posted(&server).await
+    }
+
+    /// Refused before anything reaches the vendor, in words holding `words`.
+    async fn refused(id: &str, e: &VideoExtras, refs: MaterializedRequest, words: &str) {
+        let server = MockServer::start().await;
+        match pooled(&server.uri()).generate(&ref_schema(id), &base("x"), e, &refs).await {
+            Err(ProviderError::InvalidRequest(m)) => assert!(m.contains(words), "{id}: {m}"),
+            other => panic!("{id}: wanted a refusal naming {words:?}, got {other:?}"),
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "{id}: nothing is sent");
+    }
+
+    /// Kling 4.0 and 4.0 Flash take reference images at the omni endpoint
+    /// ("全能视频生成 … v4-flash / v4 / V3 Omni / O1"): the first frame first, then the
+    /// references with ids the prompt can name, the last frame last ("ensure
+    /// that `first_frame` is the first image and `last_frame` is the last image
+    /// in `contents`"); a ratio asked beside a frame goes out, since there it
+    /// decides ("this parameter determines the output aspect ratio"). Without
+    /// references the models keep their text and image endpoints.
+    /// @see <https://cloud.tencent.com/document/product/1823/135742> (2026-12-23)
+    /// @see <https://kling.ai/document-api/api/video/4-0/video-omni/create-omni-video.md> (2026-12-23)
+    #[tokio::test]
+    async fn kling_4_sends_its_references_to_the_omni_endpoint_in_order() {
+        let uri = format!("data:image/png;base64,{GOLDEN}");
+        let mut e = extras();
+        e.aspect_ratio = Some("21:9".into());
+        let refs = with(vec![image("last_frame", GOLDEN), image("reference", GOLDEN), image("first_frame", GOLDEN), image("reference", GOLDEN)]);
+        let (at, body) = submitted("tokenhub/kling-video-v4", &base("@image_1 meets @image_2"), &e, refs).await;
+        assert_eq!(at, "/wand/kling/omni-video");
+        assert_eq!(
+            body,
+            json!({
+                "model": "kling-video-v4",
+                "contents": [
+                    { "type": "prompt", "text": "@image_1 meets @image_2" },
+                    { "type": "first_frame", "url": uri },
+                    { "type": "refer_image", "url": uri, "id": "image_1" },
+                    { "type": "refer_image", "url": uri, "id": "image_2" },
+                    { "type": "last_frame", "url": uri }
+                ],
+                "settings": { "duration": 5, "resolution": "1080p", "aspect_ratio": "21:9" }
+            })
+        );
+        let flash = "tokenhub/kling-video-v4-flash";
+        let (at, body) = submitted(flash, &base("x"), &extras(), with(vec![image("reference", GOLDEN)])).await;
+        assert_eq!((at.as_str(), &body["settings"]), ("/wand/kling/omni-video", &json!({ "duration": 5, "resolution": "720p" })), "no ratio asked: `adaptive`");
+        assert_eq!(submitted(flash, &base("x"), &extras(), no_refs()).await.0, "/wand/kling/text-to-video");
+        assert_eq!(submitted(flash, &base("x"), &extras(), frame()).await.0, "/wand/kling/image-to-video");
+    }
+
+    /// Kling V3 Omni and O1 need a ratio without a first frame ("V3 Omni / O1 在无首帧
+    /// 且无参考视频时必填"): the row's 16:9 when none is asked, on text and references
+    /// alike; a first frame sets its own. O1 takes no references beside first
+    /// and last frames ("O1 使用首尾帧时不可再加参考图与元素").
+    #[tokio::test]
+    async fn kling_omni_without_a_first_frame_always_names_a_ratio() {
+        for id in ["tokenhub/kling-video-v3-omni", "tokenhub/kling-video-o1"] {
+            for refs in [no_refs(), with(vec![image("reference", GOLDEN)])] {
+                let (at, body) = submitted(id, &base("x"), &extras(), refs).await;
+                assert_eq!((at.as_str(), body["settings"]["aspect_ratio"].as_str()), ("/wand/kling/omni-video", Some("16:9")), "{id}: {body}");
+            }
+            let (_, body) = submitted(id, &base("x"), &extras(), frame()).await;
+            assert!(body["settings"].get("aspect_ratio").is_none(), "{id}: {body}");
+        }
+        let three = || with(vec![image("first_frame", GOLDEN), image("last_frame", GOLDEN), image("reference", GOLDEN)]);
+        refused("tokenhub/kling-video-o1", &extras(), three(), "without reference images").await;
+        submitted("tokenhub/kling-video-v3-omni", &base("x"), &extras(), three()).await;
+        // A first frame beside references is no lone frame: any length O1 makes.
+        let mut seven = extras();
+        seven.duration_seconds = 7.0;
+        submitted("tokenhub/kling-video-o1", &base("x"), &seven, with(vec![image("first_frame", GOLDEN), image("reference", GOLDEN)])).await;
+    }
+
+    /// "dynamic_range | 仅 v4 | … sdr（默认）/ hdr。仅当 resolution 为 1080p 或 4k 时支持 hdr":
+    /// sent in `settings` (the row's 1080p when no resolution is asked), refused
+    /// at 720p.
+    #[tokio::test]
+    async fn kling_4_makes_hdr_at_1080p_and_4k_only() {
+        let id = "tokenhub/kling-video-v4";
+        let mut e = extras();
+        e.extra = Some(json!({ "dynamic_range": "hdr" }));
+        let (_, body) = submitted(id, &base("x"), &e, no_refs()).await;
+        assert_eq!(body["settings"], json!({ "duration": 5, "resolution": "1080p", "dynamic_range": "hdr" }));
+        e.resolution = Some("4k".into());
+        let (_, body) = submitted(id, &base("x"), &e, frame()).await;
+        assert_eq!((body["settings"]["resolution"].as_str(), body["settings"]["dynamic_range"].as_str()), (Some("4k"), Some("hdr")));
+        e.resolution = Some("720p".into());
+        refused(id, &e, no_refs(), "1080p or 4k").await;
+    }
+
+    /// TokenHub's text-to-video ratio default is now 9:16 ("文生视频默认 9:16，参考生视频默认
+    /// 16:9"), so a request that names none sends the row's own 16:9, on both.
+    /// @see <https://cloud.tencent.com/document/product/1823/135325> (2026-12-23)
+    #[tokio::test]
+    async fn pixverse_names_the_rows_ratio_when_none_is_asked() {
+        for id in ["tokenhub/pixverse-video-v6.0", "tokenhub/pixverse-video-v6.0-max", "tokenhub/pixverse-video-c1", "tokenhub/pixverse-video-v5.6"] {
+            let (at, body) = submitted(id, &base("x"), &extras(), no_refs()).await;
+            assert_eq!((at.as_str(), body["aspect_ratio"].as_str()), ("/wand/pixverse/text-to-video", Some("16:9")), "{id}");
+            assert_eq!(body["model"], id.trim_start_matches("tokenhub/"));
+        }
+        let (at, body) = submitted("tokenhub/pixverse-video-v6.0", &base("x"), &extras(), with(vec![image("reference", GOLDEN)])).await;
+        assert_eq!((at.as_str(), body["aspect_ratio"].as_str()), ("/wand/pixverse/reference-to-video", Some("16:9")));
+        let (at, body) = submitted("tokenhub/pixverse-video-v6.0-max", &base("x"), &extras(), frame()).await;
+        assert!(at == "/wand/pixverse/image-to-video" && body.get("aspect_ratio").is_none(), "{at}: {body}");
+    }
+
+    /// "generate_multi_clip_switch | 仅 pixverse-video-v6.0 / pixverse-video-v7 的文生视频、
+    /// 图生视频支持；首尾帧、参考生不支持。"
+    #[tokio::test]
+    async fn pixverse_cuts_shots_from_text_or_one_image_only() {
+        let id = "tokenhub/pixverse-video-v6.0";
+        let mut e = extras();
+        e.extra = Some(json!({ "generate_multi_clip_switch": true }));
+        for refs in [no_refs(), frame()] {
+            assert_eq!(submitted(id, &base("x"), &e, refs).await.1["generate_multi_clip_switch"], true);
+        }
+        for refs in [vec![image("first_frame", GOLDEN), image("last_frame", GOLDEN)], vec![image("reference", GOLDEN)]] {
+            refused(id, &e, with(refs), "generate_multi_clip_switch").await;
+        }
+    }
+
+    /// H3 Highspeed and H3 Lite share H3's `content` shape. With references H3
+    /// Lite has no `adaptive` ratio ("minimax-video-h3-lite 不支持 adaptive，须显式指定上述
+    /// 具体比例之一"), so the row's goes out; the others leave it to the images.
+    /// @see <https://cloud.tencent.com/document/product/1823/135737> (2026-12-23)
+    #[tokio::test]
+    async fn h3_lite_names_a_ratio_beside_its_references() {
+        for (id, ratio) in [
+            ("tokenhub/minimax-video-h3-lite", Some("16:9")),
+            ("tokenhub/minimax-video-h3-highspeed", None),
+            ("tokenhub/minimax-video-h3-max", None),
+            ("tokenhub/minimax-video-h3", None),
+        ] {
+            let (at, body) = submitted(id, &base("these two meet"), &extras(), with(vec![image("reference", GOLDEN), image("reference", GOLDEN)])).await;
+            assert_eq!((at.as_str(), body["model"].as_str()), ("/wand/minimax-video-v2/generation", id.strip_prefix("tokenhub/")));
+            assert_eq!(body["ratio"].as_str(), ratio, "{id}: {body}");
+            assert_eq!((body["resolution"].as_str(), body["content"][2]["role"].as_str()), (Some("768P"), Some("reference_image")), "{id}");
+        }
+    }
+
+    const MAGI: &str = "tokenhub/magi-video-v2";
+
+    /// MAGI v2: `parts` (one text, then each reference image by its URL),
+    /// `duration`, `aspectRatio` (required: the row's 16:9 when none is asked),
+    /// `generateAudio`, `seed`; the handle is `id`.
+    /// @see <https://cloud.tencent.com/document/product/1823/142075> (2026-12-23)
+    #[tokio::test]
+    async fn magi_sends_parts_with_its_own_field_names() {
+        let mut b = base("two friends walk by the sea");
+        b.model = MAGI.into();
+        let (at, body) = submitted(MAGI, &b, &extras(), no_refs()).await;
+        assert_eq!(at, "/wand/magi-video/generation");
+        assert_eq!(
+            body,
+            json!({ "model": "magi-video-v2", "parts": [{ "type": "text", "text": "two friends walk by the sea" }], "duration": 5, "aspectRatio": "16:9", "resolution": "1080p" })
+        );
+        b.seed = Some(0);
+        let mut e = extras();
+        e.duration_seconds = 30.0;
+        e.aspect_ratio = Some("9:16".into());
+        e.audio = Some(false);
+        e.extra = Some(json!({ "enhancePrompt": true, "parts": [], "duration": 60 }));
+        let url = "https://example.com/reference.png";
+        let refs = with(vec![MaterializedRef { role: "reference".into(), form: MaterializedRefForm::Url(url.into()), time_s: None }]);
+        let (_, body) = submitted(MAGI, &b, &e, refs).await;
+        assert_eq!(body["parts"][1], json!({ "type": "reference_image", "image": { "url": url } }));
+        assert_eq!(
+            (body["duration"].as_i64(), body["aspectRatio"].as_str(), body["generateAudio"].as_bool(), body["seed"].as_i64(), body["enhancePrompt"].as_bool()),
+            (Some(30), Some("9:16"), Some(false), Some(0), Some(true))
+        );
+    }
+
+    /// "queued / processing / succeeded / failed / canceled"; the video is
+    /// output.videoUrl, a failure's reason error.message.
+    #[tokio::test]
+    async fn magi_polls_map() {
+        let server = MockServer::start().await;
+        let h = VideoGenerationHandle { provider_job_id: "987".into(), provider: "tokenhub".into(), model: MAGI.into() };
+        let url = "https://files.example.com/video.mp4?signature=example";
+        for (answer, want, why) in [
+            (json!({ "id": "987", "status": "queued", "output": null, "error": null }), GenerationStatus::Pending, None),
+            (json!({ "id": "987", "status": "processing", "output": null, "error": null }), GenerationStatus::Processing, None),
+            (json!({ "id": "987", "status": "succeeded", "output": { "videoUrl": url }, "error": null }), GenerationStatus::Completed, None),
+            (json!({ "id": "987", "status": "succeeded", "output": null, "error": null }), GenerationStatus::Failed, Some("without a video URL")),
+            (json!({ "id": "987", "status": "failed", "output": null, "error": { "code": "content_policy_violation", "message": "Input or output did not pass moderation." } }), GenerationStatus::Failed, Some("did not pass moderation")),
+            (json!({ "id": "987", "status": "canceled", "output": null, "error": null }), GenerationStatus::Failed, Some("canceled")),
+        ] {
+            server.reset().await;
+            Mock::given(method("GET")).and(path("/wand/magi-video/tasks/987")).respond_with(ResponseTemplate::new(200).set_body_json(answer.clone())).mount(&server).await;
+            let r = pooled(&server.uri()).poll_status(&h).await.expect("polled");
+            assert_eq!(r.status, want, "{answer}");
+            assert_eq!(r.video_url.as_deref(), (want == GenerationStatus::Completed).then_some(url));
+            if let Some(w) = why {
+                assert!(r.error.as_deref().is_some_and(|m| m.contains(w)), "{answer}: {:?}", r.error);
+            }
+        }
     }
 
     /// Every TokenHub video row resolves to an endpoint.

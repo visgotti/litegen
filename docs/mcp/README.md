@@ -99,7 +99,9 @@ A self-hosted deployment needs a public HTTPS address for it: see
 
 ## How the tools work
 
-- **Find, quote, generate.** `list_models` (filter by `media_type`), then
+- **Find, quote, generate.** `list_models` (filter by `media_type`) lists the
+  models you can use right now: your key or account allows them, and their
+  provider is set up. `all: true` lists every model. Then
   `get_model` for one model's parameters, `estimate_image_cost` /
   `estimate_video_cost` / `estimate_3d_model_cost` to quote, then
   `generate_image`, `generate_video` or `generate_3d_model`. Each endpoint's
@@ -110,8 +112,10 @@ A self-hosted deployment needs a public HTTPS address for it: see
   up to `timeout_seconds` (default 45, at most 230) and returns the result,
   or the current progress with a note to call it again. Clients that send a
   progress token see the job's percentage while it waits.
-- **Files.** Generated images come back as URLs plus up to two small JPEG
-  previews (longest side 512 px; pass `preview: false` to skip them). Videos
+- **Files.** Generated images come back as links to their files plus up to two
+  small JPEG previews (longest side 512 px; pass `preview: false` to skip
+  them). An image your app keeps no copy of comes back embedded, whole, as
+  segmentation masks do. Videos
   and meshes come back as `resource_link`s to their URLs.
   `convert_3d_model` takes a mesh as `source_url` or `data_base64` and
   returns the converted file embedded in the result (up to 8 MiB).
@@ -120,10 +124,17 @@ A self-hosted deployment needs a public HTTPS address for it: see
   `HTTP 402 budget_exceeded: …`, so the model can read it and change course.
 - **Retries.** Pass `idempotency_key` on any `generate_*` call you might
   retry; a retry with the same key is never billed twice.
+- **Setting providers up.** On `/admin/mcp`, `import_provider_keys` copies
+  provider keys from a file on LiteGen's server into its database, encrypted.
+  The agent sees provider names and last-four-character hints, never a key.
+  The operator lists the files it may read
+  ([importing keys](../provider-config.md#importing-keys-from-a-file)).
+  `get_provider_health` then checks the keys, where a vendor has a free way to
+  ask; its message says `configured` rather than `valid` where none does.
 
 ### Toolsets
 
-`/mcp` has up to 24 tools and `/admin/mcp` up to 102; each caller sees the
+`/mcp` has up to 24 tools and `/admin/mcp` up to 103; each caller sees the
 ones their credential can use. Clients that cap tool counts, or that work
 better with fewer tools, can ask for groups with `?toolsets=`:
 
@@ -150,8 +161,8 @@ name is refused with the list of valid ones.
   the `tags` argument; attribute spend to your customers with `end_user`.
 - A result's text stays under 100,000 characters. A longer list is cut, and
   the result's `_truncated` field says how many entries are shown and how to
-  page or filter. `list_models` first shortens each model to its summary;
-  `get_model` has the full schema.
+  page or filter. `list_models` always shows a summary of each model, with
+  its price; `get_model` has the full schema.
 - Clients time out long calls. Image generation can take a minute or more
   on some models, so raise your client's tool timeout: each client page says
   how.

@@ -1,10 +1,10 @@
 # Late and async images
 
 Most image vendors answer in one call. Some run a job instead and are polled
-until it finishes: BFL, Replicate, Kling, Hunyuan, Leonardo, Luma and Runway,
-and TokenHub for its Kling and Vidu models (`tokenhub/kling-image-v3`,
-`tokenhub/kling-image-o1`, `tokenhub/kling-image-v3-omni` and
-`tokenhub/vidu-image-q2`). For those, litegen never loses an image to its own
+until it finishes: BFL, Replicate, Kling, Leonardo, Luma, Runway and Vidu, and
+TokenHub for its Kling and Vidu models (`tokenhub/kling-image-*` and
+`tokenhub/vidu-image-q2`) and Ideogram for its 4.5, 4.6 and vector models and
+Replace Background. For those, litegen never loses an image to its own
 deadline, and a caller can choose not to wait at all.
 
 ## A job that outlasts the vendor timeout

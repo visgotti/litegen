@@ -140,7 +140,8 @@
         "default": "jpeg",
         "enum": [
           "jpeg",
-          "png"
+          "png",
+          "webp"
         ],
         "type": "string"
       },
@@ -232,7 +233,8 @@
         "default": "jpeg",
         "enum": [
           "jpeg",
-          "png"
+          "png",
+          "webp"
         ],
         "type": "string"
       },

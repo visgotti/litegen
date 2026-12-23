@@ -89,6 +89,9 @@ cp.execSync = (cmd, opts = {}) => {
 function deploy(target, { build = 'export', dashboardApi = 'https://app.litegen.ai/api' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'deploy-landing-'));
   copyFileSync(DEPLOY, join(root, 'deploy.js'));
+  // The one module of this repository deploy.js requires.
+  mkdirSync(join(root, 'deploy'), { recursive: true });
+  copyFileSync(join(dirname(DEPLOY), 'deploy', 'shared-host.js'), join(root, 'deploy', 'shared-host.js'));
   writeFileSync(join(root, 'intercept.cjs'), INTERCEPT);
   mkdirSync(join(root, 'node_modules', 'node-ssh'), { recursive: true });
   writeFileSync(join(root, 'node_modules', 'node-ssh', 'index.js'), "exports.NodeSSH = class { async connect() { throw new Error('stub ssh: not connecting'); } };");

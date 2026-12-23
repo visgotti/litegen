@@ -1,24 +1,28 @@
-# Meshy — first-party 3D operations on Meshy's API (https://api.meshy.ai/openapi).
-# Auth: `Authorization: Bearer msy_…`. API credits are prepaid and bought
-# separately: "The Meshy API uses prepaid credits. Before you send API
-# requests, buy API credits in your subscription settings"
-# (https://docs.meshy.ai/en/api/pricing, 2026-10-30), and no USD price for
-# them is published. Prices below use the Pro plan's $20 for 1,000 credits
-# ($0.02 a credit, https://www.meshy.ai/pricing, 2026-10-30) — provisional.
-# @see https://docs.meshy.ai/openapi.json (RiggingRequest, AnimationRequest; 2026-10-30)
+# Meshy — first-party 3D on Meshy's API v2 (https://api.meshy.ai/openapi/v2).
+# Auth: `Authorization: Bearer msy_…`. "The Meshy API needs a Pro plan or
+# higher. Your plan's monthly credits pay for API requests. When you need more,
+# buy a credit pack", and no USD price per credit is published. Prices below
+# use the Pro plan's $20 a month for 1,000 credits ($0.02 a credit,
+# https://www.meshy.ai/pricing, 2026-12-23) — provisional.
+# @see https://docs.meshy.ai/api/pricing.md (2026-12-23)
+# API v1, which litegen called until 2026-12-23, stops working on 2027-03-15
+# (https://docs.meshy.ai/api/deprecations).
+# @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23)
 
 models:
   # ─── Rigging (PixelGenie 3D doc §3B) ───────────────────────────────────────
-  # @see https://docs.meshy.ai/en/api/rigging (2026-11-09): model_url ("a GLB
-  #   (`.glb`) file of at most 400 MB from an `http` or `https` URL, or 100 MB
-  #   as a data URI") or input_task_id; height_meters (default 1.7); "The
-  #   model can have at most 380,000 triangles (a quad counts as 2), and a
-  #   model with more returns `400`." (max_faces below stays at 320,000, the
-  #   limit Meshy published before; a test pins it); "Rigging isn't suitable
-  #   for these models: - Untextured meshes - Non-humanoid assets - Humanoid
-  #   assets with an unclear limb and body structure"; "The character's face
-  #   must point toward the +Z axis". animation_type (biped | quadruped,
-  #   default biped) is in the OpenAPI spec only (2026-11-09).
+  # @see https://docs.meshy.ai/api/v2/rigging.md (2026-12-23): model_url (a GLB:
+  #   "The file can be up to 400 MB from a URL, or up to 100 MB as a data
+  #   URI.") or input_task_id; animation_type biped (default) | quadruped;
+  #   skeleton_template (default mixamo since v2; litegen names `meshyrig`,
+  #   the skeleton joint_naming's table reads, and a quadruped takes none);
+  #   height_meters ("Without it, or with `0`, the model keeps its own
+  #   size"); "The model can have at most 380,000 triangles (a quad counts as
+  #   2), and a model with more returns `400`." (max_faces below stays at
+  #   320,000, the limit Meshy published before; a test pins it); "The
+  #   character must face the +Z axis, the glTF forward direction."
+  # @see https://docs.meshy.ai/en/api/rigging (v1, 2026-12-23), which lists
+  #   "Untextured meshes" among the models rigging isn't suitable for.
   - id: meshy/rig
     provider: meshy
     media_type: model3d
@@ -29,8 +33,9 @@ models:
       GLB out (with Meshy's own FBX when one is promised). Humanoids by
       default; `skeleton: quadruped` for four-legged characters. Chain
       meshy/animate onto the result.
-    docs_url: https://docs.meshy.ai/en/api/rigging
-    # "Automatic rigging | 5 per request" (credits) × $0.02 = $0.10, provisional.
+    docs_url: https://docs.meshy.ai/api/v2/rigging
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23) "Automatic rigging | 5
+    #   per request" (credits) × $0.02 = $0.10, provisional.
     pricing: { base_cost_usd: 0.10 }
     capabilities: {}
     prompt: { required: false, max_length: 0 }
@@ -53,7 +58,7 @@ models:
         kind: float
         default: 1.7
         label: Height (m)
-        description: The character's height in metres (Meshy's height_meters).
+        description: The character's height in metres (Meshy's height_meters). Left out, a humanoid is made 1.7 m tall and a quadruped keeps its own size.
       joint_naming:
         kind: string
         enum_values: [vendor, vrm, unity, mixamo]
@@ -67,8 +72,8 @@ models:
         kind: string_array
         enum_values: [glb, fbx]
         max_items: 1
-        # One rigging task returns both: `result.rigged_character_glb_url`
-        # and `result.rigged_character_fbx_url` (docs.meshy.ai/en/api/rigging).
+        # One rigging task returns both: `output.rigged_character_glb_url`
+        # and `output.rigged_character_fbx_url` (RigOutput, API v2).
         returned_together: [glb, fbx]
         default: [glb]
         label: Output formats
@@ -77,11 +82,10 @@ models:
     tags: [rig, 3d-operation]
 
   # ─── Animation (PixelGenie 3D doc §3C) ─────────────────────────────────────
-  # @see https://docs.meshy.ai/en/api/animation (2026-10-30): rig_task_id ("The
-  #   ID of the Rigging task whose character to animate"), action_ids ("The
-  #   IDs of 1 to 10 preset animations to apply at once, with no repeats"; one
-  #   merged file, one clip per action in order), post_process {operation_type:
-  #   change_fps, fps: 24 | 25 | 30 | 60}, which returns
+  # @see https://docs.meshy.ai/api/v2/animation.md (2026-12-23): rig_task_id (a
+  #   rigging task), action_ids ("up to 10 library animations to join into one
+  #   file, with no repeats"; one clip per action, in order), post_process
+  #   {operation_type: change_fps, fps: 24 | 25 | 30 | 60}, which returns
   #   processed_animation_fps_fbx_url. Meshy has no in-place flag (its library
   #   has `_inplace` variants), so litegen holds in-place clips itself.
   # @see https://api.meshy.ai/web/public/animations/resources (2026-10-30): the
@@ -101,9 +105,10 @@ models:
       meshy/rig on the same Meshy account — Meshy animates only its own rig,
       so any other source is refused 422 `source_not_chainable` — merged into
       one file in request order. Each action at most once per request.
-    docs_url: https://docs.meshy.ai/en/api/animation
-    # "3 per action" (credits) × $0.02 = $0.06 for one clip, provisional;
-    # Billed per clip.
+    docs_url: https://docs.meshy.ai/api/v2/animation
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23) "Up to 10 actions per
+    #   request | 3 per action" (credits) × $0.02 = $0.06 for one clip,
+    #   provisional. Billed per clip.
     pricing:
       base_cost_usd: 0.06
       variable_pricing:
@@ -812,11 +817,660 @@ models:
         kind: string_array
         enum_values: [glb, fbx]
         max_items: 1
-        # One animation task returns both: `result.animation_glb_url` and
-        # `result.animation_fbx_url` (docs.meshy.ai/en/api/animation).
+        # One animation task returns both: `output.animation_glb_url` and
+        # `output.animation_fbx_url` (AnimateOutput, API v2).
         returned_together: [glb, fbx]
         default: [glb]
         label: Output formats
         description: Meshy returns glb and fbx; litegen derives the rest.
     extra_allowlist: []
     tags: [animation, 3d-operation]
+
+  # ─── Generation (one call: geometry and texture) ───────────────────────────
+  # `ai_model` makes the mesh and `texture_model` paints it, in one task since
+  # API v2. litegen reads a mesh of at most 128 MiB and 4,000,000 triangles,
+  # and Meshy's standard models make more when left alone ("Its mesh often has
+  # 2 to 3 times as many faces as a Meshy 7.1 mesh"; "A `4k` mesh can reach
+  # about 10 million faces and 490 MB", docs.meshy.ai/api/v2/models.md,
+  # 2026-12-23), so those rows always remesh to a face count.
+  - id: meshy/meshy-7.5
+    provider: meshy
+    media_type: model3d
+    display_name: Meshy 7.5
+    description: >-
+      Meshy's most detailed model, from a prompt, one image, or up to four
+      views (the front one required). litegen always has it remeshed to
+      `target_polycount`: left alone, the mesh runs to millions of triangles,
+      more than litegen reads. A prompt beside an image guides the texture.
+    docs_url: https://docs.meshy.ai/api/v2/image-to-3d
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23; TextTo3DRequest,
+    #   ImageTo3DRequest, MultiImageTo3DRequest): ai_model meshy-7.5; prompt
+    #   (at most 800) for text, texture_prompt (at most 800) beside an image;
+    #   image_url, or image_urls "One to four images of the same object …
+    #   Put the front view first."; should_texture (default true) with
+    #   texture_model, which a textured request must name (litegen: meshy-7,
+    #   the one with PBR maps and sizes up to 8K); enable_pbr;
+    #   texture_resolution 2k | 4k | 8k; should_remesh, topology and
+    #   target_polycount 100–300000; geometry_resolution standard | 2k | 4k; pose_mode; auto_size and origin_at;
+    #   target_formats. Left out: decimation_mode (an adaptive count, which
+    #   litegen's reader could not bound), add_low_poly (a second model),
+    #   image_enhancement (images only).
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23), credits a request, the
+    #   same from text and from images and views: mesh only 20, with 2K or
+    #   4K textures 30, with 8K 35, Ultra geometry +5
+    #   × $0.02, provisional.
+    pricing:
+      base_cost_usd: 0.60
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 0.70 }
+        - { when: { texture: false }, usd: 0.40 }
+        - { when: { extra.geometry_resolution: 2k }, add_usd: 0.10 }
+        - { when: { extra.geometry_resolution: 4k }, add_usd: 0.10 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 800 }
+    params:
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.40." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      topology: { kind: string, enum_values: [triangle, quad], default: triangle, label: Topology, description: The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads. }
+      target_polycount:
+        kind: int
+        min: 100
+        max: 300000
+        default: 300000
+        label: Target polycount
+        description: The face count Meshy remeshes to. litegen's default is the most it makes; Meshy's own is 30,000.
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 2048
+        label: Texture resolution
+        description: The base colour map's size in pixels. 8192 costs $0.10 more.
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      # A public URL, or an uploaded image as a data URI: Meshy takes both.
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-back-right: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [geometry_resolution, pose_mode, auto_size, origin_at]
+    extra_params:
+      # The same in every request schema this row uses (above).
+      geometry_resolution: { kind: string, enum_values: ["standard", "2k", "4k"], default: "standard" }
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+      auto_size: { kind: bool, default: false }
+      # Used only with auto_size.
+      origin_at: { kind: string, enum_values: ["bottom", "center"], default: "bottom" }
+    tags: [3d, mesh, meshy, multiview]
+
+  - id: meshy/meshy-7.1
+    provider: meshy
+    media_type: model3d
+    display_name: Meshy 7.1
+    description: >-
+      Meshy 7.1, from a prompt, one image, or up to four views (the front one
+      required), remeshed to `target_polycount`. A prompt beside an image
+      guides the texture.
+    docs_url: https://docs.meshy.ai/api/v2/image-to-3d
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23; TextTo3DRequest,
+    #   ImageTo3DRequest, MultiImageTo3DRequest): ai_model meshy-7.1; prompt
+    #   (at most 800) for text, texture_prompt (at most 800) beside an image;
+    #   image_url, or image_urls "One to four images of the same object …
+    #   Put the front view first."; should_texture (default true) with
+    #   texture_model, which a textured request must name (litegen: meshy-7,
+    #   the one with PBR maps and sizes up to 8K); enable_pbr;
+    #   texture_resolution 2k | 4k | 8k; should_remesh, topology and
+    #   target_polycount 100–300000; geometry_resolution standard | 2k (4k is
+    #   not on its multi-image endpoint); pose_mode; auto_size and origin_at;
+    #   target_formats. Left out: decimation_mode (an adaptive count, which
+    #   litegen's reader could not bound), add_low_poly (a second model),
+    #   image_enhancement (images only).
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23), credits a request, the
+    #   same from text and from images and views: mesh only 20, with 2K or
+    #   4K textures 30, with 8K 35, Ultra geometry +5
+    #   × $0.02, provisional.
+    pricing:
+      base_cost_usd: 0.60
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 0.70 }
+        - { when: { texture: false }, usd: 0.40 }
+        - { when: { extra.geometry_resolution: 2k }, add_usd: 0.10 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 800 }
+    params:
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.40." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      topology: { kind: string, enum_values: [triangle, quad], default: triangle, label: Topology, description: The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads. }
+      target_polycount:
+        kind: int
+        min: 100
+        max: 300000
+        default: 300000
+        label: Target polycount
+        description: The face count Meshy remeshes to. litegen's default is the most it makes; Meshy's own is 30,000.
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 2048
+        label: Texture resolution
+        description: The base colour map's size in pixels. 8192 costs $0.10 more.
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      # A public URL, or an uploaded image as a data URI: Meshy takes both.
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-back-right: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [geometry_resolution, pose_mode, auto_size, origin_at]
+    extra_params:
+      # The same in every request schema this row uses (above).
+      # "On Multi-Image to 3D, it works only with Meshy 7.5", so 4k is not here.
+      geometry_resolution: { kind: string, enum_values: ["standard", "2k"], default: "standard" }
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+      auto_size: { kind: bool, default: false }
+      # Used only with auto_size.
+      origin_at: { kind: string, enum_values: ["bottom", "center"], default: "bottom" }
+    tags: [3d, mesh, meshy, multiview]
+
+  - id: meshy/meshy-6-lite
+    provider: meshy
+    media_type: model3d
+    display_name: Meshy 6 Lite
+    description: >-
+      Meshy's cheapest standard model, for drafts: a mesh of 30,000 faces
+      unless you set a count, from a prompt, one image, or up to four views
+      (the front one required). A prompt beside an image guides the texture.
+    docs_url: https://docs.meshy.ai/api/v2/image-to-3d
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23; TextTo3DRequest,
+    #   ImageTo3DRequest, MultiImageTo3DRequest): ai_model meshy-6-lite; prompt
+    #   (at most 800) for text, texture_prompt (at most 800) beside an image;
+    #   image_url, or image_urls "One to four images of the same object …
+    #   Put the front view first."; should_texture (default true) with
+    #   texture_model, which a textured request must name (litegen: meshy-7,
+    #   the one with PBR maps and sizes up to 8K); enable_pbr;
+    #   texture_resolution 2k | 4k | 8k; should_remesh, topology and
+    #   target_polycount 100–300000; pose_mode; auto_size and origin_at;
+    #   target_formats. Left out: decimation_mode (an adaptive count, which
+    #   litegen's reader could not bound), add_low_poly (a second model),
+    #   image_enhancement (images only).
+    # @see https://docs.meshy.ai/api/deprecations.md (2026-12-23), of meshy-6's
+    #   end: "`meshy-6-lite` is a separate model, and this retirement doesn't
+    #   affect it."
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23), credits a request, the
+    #   same from text and from images and views: mesh only 5, with 2K or
+    #   4K textures 15, with 8K 20
+    #   × $0.02, provisional.
+    pricing:
+      base_cost_usd: 0.30
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 0.40 }
+        - { when: { texture: false }, usd: 0.10 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 800 }
+    params:
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.10." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      topology: { kind: string, enum_values: [triangle, quad], default: triangle, label: Topology, description: The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads. }
+      target_polycount:
+        kind: int
+        min: 100
+        max: 300000
+        default: 30000
+        label: Target polycount
+        description: The face count Meshy remeshes to.
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 2048
+        label: Texture resolution
+        description: The base colour map's size in pixels. 8192 costs $0.10 more.
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      # A public URL, or an uploaded image as a data URI: Meshy takes both.
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-back-right: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [pose_mode, auto_size, origin_at]
+    extra_params:
+      # The same in every request schema this row uses (above).
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+      auto_size: { kind: bool, default: false }
+      # Used only with auto_size.
+      origin_at: { kind: string, enum_values: ["bottom", "center"], default: "bottom" }
+    tags: [3d, mesh, meshy, multiview]
+
+  - id: meshy/meshy-t3-preview
+    provider: meshy
+    media_type: model3d
+    display_name: Meshy T3 Preview
+    description: >-
+      A clean low-poly mesh of mostly quads, from a prompt or one image, at the
+      face count you set. A prompt beside an image guides the texture.
+    docs_url: https://docs.meshy.ai/api/v2/image-to-3d
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23; TextTo3DRequest,
+    #   ImageTo3DRequest): ai_model meshy-t3-preview, with the fields of
+    #   meshy/meshy-7.5 less the remesh and geometry_resolution: a Smart
+    #   Topology model makes its mesh at target_polycount, "100 to 15,000
+    #   quads, default 7,500, with `topology: quad`; 100 to 30,000, default
+    #   15,000, with `topology: triangle`".
+    #   No multi-image endpoint. Left out: auto_polycount (images only).
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23), credits a request, the
+    #   same from text and from images: mesh only 10, with 2K or 4K
+    #   textures 20, with 8K 25
+    #   × $0.02, provisional.
+    pricing:
+      base_cost_usd: 0.40
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 0.50 }
+        - { when: { texture: false }, usd: 0.20 }
+    capabilities: { text_to_3d: true, image_to_3d: true }
+    prompt: { required: false, max_length: 800 }
+    params:
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.20." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      topology: { kind: string, enum_values: [quad, triangle], default: quad, label: Topology, description: A glb holds each quad as two triangles; Meshy's own fbx keeps quads. }
+      target_polycount:
+        kind: int
+        min: 100
+        # A triangle mesh goes to 30,000; the row offers what both take.
+        max: 15000
+        label: Target polycount
+        description: Faces of the chosen topology. Left out, Meshy makes 7,500 quads or 15,000 triangles.
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 2048
+        label: Texture resolution
+        description: The base colour map's size in pixels. 8192 costs $0.10 more.
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      # A public URL, or an uploaded image as a data URI: Meshy takes both.
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [pose_mode, auto_size, origin_at]
+    extra_params:
+      # The same in every request schema this row uses (above).
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+      auto_size: { kind: bool, default: false }
+      # Used only with auto_size.
+      origin_at: { kind: string, enum_values: ["bottom", "center"], default: "bottom" }
+    tags: [3d, mesh, meshy, low-poly]
+
+  - id: meshy/meshy-t2.5
+    provider: meshy
+    media_type: model3d
+    display_name: Meshy T2.5
+    description: >-
+      A clean low-poly triangle mesh from a prompt or one image, at the face
+      count you set: Meshy's pick for a character to rig. A prompt beside an
+      image guides the texture.
+    docs_url: https://docs.meshy.ai/api/v2/image-to-3d
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23; TextTo3DRequest,
+    #   ImageTo3DRequest): ai_model meshy-t2.5, with the fields of
+    #   meshy/meshy-7.5 less the remesh and geometry_resolution: a Smart
+    #   Topology model makes its mesh at target_polycount, "100 to 30,000,
+    #   default 15,000", of triangles only.
+    #   No multi-image endpoint. Left out: auto_polycount (images only).
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23), credits a request, the
+    #   same from text and from images: mesh only 5, with 2K or 4K
+    #   textures 15, with 8K 20
+    #   × $0.02, provisional.
+    pricing:
+      base_cost_usd: 0.30
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 0.40 }
+        - { when: { texture: false }, usd: 0.10 }
+    capabilities: { text_to_3d: true, image_to_3d: true }
+    prompt: { required: false, max_length: 800 }
+    params:
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.10." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      target_polycount:
+        kind: int
+        min: 100
+        max: 30000
+        default: 15000
+        label: Target polycount
+        description: The triangle count to make the mesh at.
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 2048
+        label: Texture resolution
+        description: The base colour map's size in pixels. 8192 costs $0.10 more.
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      # A public URL, or an uploaded image as a data URI: Meshy takes both.
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [pose_mode, auto_size, origin_at]
+    extra_params:
+      # The same in every request schema this row uses (above).
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+      auto_size: { kind: bool, default: false }
+      # Used only with auto_size.
+      origin_at: { kind: string, enum_values: ["bottom", "center"], default: "bottom" }
+    tags: [3d, mesh, meshy, low-poly]
+
+  - id: meshy/meshy-t2
+    provider: meshy
+    media_type: model3d
+    display_name: Meshy T2
+    description: >-
+      Meshy's fastest low-poly model: a triangle mesh with separate parts from
+      a prompt or one image, 4,000 faces unless you set a count. A prompt
+      beside an image guides the texture.
+    docs_url: https://docs.meshy.ai/api/v2/image-to-3d
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23; TextTo3DRequest,
+    #   ImageTo3DRequest): ai_model meshy-t2, with the fields of
+    #   meshy/meshy-7.5 less the remesh and geometry_resolution: a Smart
+    #   Topology model makes its mesh at target_polycount, "100 to 15,000,
+    #   default 4,000", of triangles only.
+    #   No multi-image endpoint. Left out: auto_polycount (images only).
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23), credits a request, the
+    #   same from text and from images: mesh only 5, with 2K or 4K
+    #   textures 15, with 8K 20
+    #   × $0.02, provisional.
+    pricing:
+      base_cost_usd: 0.30
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 0.40 }
+        - { when: { texture: false }, usd: 0.10 }
+    capabilities: { text_to_3d: true, image_to_3d: true }
+    prompt: { required: false, max_length: 800 }
+    params:
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.10." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      target_polycount:
+        kind: int
+        min: 100
+        max: 15000
+        default: 4000
+        label: Target polycount
+        description: The triangle count to make the mesh at.
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 2048
+        label: Texture resolution
+        description: The base colour map's size in pixels. 8192 costs $0.10 more.
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      # A public URL, or an uploaded image as a data URI: Meshy takes both.
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [pose_mode, auto_size, origin_at]
+    extra_params:
+      # The same in every request schema this row uses (above).
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+      auto_size: { kind: bool, default: false }
+      # Used only with auto_size.
+      origin_at: { kind: string, enum_values: ["bottom", "center"], default: "bottom" }
+    tags: [3d, mesh, meshy, low-poly]
+
+  # ─── Retexture (3D doc §3F: task texture) ──────────────────────────────────
+  - id: meshy/meshy-7-retexture
+    provider: meshy
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: Meshy's page says the result "comes back as one centered mesh", and in fal's own samples of its retexture every source vertex sits on a vertex of the result, not turned (compared 2026-12-23)
+    display_name: Meshy 7 Retexture
+    description: >-
+      Paints a mesh with Meshy 7 from a prompt, or from one to four style
+      images (the front view first) instead: PBR maps, and a base colour up to
+      8K. The mesh keeps its size and comes back centred.
+    docs_url: https://docs.meshy.ai/api/v2/retexture
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23; RetextureRequest):
+    #   input_task_id, or model_url ("up to 400 MB from a URL or 100 MB as a
+    #   `data:` URI. A data URI must hold a GLB or glTF file"); texture_model
+    #   meshy-7; texture_prompt (at most 800), texture_image_url or
+    #   multiview_image_urls (1 to 4), one of the three; enable_pbr;
+    #   texture_resolution 2k | 4k | 8k;
+    #   uv_mode auto (default) | preserve | regenerate; target_formats. "The
+    #   result keeps the file's size, but not its position".
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23), credits a request: "2K /
+    #   4K | 10", "8K | 15" × $0.02, provisional.
+    pricing:
+      base_cost_usd: 0.20
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 0.30 }
+    capabilities: {}
+    prompt: { required: false, max_length: 800 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        # Meshy takes 100 MB inline. litegen takes 60, so the mesh and its 8K
+        # maps (about 68 MB in Meshy's samples) stay within the 128 MiB it reads.
+        max_bytes: 60000000
+        label: Source mesh
+        description: "The mesh to paint: Meshy's own by its task id, anything else sent inline as a glb (at most 60 MB)."
+      pbr: { kind: bool, default: false, label: PBR maps, description: "Metallic, roughness and normal maps besides the base colour. No extra charge." }
+      texture_resolution: { kind: int, values: [2048, 4096, 8192], default: 2048, label: Texture resolution, description: "The base colour map's size in pixels. 8192 costs $0.10 more." }
+      keep_uvs: { kind: bool, label: Keep UVs, description: "On paints the source's own UV layout, off makes a new one (`uv_mode`). Left out, Meshy keeps a layout it can use." }
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+    ref_inputs:
+      max_total: 4
+      default_role: style
+      # A public URL, or an uploaded image as a data URI: Meshy takes both.
+      provider_format: { form: url }
+      roles:
+        style: { required: false, min_count: 0, max_count: 4 }
+    extra_allowlist: []
+    tags: [3d, texture, meshy, 3d-operation]
+
+  - id: meshy/meshy-n1-retexture
+    provider: meshy
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: Meshy's page says the result "comes back as one centered mesh", and in fal's own samples of its retexture every source vertex sits on a vertex of the result, not turned (compared 2026-12-23)
+    display_name: Meshy N1 Retexture
+    description: >-
+      Paints a mesh with Meshy N1 from one to four style images, the front view
+      first: a clean 2K base colour with few seams, no PBR maps and no prompt.
+      The mesh keeps its size and comes back centred.
+    docs_url: https://docs.meshy.ai/api/v2/retexture
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23; RetextureRequest):
+    #   input_task_id, or model_url ("up to 400 MB from a URL or 100 MB as a
+    #   `data:` URI. A data URI must hold a GLB or glTF file"); texture_model
+    #   meshy-n1; texture_image_url or multiview_image_urls (1 to 4):
+    #   "With `meshy-n1`, sending `texture_prompt`, `enable_pbr: true`, or a
+    #   `texture_resolution` of `4k` or `8k` returns `400`";
+    #   uv_mode auto (default) | preserve | regenerate; target_formats. "The
+    #   result keeps the file's size, but not its position".
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23), credits a request: "2K /
+    #   4K | 10", "8K | 15" × $0.02, provisional.
+    pricing: { base_cost_usd: 0.20 }
+    capabilities: {}
+    prompt: { required: false, max_length: 0 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        max_bytes: 100000000
+        label: Source mesh
+        description: "The mesh to paint: Meshy's own by its task id, anything else sent inline as a glb (at most 100 MB)."
+      keep_uvs: { kind: bool, label: Keep UVs, description: "On paints the source's own UV layout, off makes a new one (`uv_mode`). Left out, Meshy keeps a layout it can use." }
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+    ref_inputs:
+      max_total: 4
+      default_role: style
+      # A public URL, or an uploaded image as a data URI: Meshy takes both.
+      provider_format: { form: url }
+      roles:
+        style: { required: true, min_count: 1, max_count: 4 }
+    extra_allowlist: []
+    tags: [3d, texture, meshy, 3d-operation]
+
+  - id: meshy/meshy-6-lite-retexture
+    provider: meshy
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: Meshy's page says the result "comes back as one centered mesh", and in fal's own samples of its retexture every source vertex sits on a vertex of the result, not turned (compared 2026-12-23)
+    display_name: Meshy 6 Lite Retexture
+    description: >-
+      Paints a mesh with Meshy 6 Lite from a prompt, or from a style image
+      instead, at 2K with PBR maps. The mesh keeps its size and comes back
+      centred.
+    docs_url: https://docs.meshy.ai/api/v2/retexture
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-23; RetextureRequest):
+    #   input_task_id, or model_url ("up to 400 MB from a URL or 100 MB as a
+    #   `data:` URI. A data URI must hold a GLB or glTF file"); texture_model
+    #   meshy-6-lite; texture_prompt (at most 800) or texture_image_url;
+    #   enable_pbr; texture_resolution 2k only ("`4k` and `8k` aren't
+    #   available with `meshy-6-lite` or `meshy-n1` and return `400`");
+    #   uv_mode auto (default) | preserve | regenerate; target_formats. "The
+    #   result keeps the file's size, but not its position".
+    # @see https://docs.meshy.ai/api/pricing (2026-12-23), credits a request: "2K /
+    #   4K | 10", "8K | 15" × $0.02, provisional.
+    pricing: { base_cost_usd: 0.20 }
+    capabilities: {}
+    prompt: { required: false, max_length: 800 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        max_bytes: 100000000
+        label: Source mesh
+        description: "The mesh to paint: Meshy's own by its task id, anything else sent inline as a glb (at most 100 MB)."
+      pbr: { kind: bool, default: false, label: PBR maps, description: "Metallic, roughness and normal maps besides the base colour. No extra charge." }
+      texture_resolution: { kind: int, values: [2048], default: 2048, label: Texture resolution, description: The base colour map's size in pixels; this model makes 2K only. }
+      keep_uvs: { kind: bool, label: Keep UVs, description: "On paints the source's own UV layout, off makes a new one (`uv_mode`). Left out, Meshy keeps a layout it can use." }
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+    ref_inputs:
+      max_total: 1
+      default_role: style
+      # A public URL, or an uploaded image as a data URI: Meshy takes both.
+      provider_format: { form: url }
+      roles:
+        style: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: []
+    tags: [3d, texture, meshy, 3d-operation]

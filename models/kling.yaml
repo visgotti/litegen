@@ -6,10 +6,19 @@ models:
   # pair is "only applicable to legacy version design standards". Async tasks.
   # @see https://kling.ai/document-api/api/get-started/authentication.md (2026-11-03)
   # ─── Image (Kolors) ───────────────────────────────────────────────────────
+  # Kling serves images on two designs side by side:
+  #   - the legacy POST /v1/images/generations, the model as `model_name`: Image
+  #     2.1 and 3.0 ("`kling-v2-1`, `kling-v3`"). "The legacy API will remain
+  #     available, and there are currently no plans to discontinue it."
+  #   - the current POST /image-generation/<model> and GET /tasks: Image 4.0,
+  #     3.0 Omni and O1 (path_model in image/kling.rs).
+  # @see https://kling.ai/document-api/api/image/2-1/image-generation.md (2026-12-23)
+  # @see https://kling.ai/document-api/updates/api.md (2026-12-23)
+  #
   # Kling Image 2.1: the successor to Image 2.0 / 1.5 (both retired 2026-09-15).
   # Same POST /v1/images/generations endpoint, sent as model_name `kling-v2-1`.
-  # @see https://kling.ai/document-api/api/image/2-1/image-generation.md (2026-09-11)
-  # @see https://kling.ai/document-api/guides/capability-map/image.md (2026-09-11):
+  # @see https://kling.ai/document-api/api/image/2-1/image-generation.md (2026-12-23)
+  # @see https://kling.ai/document-api/guides/capability-map/image.md (2026-12-23):
   #   text + image input, 8 ratios incl. 21:9, 1K/2K, subject and face reference.
   - id: kling/kling-v2-1
     provider: kling
@@ -17,9 +26,9 @@ models:
     display_name: Kling Image v2.1
     description: Kling Image 2.1 text-to-image, image-to-image and subject/face reference.
     docs_url: https://kling.ai/document-api/api/image/2-1/image-generation
-    # Text-to-image at 1K or 2K: 4 units ($0.014) per image. Image-to-image
-    # (a reference image) is 8 units ($0.028).
-    # @see https://kling.ai/document-api/pricing/base/image.md (2026-09-11)
+    # Text-to-image at 1K or 2K: "4 Units ($0.014) / image". Image-to-image (a
+    # reference image) is "8 Units ($0.028) / image".
+    # @see https://kling.ai/document-api/pricing/base/image.md (2026-12-23)
     pricing:
       base_cost_usd: 0.014
       variable_pricing:
@@ -34,9 +43,9 @@ models:
         kind: aspect_ratio
         allowed: ["16:9","9:16","1:1","4:3","3:4","3:2","2:3","21:9"]
         default: "16:9"
-      # "resolution: 1k (default) | 2k", the same price: litegen's 1K and 2K,
-      # sent as Kling's `resolution`.
-      # @see https://kling.ai/document-api/api/image/2-1/image-generation.md (2026-11-03)
+      # "`resolution` | string | No | `1k` | `1k`, `2k`", the same price:
+      # litegen's 1K and 2K, sent as Kling's `resolution`.
+      # @see https://kling.ai/document-api/api/image/2-1/image-generation.md (2026-12-23)
       resolution: { kind: string, enum_values: ["1K", "2K"], default: "1K" }
     ref_inputs:
       max_total: 1
@@ -57,20 +66,23 @@ models:
     tags: [text-to-image, image-to-image]
 
   # Kling Image 3.0: the same POST /v1/images/generations endpoint, sent as
-  # model_name `kling-v3` (`kling/` is stripped, so the id reaches Kling unchanged).
-  # @see https://kling.ai/document-api/api/image/3-0-omni/image-generation.md (2026-09-11)
-  # @see https://kling.ai/document-api/guides/capability-map/image.md (2026-09-11):
+  # model_name `kling-v3` (`kling/` is stripped, so the id reaches Kling
+  # unchanged). That endpoint is on the Image 2.1 page; Image 3.0's own page
+  # documents only the current design (POST /image-generation/kling-3.0, which
+  # has no negative prompt) since 2026-12-01.
+  # @see https://kling.ai/document-api/api/image/2-1/image-generation.md (2026-12-23)
+  # @see https://kling.ai/document-api/guides/capability-map/image.md (2026-12-23):
   #   text + image input, 8 ratios incl. 21:9, 1K/2K (4K is Image 3.0 Omni
-  #   only), single-image image-to-image. Character and face feature
+  #   and 4.0), single-image image-to-image. Character and face feature
   #   reference are "Not Supported", so the reference is a plain init image.
   - id: kling/kling-v3
     provider: kling
     media_type: image
     display_name: Kling Image v3
     description: Kling Image 3.0 text-to-image and image-to-image.
-    docs_url: https://kling.ai/document-api/api/image/3-0-omni/image-generation
-    # Text-to-image and image-to-image at 1K or 2K: 8 units ($0.028) per image.
-    # @see https://kling.ai/document-api/pricing/base/image.md (2026-09-11)
+    docs_url: https://kling.ai/document-api/api/image/2-1/image-generation
+    # Text-to-image and image-to-image at 1K or 2K: "8 Units ($0.028) / image".
+    # @see https://kling.ai/document-api/pricing/base/image.md (2026-12-23)
     pricing: { base_cost_usd: 0.028 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 2500 }
@@ -82,9 +94,9 @@ models:
         kind: aspect_ratio
         allowed: ["16:9","9:16","1:1","4:3","3:4","3:2","2:3","21:9"]
         default: "16:9"
-      # "resolution: 1k (default) | 2k", the same price: litegen's 1K and 2K,
-      # sent as Kling's `resolution`.
-      # @see https://kling.ai/document-api/api/image/3-0-omni/image-generation.md (2026-11-03)
+      # "`resolution` | string | No | `1k` | `1k`, `2k`", the same price:
+      # litegen's 1K and 2K, sent as Kling's `resolution`.
+      # @see https://kling.ai/document-api/api/image/2-1/image-generation.md (2026-12-23)
       resolution: { kind: string, enum_values: ["1K", "2K"], default: "1K" }
     ref_inputs:
       max_total: 1
@@ -99,23 +111,163 @@ models:
     extra_allowlist: []
     tags: [text-to-image, image-to-image]
 
+  # Kling Image 4.0, 3.0 Omni and O1 on Kling's current image design (read
+  # 2026-12-23): `contents` holds the prompt and up to 10 `refer_image` items,
+  # `settings` the tier and ratio, one image per call ("`settings.result_type`"
+  # `single`, "`settings.n`" 1); the task is asked after at GET /tasks.
+  #   - "A maximum of 10 images and elements combined is allowed." litegen names
+  #     each reference `image_1`, `image_2`, … in the order sent, so a prompt can
+  #     cite one as `@image_1` ("used to reference it in the prompt").
+  #   - no negative prompt field: the prompt "may include positive and negative
+  #     descriptions".
+  # Not carried: `auto` as a ratio value (Image 4.0's default: leave the ratio
+  # out), series (several images in one answer), elements, and 4.0's long images
+  # (POST /long-image-generation, its own contract and prices).
+  # Images: .jpg/.jpeg/.png, at least 300 px a side, 2:5 to 5:2, at most 30 MB
+  # (10 MB on 3.0 Omni and O1) (can't express).
+  # @see https://kling.ai/document-api/api/image/4-0/image-generation.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/image/3-0-omni/image-omni.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/image/o1/image-generation.md (2026-12-23)
+  - id: kling/kling-v4
+    provider: kling
+    media_type: image
+    display_name: Kling Image v4
+    description: Kling Image 4.0 text-to-image or up to 10 reference images, at 2K or 4K.
+    docs_url: https://kling.ai/document-api/api/image/4-0/image-generation
+    # "16 Units ($0.063) / image" at 2K, "24 Units ($0.094) / image" at 4K, plus
+    # "0.8 Units ($0.003) / image" for each reference image. The default request
+    # (2K, no reference) is $0.063.
+    # @see https://kling.ai/document-api/pricing/base/image.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.063
+      variable_pricing:
+        - { when: { resolution: 4K }, usd: 0.094 }
+        - { when: { references: 1 }, add_usd: 0.003 }
+        - { when: { references: 2 }, add_usd: 0.006 }
+        - { when: { references: 3 }, add_usd: 0.009 }
+        - { when: { references: 4 }, add_usd: 0.012 }
+        - { when: { references: 5 }, add_usd: 0.015 }
+        - { when: { references: 6 }, add_usd: 0.018 }
+        - { when: { references: 7 }, add_usd: 0.021 }
+        - { when: { references: 8 }, add_usd: 0.024 }
+        - { when: { references: 9 }, add_usd: 0.027 }
+        - { when: { references: 10 }, add_usd: 0.03 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "English-only prompts must not exceed 50,000 characters, and non-English-only
+    # prompts must not exceed 21,000 characters": 21,000 holds in any language.
+    # With "8–10 reference images" the limits drop to 10,000 and 4,200, which the
+    # row can't say: kling.rs refuses a longer prompt there.
+    # @see https://kling.ai/document-api/api/image/4-0/image-generation.md (2026-12-23)
+    prompt: { required: true, max_length: 21000 }
+    params:
+      # "`settings.aspect_ratio` | string | No | `auto` | `16:9`, `9:16`, `1:1`,
+      # `4:3`, `3:4`, `3:2`, `2:3`, `21:9`, `auto`": none named leaves `auto`.
+      # @see https://kling.ai/document-api/api/image/4-0/image-generation.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1","4:3","3:4","3:2","2:3","21:9"]
+      # "`settings.resolution` | string | No | `2k` | `2k`, `4k`, `8k`". 8k ("40
+      # Units ($0.157) / image") is not offered: litegen's scale stops at 4K, and
+      # its 64 MiB result cap could refuse an image Kling has billed.
+      # @see https://kling.ai/document-api/api/image/4-0/image-generation.md (2026-12-23)
+      # @see https://kling.ai/document-api/pricing/base/image.md (2026-12-23)
+      resolution: { kind: string, enum_values: ["2K", "4K"], default: "2K" }
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: []
+    tags: [text-to-image, image-to-image, premium]
+
+  - id: kling/kling-v3-omni
+    provider: kling
+    media_type: image
+    display_name: Kling Image v3 Omni
+    description: Kling Image 3.0 Omni text-to-image or up to 10 reference images, up to 4K.
+    docs_url: https://kling.ai/document-api/api/image/3-0-omni/image-omni
+    # "8 Units ($0.028) / image" at 1K and 2K, "16 Units ($0.056) / image" at 4K;
+    # "Earlier models do not charge for these inputs." (the references).
+    # @see https://kling.ai/document-api/pricing/base/image.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.028
+      variable_pricing:
+        - { when: { resolution: 4K }, usd: 0.056 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "The prompt must not exceed 2,500 characters."
+    # @see https://kling.ai/document-api/api/image/3-0-omni/image-omni.md (2026-12-23)
+    prompt: { required: true, max_length: 2500 }
+    params:
+      # "`settings.aspect_ratio` | string | No | `16:9` | `16:9`, `9:16`, `1:1`,
+      # `4:3`, `3:4`, `3:2`, `2:3`, `21:9`, `auto`"
+      # @see https://kling.ai/document-api/api/image/3-0-omni/image-omni.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1","4:3","3:4","3:2","2:3","21:9"]
+        default: "16:9"
+      # "`settings.resolution` | string | No | `1k` | `1k`, `2k`, `4k`"
+      # @see https://kling.ai/document-api/api/image/3-0-omni/image-omni.md (2026-12-23)
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: []
+    tags: [text-to-image, image-to-image]
+
+  - id: kling/kling-image-o1
+    provider: kling
+    media_type: image
+    display_name: Kling Image O1
+    description: Kling Image O1 text-to-image or up to 10 reference images, 1K or 2K.
+    docs_url: https://kling.ai/document-api/api/image/o1/image-generation
+    # "8 Units ($0.028) / image" at 1K and 2K; references cost nothing extra.
+    # @see https://kling.ai/document-api/pricing/base/image.md (2026-12-23)
+    pricing: { base_cost_usd: 0.028 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # "Prompt length must not exceed 2,500 characters."
+    # @see https://kling.ai/document-api/api/image/o1/image-generation.md (2026-12-23)
+    prompt: { required: true, max_length: 2500 }
+    params:
+      # "`settings.aspect_ratio` | string | No | `16:9` | `16:9`, `9:16`, `1:1`,
+      # `4:3`, `3:4`, `3:2`, `2:3`, `21:9`, `auto`"
+      # @see https://kling.ai/document-api/api/image/o1/image-generation.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1","4:3","3:4","3:2","2:3","21:9"]
+        default: "16:9"
+      # "`settings.resolution` | string | No | `1k` | `1k`, `2k`"
+      # @see https://kling.ai/document-api/api/image/o1/image-generation.md (2026-12-23)
+      resolution: { kind: string, enum_values: ["1K", "2K"], default: "1K" }
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: []
+    tags: [text-to-image, image-to-image]
+
   # ─── Video ────────────────────────────────────────────────────────────────
   # Kling 2.5 Turbo and 2.6: the successors to 1.6 / 2.1 (both retired
   # 2026-09-15), on Kling's current API design since 2026-11-03 — POST
   # /text-to-video/<model> and /image-to-video/<model> (path_model in
   # video/kling.rs: kling-2.5-turbo, kling-2.6), an API key as the credential.
-  # @see https://kling.ai/document-api/api/video/2-5-turbo/text-to-video.md (2026-11-09)
-  # @see https://kling.ai/document-api/api/video/2-6/image-to-video.md (2026-11-09)
+  # @see https://kling.ai/document-api/api/video/2-5-turbo/text-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/video/2-6/image-to-video.md (2026-12-23)
   # Per-model support comes from the capability map (its tables cover
-  # single/multi-shot, native audio, first/last frame, multi-keyframes and
-  # voice reference); the request bodies carry the enums:
-  # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-11-09)
+  # single/multi-shot, native audio, first/last frame, multi-keyframes, voice
+  # and omni reference); the request bodies carry the enums:
+  # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-12-23)
   #   - duration: "`settings.duration` | int | No | `5` | `5`, `10`" on all
   #     four pages (`values`).
   #   - settings.resolution: "`720p`, `1080p`" (default `720p`). Neither model
-  #     lists 4K (the capability map's Models table: "720P, 1080P").
-  #   - first + last frame: "Supported: Only supports 1080P" (2.5 Turbo),
-  #     "Supported: Only supports 1080P silent videos" (2.6); the
+  #     lists 4K (the capability map's Model Information table: "720p, 1080p").
+  #   - first + last frame: "Supported: Only supports 1080p" (2.5 Turbo),
+  #     "Supported: Only supports 1080p silent videos" (2.6); the
   #     image-to-video pages: "last-frame-only video generation is not
   #     supported", so last_frame needs a first_frame (the adapter refuses
   #     the rest).
@@ -129,7 +281,7 @@ models:
     docs_url: https://kling.ai/document-api/api/video/2-5-turbo/text-to-video
     # Default request (720p, 5 s, no audio): "0.3 Units ($0.042) /s" x 5 s =
     # $0.21. 1080p is "0.5 Units ($0.07) /s".
-    # @see https://kling.ai/document-api/pricing/base/video.md (re-read 2026-11-03)
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
     pricing:
       base_cost_usd: 0.21
       variable_pricing:
@@ -170,7 +322,7 @@ models:
     # Default request (720p, 5 s, no audio): "0.3 Units ($0.042) /s" x 5 s =
     # $0.21. 1080p silent is $0.07/s; 1080p with native audio "1.0 Unit
     # ($0.14) /s".
-    # @see https://kling.ai/document-api/pricing/base/video.md (re-read 2026-11-03)
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
     pricing:
       base_cost_usd: 0.21
       variable_pricing:
@@ -204,20 +356,24 @@ models:
         # A last frame needs a first: "last-frame-only video is not supported" (kling.rs refuses one alone).
         last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     # `settings.audio` native | off (default off). Native audio is 1080p only
-    # ("When generating videos with native audio, only 1080P resolution is
-    # supported"), and first + last frame is 1080p silent only. Kling contradicts itself on 2.6 audio (2026-10-30): the
-    # capability map says "Kling 2.6: Not Supported" for Native Audio, while
-    # the 2.6 API page has "`settings.audio` … `native`, `off`" and the price
-    # page lists "With Native Audio x No Voice Reference … 1.0 Unit ($0.14) /s".
-    # Kept until a live run settles it.
+    # ("When generating videos with native audio, only 1080p resolution is
+    # supported"), and first + last frame is 1080p silent only. The capability
+    # map disagrees with itself on 2.6 audio: its Native Audio rows say "Not
+    # Supported", its model table "720p supports silent video only; 1080p
+    # supports both audio-enabled and silent video". The latter agrees with the
+    # 2.6 API page ("`native`, `off`") and the price page ("With Native Audio x No
+    # Voice Reference"), so `audio` stays.
+    # @see https://kling.ai/document-api/api/video/2-6/text-to-video.md (2026-12-23)
+    # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-12-23)
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
     extra_allowlist: []
     tags: [text-to-video, image-to-video]
 
   # Kling 3.0 on Kling's current API design (2026-11-03): POST
   # /text-to-video/kling-3.0 and /image-to-video/kling-3.0 (path_model in
   # video/kling.rs), an API key as the credential.
-  # @see https://kling.ai/document-api/api/video/3-0-omni/text-to-video.md (2026-11-03)
-  # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-11-03)
+  # @see https://kling.ai/document-api/api/video/3-0-omni/text-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-12-23)
   #   - duration: 3~15 s (the `duration` enum is every whole second 3-15).
   #   - settings.resolution: 720p, 1080p, 4k.
   #   - first + last frame: "Supported" at every resolution; last-frame-only
@@ -233,7 +389,7 @@ models:
     # Default request (720p, 5 s, no audio): "0.6 Units ($0.084) /s" x 5 s =
     # $0.42. 1080p is $0.112/s silent, $0.168/s with native audio; 720p with
     # audio is $0.126/s; 4K is "3.0 Units ($0.42) /s" either way.
-    # @see https://kling.ai/document-api/pricing/base/video.md (re-read 2026-11-03)
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
     pricing:
       base_cost_usd: 0.42
       variable_pricing:
@@ -243,7 +399,10 @@ models:
         - { when: { resolution: 1080p, audio: true }, per_second_usd: 0.168 }
         - { when: { resolution: 4k }, per_second_usd: 0.42 }
     capabilities: { text_to_video: true, image_to_video: true }
-    prompt: { required: true, max_length: 2500 }
+    # "Maximum length: 3072 characters (recommended: ≤ 2500)." on text-to-video;
+    # image-to-video's prompt item has the same limit.
+    # @see https://kling.ai/document-api/api/video/3-0-omni/text-to-video.md (2026-12-23)
+    prompt: { required: true, max_length: 3072 }
     params:
       # PixelGenie L10: audio is sent as `settings.audio` native | off (default off).
       audio: { kind: bool, default: false }
@@ -286,12 +445,13 @@ models:
   # Kling 3.0 Turbo on Kling's current API design: POST
   # /text-to-video/kling-3.0-turbo and /image-to-video/kling-3.0-turbo
   # (path_model in video/kling.rs), an API key as the credential.
-  # @see https://kling.ai/document-api/api/video/3-0-turbo/text-to-video.md (2026-11-03)
-  # @see https://kling.ai/document-api/api/video/3-0-turbo/image-to-video.md (2026-11-03)
-  # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-11-03)
-  #   - "Kling 3.0 Turbo | Text, Image | 3~15s | 720P, 1080P"; "First/Last
-  #     Frame … Supported: First frame only" — image-to-video's
-  #     "`contents[].type` … `prompt`, `first_frame`", so no last_frame role.
+  # @see https://kling.ai/document-api/api/video/3-0-turbo/text-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/video/3-0-turbo/image-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-12-23)
+  # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
+  #   - "Text, Image | 3~15s | 720p, 1080p"; First/Last Frame "Supported: First
+  #     frame only" — image-to-video's "`contents[].type` … `prompt`,
+  #     `first_frame`", so no last_frame role.
   #   - no `settings.audio`: the price page lists 3.0 Turbo only "With Native
   #     Audio", so every clip has sound and `audio` is not declared.
   #   - frames: "no less than 300px", ratio "1:2.5 to 2.5:1", ≤ 50MB (can't
@@ -302,10 +462,10 @@ models:
     display_name: Kling Video v3 Turbo
     description: Kling 3.0 Turbo text/image-to-video (first frame), 3-15 s, always with native audio.
     docs_url: https://kling.ai/document-api/api/video/3-0-turbo/text-to-video
-    # "Kling 3.0 Turbo | With Native Audio | Per second (Total duration =
-    # Output duration) | 0.8 Units ($0.112) /s | 1.0 Unit ($0.14) /s" (720P |
-    # 1080P). Default request (720p, 5 s): $0.112 x 5 = $0.56.
-    # @see https://kling.ai/document-api/pricing/base/video.md (2026-11-03)
+    # "Kling 3.0 Turbo | With Native Audio | Per second (Total duration = Output
+    # duration)": "0.8 Units ($0.112) /s | 1.0 Unit ($0.14) /s" (720p | 1080p).
+    # Default request (720p, 5 s): $0.112 x 5 = $0.56.
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
     pricing:
       base_cost_usd: 0.56
       variable_pricing:
@@ -340,59 +500,312 @@ models:
     extra_allowlist: []
     tags: [text-to-video, image-to-video]
 
-  # Kling 4.0 on Kling's current API design: POST /text-to-video/kling-4.0 and
-  # /image-to-video/kling-4.0 (path_model in video/kling.rs).
-  # @see https://kling.ai/document-api/api/video/4-0/text-to-video.md (2026-11-09)
-  # @see https://kling.ai/document-api/api/video/4-0/image-to-video.md (2026-11-09)
-  # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-11-09)
-  #   - "`settings.resolution` … `1080p` | `720p`, `1080p`" (the default is
-  #     1080p), "`settings.aspect_ratio` … `21:9`, `16:9`, `9:16`, `1:1`,
-  #     `4:3`, `3:4`" (4:3 and 3:4 listed since 2026-11-16),
-  #     "`settings.duration` | int | No | - | `3`, `4`, … `30`"; the field
-  #     note: "When this parameter is omitted and no explicit duration is
-  #     identified in the prompt, the default is 10 seconds."
-  #   - image-to-video frames "`first_frame`, `middle_frame`, `last_frame`";
-  #     the middle frame is not carried (no canonical role), first + last are.
-  #     Frames "should not be less than 300px", ratio "between 2:5 and 5:2",
-  #     ≤ 30MB (can't express).
-  #   - no `settings.audio` (the capability map gives 4.0 native audio);
-  #     reference videos, elements and video editing are not wrapped.
+  # Kling 3.0 Omni and O1: one endpoint for every request, POST
+  # /omni-video/<model> (`contents`: the prompt, the frames, and reference
+  # images as `refer_image`), carried since 2026-12-23. litegen names each
+  # reference `image_1`, `image_2`, … in the order sent, so a prompt can cite one
+  # as `@image_1`.
+  # @see https://kling.ai/document-api/api/video/3-0-omni/video-omni.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/video/o1/video-omni.md (2026-12-23)
+  # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-12-23)
+  #   - images: "the total number of reference images and multi-image elements
+  #     must not exceed 7", which litegen counts the frames in too.
+  #   - a last frame alone "is not supported yet.", so last_frame needs a
+  #     first_frame.
+  #   - ratio: "When there is no first frame or reference video, the current
+  #     parameter is required." — sent then (16:9 when none is asked); with a
+  #     first frame the frame sets the shape.
+  # Not carried: reference and base videos (`feature_video`, `base_video`, so
+  # `settings.audio: original` too) and elements.
+  - id: kling/video-kling-v3-omni
+    provider: kling
+    media_type: video
+    display_name: Kling Video v3 Omni
+    description: Kling 3.0 Omni text-to-video, first/last-frame image-to-video and up to 7 reference images, with native audio, multi-shot and up to 4K.
+    docs_url: https://kling.ai/document-api/api/video/3-0-omni/video-omni
+    # "No Reference Video Input x No Native Audio": "0.6 Units ($0.084) /s | 0.8
+    # Units ($0.112) /s | 3.0 Units ($0.42) /s" (720p | 1080p | 4K); "No Reference
+    # Video Input x With Native Audio": "0.8 Units ($0.112) /s | 1.0 Unit ($0.14)
+    # /s | 3.0 Units ($0.42) /s". Default request (720p, 5 s, no audio): $0.084 x
+    # 5 = $0.42.
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.42
+      variable_pricing:
+        - { per_second_usd: 0.084 }
+        - { when: { audio: true }, per_second_usd: 0.112 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.112 }
+        - { when: { resolution: 1080p, audio: true }, per_second_usd: 0.14 }
+        - { when: { resolution: 4k }, per_second_usd: 0.42 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "The content of the text prompt should not exceed 3072 characters in length"
+    # @see https://kling.ai/document-api/api/video/3-0-omni/video-omni.md (2026-12-23)
+    prompt: { required: true, max_length: 3072 }
+    params:
+      # Sent as `settings.audio` native | off ("`off`" is the default).
+      audio: { kind: bool, default: false }
+      # "`settings.duration` | int | No | `5` | `3`, `4`, … `15`": whole seconds (C5).
+      duration_seconds: { kind: int, min: 3, max: 15, default: 5 }
+      # "`settings.resolution` | string | No | `720p` | `720p`, `1080p`, `4k`"
+      # @see https://kling.ai/document-api/api/video/3-0-omni/video-omni.md (2026-12-23)
+      resolution: { kind: string, enum_values: [720p, 1080p, 4k], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1"]
+        default: "16:9"
+        frames_set_shape: always
+    ref_inputs:
+      max_total: 7
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first (above; kling.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        reference:   { required: false, min_count: 0, max_count: 7 }
+    # "`settings.multi_shot` | boolean | No | `true`": sent inside `settings`.
+    # @see https://kling.ai/document-api/api/video/3-0-omni/video-omni.md (2026-12-23)
+    extra_allowlist: [multi_shot]
+    extra_params:
+      # From Kling's video API (drift snapshot kling/omni-3-0.txt).
+      multi_shot: { kind: bool, default: true }
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  - id: kling/video-kling-o1
+    provider: kling
+    media_type: video
+    display_name: Kling Video O1
+    description: Kling O1 text-to-video, first/last-frame image-to-video or up to 7 reference images, 3-10 s, 720p or 1080p, without sound.
+    docs_url: https://kling.ai/document-api/api/video/o1/video-omni
+    # "Kling O1 | No Reference Video Input": "0.6 Units ($0.084) /s | 0.8 Units
+    # ($0.112) /s" (720p | 1080p). Default request (720p, 5 s): $0.084 x 5 =
+    # $0.42.
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.42
+      variable_pricing:
+        - { per_second_usd: 0.084 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.112 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "with a content not exceeding 2500 characters"
+    # @see https://kling.ai/document-api/api/video/o1/video-omni.md (2026-12-23)
+    prompt: { required: true, max_length: 2500 }
+    params:
+      # "`settings.duration` | int | No | `5` | `3`, `4`, … `10`"; "When using the
+      # first frame to generate a video without any other reference images
+      # (refer_image) or videos (feature_video/base_video), only 5-second or
+      # 10-second videos can be generated." (kling.rs refuses the rest).
+      # @see https://kling.ai/document-api/api/video/o1/video-omni.md (2026-12-23)
+      duration_seconds: { kind: int, min: 3, max: 10, default: 5 }
+      # "`settings.resolution` | string | No | `720p` | `720p`, `1080p`"
+      # @see https://kling.ai/document-api/api/video/o1/video-omni.md (2026-12-23)
+      resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","9:16","1:1"]
+        default: "16:9"
+        frames_set_shape: always
+    # No `audio`: `settings.audio` is "`original`, `off`", and `original` needs a
+    # reference video.
+    ref_inputs:
+      max_total: 7
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first (above; kling.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # "When using both the first and last frames, no additional reference
+        # images can be added." (kling.rs refuses that mix).
+        # @see https://kling.ai/document-api/api/video/o1/video-omni.md (2026-12-23)
+        reference:   { required: false, min_count: 0, max_count: 7 }
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  # Kling 4.0 and 4.0 Flash on Kling's current API design: POST
+  # /text-to-video/<model>, /image-to-video/<model>, and /omni-video/<model> once
+  # a reference image goes too (path_model and route in video/kling.rs:
+  # kling-4.0, kling-4.0-flash).
+  # @see https://kling.ai/document-api/api/video/4-0/text-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/video/4-0/image-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/video/4-0/video-omni.md (2026-12-23)
+  # @see https://kling.ai/document-api/guides/capability-map/video.md (2026-12-23)
+  # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
+  #   - duration, on both: "When this parameter is omitted and no explicit
+  #     duration is identified in the prompt, the default is 10 seconds."
+  #   - "English-only input supports up to 26,000 characters, and
+  #     non-English-only input supports up to 11,000 characters." — 11,000 holds
+  #     in any language.
+  #   - reference images: "Maximum number of images: 10.", frames included;
+  #     "ensure that `first_frame` is the first image and `last_frame` is the last
+  #     image in `contents`". litegen names them `image_1`, `image_2`, … in the
+  #     order sent, so a prompt can cite one as `@image_1`. They cost nothing
+  #     extra ("No Input Video"). There `settings.aspect_ratio` applies with a
+  #     frame too.
+  #   - frames "should not be less than 300px", "between 2:5 and 5:2", at most
+  #     30MB (can't express).
+  #   - no `settings.audio` on text or image-to-video, and `native` by default
+  #     beside references: every clip has sound.
+  # Not carried: middle frames (no canonical role), reference videos, video
+  # editing, elements and voices.
   - id: kling/video-kling-v4
     provider: kling
     media_type: video
     display_name: Kling Video v4
-    description: Kling 4.0 text/image-to-video (first and last frame), 3-30 s, up to 1080p.
+    description: Kling 4.0 text-to-video, first/last-frame image-to-video and up to 10 reference images, 3-30 s, up to 4K, with optional HDR.
     docs_url: https://kling.ai/document-api/api/video/4-0/text-to-video
-    # "Kling 4.0 | No Input Video … | Per second (Total duration = Output
-    # duration) | 1.0 Unit ($0.157) /s | 1.5 Units ($0.235) /s" (720P | 1080P).
-    # Default request (the vendor's 1080p, 10 s): $0.235 x 10 = $2.35. Input
-    # video would bill input + output seconds; litegen sends none.
-    # @see https://kling.ai/document-api/pricing/base/video.md (2026-11-03)
+    # "Kling 4.0 | No Input Video": "1.0 Unit ($0.157) /s | 1.5 Units ($0.235) /s |
+    # 3.5 Units ($0.549) /s" (720p | 1080p | 4K). HDR adds "0.3 Units ($0.047) /s"
+    # at 1080p ($0.282) and "0.5 Units ($0.078) /s" at 4K ($0.627). Default
+    # request (the vendor's 1080p, 10 s, SDR): $0.235 x 10 = $2.35.
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
     pricing:
       base_cost_usd: 2.35
       variable_pricing:
         - { per_second_usd: 0.235 }
         - { when: { resolution: 720p }, per_second_usd: 0.157 }
+        - { when: { resolution: 4k }, per_second_usd: 0.549 }
+        - { when: { resolution: 1080p, extra.dynamic_range: hdr }, per_second_usd: 0.282 }
+        - { when: { resolution: 4k, extra.dynamic_range: hdr }, per_second_usd: 0.627 }
     capabilities: { text_to_video: true, image_to_video: true }
-    # "English-only input supports up to 26,000 characters, and non-English-only
-    # input supports up to 11,000 characters" — 11,000 holds in any language.
     prompt: { required: true, max_length: 11000 }
     params:
-      # Whole seconds, 3-30 (C5); the vendor's default is 10.
+      # "`settings.duration` … `3`, `4`, … `30`": whole seconds (C5); the vendor's
+      # default is 10.
       duration_seconds: { kind: int, min: 3, max: 30, default: 10 }
-      # 720p or 1080p, the vendor's default 1080p, sent as is.
-      resolution: { kind: string, enum_values: [720p, 1080p], default: 1080p }
-      # Text-to-video only; image-to-video takes the frames' shape. "`settings.aspect_ratio` |
-      # string | No | `16:9` | `21:9`, `16:9`, `9:16`, `1:1`, `4:3`, `3:4`", sent as is (kling_settings).
-      # @see https://kling.ai/document-api/api/video/4-0/text-to-video.md (2026-11-16)
+      # "`settings.resolution` | string | No | `1080p` | `720p`, `1080p`, `4k`"
+      # (4k since 2026-11-19), sent as is.
+      # @see https://kling.ai/document-api/api/video/4-0/text-to-video.md (2026-12-23)
+      resolution: { kind: string, enum_values: [720p, 1080p, 4k], default: 1080p }
+      # "`settings.aspect_ratio` | string | No | `16:9` | `21:9`, `16:9`, `9:16`,
+      # `1:1`, `4:3`, `3:4`", sent as is (kling_settings).
+      # @see https://kling.ai/document-api/api/video/4-0/text-to-video.md (2026-12-23)
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["21:9","16:9","9:16","1:1","4:3","3:4"]
         default: "16:9"
-        # The image-to-video `settings`: "settings.resolution: The resolution of
-        # the generated video", "settings.duration: Target duration of the
-        # generated video, in seconds": no aspect_ratio (E5).
-        # @see https://kling.ai/document-api/api/video/4-0/image-to-video.md (2026-11-11)
+        # The image-to-video body has no `settings.aspect_ratio` (E5); the omni
+        # one, where references go, does.
+        # @see https://kling.ai/document-api/api/video/4-0/image-to-video.md (2026-12-23)
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # litegen ends a clip on a last frame only after a first (kling.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        reference:   { required: false, min_count: 0, max_count: 10 }
+    # "`settings.dynamic_range` | string | No | `sdr` | `sdr`, `hdr`", since
+    # 2026-11-19: "hdr is supported only when settings.resolution is 1080p or 4k."
+    # (kling.rs refuses it at 720p). Sent inside `settings`.
+    # @see https://kling.ai/document-api/api/video/4-0/text-to-video.md (2026-12-23)
+    extra_allowlist: [dynamic_range]
+    extra_params:
+      # From Kling's video API (drift snapshots kling/t2v-4-0.txt, i2v-4-0.txt).
+      dynamic_range: { kind: string, enum_values: ["sdr", "hdr"], default: "sdr" }
+    tags: [text-to-video, image-to-video, reference-to-video, premium]
+
+  # Kling 4.0 Flash (new 2026-11-04): as 4.0 (above), at 720p only, up to 20 s,
+  # from a first frame only.
+  # @see https://kling.ai/document-api/api/video/4-0-flash/text-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/video/4-0-flash/image-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/video/4-0-flash/video-omni.md (2026-12-23)
+  - id: kling/video-kling-v4-flash
+    provider: kling
+    media_type: video
+    display_name: Kling Video v4 Flash
+    description: Kling 4.0 Flash text-to-video, first-frame image-to-video and up to 10 reference images, 3-20 s at 720p.
+    docs_url: https://kling.ai/document-api/api/video/4-0-flash/text-to-video
+    # "Kling 4.0 Flash | No Input Video": "0.6 Units ($0.094) /s" (720p, its only
+    # resolution). Default request (10 s): $0.094 x 10 = $0.94.
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.94
+      variable_pricing:
+        - { per_second_usd: 0.094 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 11000 }
+    params:
+      # "`settings.duration` … `3`, `4`, … `20`": whole seconds (C5); the vendor's
+      # default is 10.
+      duration_seconds: { kind: int, min: 3, max: 20, default: 10 }
+      # "`settings.resolution` | string | No | `720p` | `720p`"
+      # @see https://kling.ai/document-api/api/video/4-0-flash/text-to-video.md (2026-12-23)
+      resolution: { kind: string, enum_values: [720p], default: 720p }
+      # "`settings.aspect_ratio` | string | No | `16:9` | `21:9`, `16:9`, `9:16`,
+      # `1:1`, `4:3`, `3:4`"
+      # @see https://kling.ai/document-api/api/video/4-0-flash/text-to-video.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","16:9","9:16","1:1","4:3","3:4"]
+        default: "16:9"
+        # As Kling 4.0: image-to-video has no ratio, references take one.
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        # "Only first-frame-to-video generation is supported."
+        # @see https://kling.ai/document-api/api/video/4-0-flash/image-to-video.md (2026-12-23)
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        reference:   { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video, reference-to-video, fast]
+
+  # Kling 4.5 Preview (new 2026-12-15, "API Beta Launch"): POST
+  # /text-to-video/kling-4.5-preview and /image-to-video/kling-4.5-preview.
+  # @see https://kling.ai/document-api/api/video/4-5-preview/text-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-23)
+  # @see https://kling.ai/document-api/updates/api.md (2026-12-23)
+  #   - "Exactly one first frame is required. You may optionally provide one last
+  #     frame, for a maximum of two images in total."
+  #   - no reference images: the capability map's Omni Reference rows say "Not
+  #     Supported".
+  #   - `prompt_mode` is not offered: "Access is restricted to allowlisted
+  #     enterprise users."
+  # Not carried: Draft to Video (POST /draft-to-video/kling-4.5-preview), which
+  # renders a 480p clip again at 1080p from its `draft_id`: litegen keeps no
+  # vendor output id. The 480p clip itself is a plain request.
+  - id: kling/video-kling-v4-5-preview
+    provider: kling
+    media_type: video
+    display_name: Kling Video v4.5 Preview
+    description: Kling 4.5 Preview text-to-video and first/last-frame image-to-video, 3-45 s, at 480p or 1080p, with native audio.
+    docs_url: https://kling.ai/document-api/api/video/4-5-preview/text-to-video
+    # "Kling 4.5 Preview | No Input Video": "0.42 Units ($0.066) /s" at 480p,
+    # "1.57 Units ($0.246) /s" at 1080p. Default request (the vendor's 1080p and
+    # 30 s): $0.246 x 30 = $7.38.
+    # @see https://kling.ai/document-api/pricing/base/video.md (2026-12-23)
+    pricing:
+      base_cost_usd: 7.38
+      variable_pricing:
+        - { per_second_usd: 0.246 }
+        - { when: { resolution: 480p }, per_second_usd: 0.066 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "English-only input supports up to 52,000 characters, and non-English-only
+    # input supports up to 22,000 characters." — 22,000 holds in any language.
+    # @see https://kling.ai/document-api/api/video/4-5-preview/text-to-video.md (2026-12-23)
+    prompt: { required: true, max_length: 22000 }
+    params:
+      # "`settings.duration` | int | No | `30` | `3`, `4`, … `45`": whole seconds
+      # (C5), the vendor's default 30.
+      # @see https://kling.ai/document-api/api/video/4-5-preview/text-to-video.md (2026-12-23)
+      duration_seconds: { kind: int, min: 3, max: 45, default: 30 }
+      # "`settings.resolution` | string | No | `1080p` | `480p`, `1080p`"
+      # @see https://kling.ai/document-api/api/video/4-5-preview/text-to-video.md (2026-12-23)
+      resolution: { kind: string, enum_values: [480p, 1080p], default: 1080p }
+      # "`settings.aspect_ratio` | string | No | `adaptive` | `21:9`, `16:9`,
+      # `4:3`, `1:1`, `3:4`, `9:16`, `adaptive`": none named leaves `adaptive`
+      # (the prompt's ratio, else 16:9).
+      # @see https://kling.ai/document-api/api/video/4-5-preview/text-to-video.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","16:9","4:3","1:1","3:4","9:16"]
+        # The image-to-video body has no `settings.aspect_ratio` (E5).
+        # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-23)
         frames_set_shape: without_references
     ref_inputs:
       max_total: 2
@@ -400,7 +813,8 @@ models:
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame needs a first: "last-frame-only video is not supported" (kling.rs refuses one alone).
+        # "Providing only a last frame is not supported."
+        # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-23)
         last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     extra_allowlist: []
-    tags: [text-to-video, image-to-video]
+    tags: [text-to-video, image-to-video, premium, preview]

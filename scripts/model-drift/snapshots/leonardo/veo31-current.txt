@@ -1,0 +1,3 @@
+endpoint: https://cloud.leonardo.ai/api/rest/v2/generations
+model: veo-3.1-generate-001 veo-3.1-fast-generate-001 veo-3.1-lite
+(no warning callout)

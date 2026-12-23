@@ -1,4 +1,4 @@
-## fal-ai/hunyuan-3d/v3.1/pro/image-to-3d — active image-to-3d (spec written for fal-ai/hunyuan-3d-pro-image-to-3d/v3.1/pro/image-to-3d)
+## fal-ai/hunyuan-3d/v3.1/pro/image-to-3d — active image-to-3d · retires_at 2027-02-08T08:00:00.000Z · replacement hunyuan-3d/v3.6/image-to-3d (spec written for fal-ai/hunyuan-3d-pro-image-to-3d/v3.1/pro/image-to-3d)
 {
   "POST /fal-ai/hunyuan-3d-pro-image-to-3d/v3.1/pro/image-to-3d (application/json)": {
     "properties": {
@@ -142,6 +142,10 @@
 {
   "POST /fal-ai/hunyuan3d/v2 (application/json)": {
     "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
       "guidance_scale": {
         "default": 7.5,
         "maximum": 20,
@@ -224,6 +228,10 @@
           "concat"
         ],
         "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
       },
       "geometry_file_format": {
         "default": "glb",
@@ -357,6 +365,10 @@
 {
   "POST /fal-ai/trellis (application/json)": {
     "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
       "image_url": {
         "type": "string"
       },
@@ -412,6 +424,189 @@
     },
     "required": [
       "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## hunyuan-3d/v3.6/image-to-3d — active image-to-3d (spec written for fal-ai/hunyuan-3d-v36/v3.6/image-to-3d)
+{
+  "POST /fal-ai/hunyuan-3d-v36/v3.6/image-to-3d (application/json)": {
+    "properties": {
+      "ao_strength": {
+        "default": 0,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "bake_lighting": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "face_count": {
+        "default": 2000000,
+        "maximum": 2000000,
+        "minimum": 1000,
+        "type": "integer"
+      },
+      "face_strict_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "generate_type": {
+        "default": "Normal",
+        "enum": [
+          "Normal",
+          "Geometry"
+        ],
+        "type": "string"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "seamless_texture": {
+        "default": false,
+        "type": "boolean"
+      },
+      "texture_format": {
+        "default": "jpeg",
+        "enum": [
+          "png",
+          "jpeg",
+          "jpg",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "texture_resolution": {
+        "default": "4k",
+        "enum": [
+          "2k",
+          "4k",
+          "8k"
+        ],
+        "type": "string"
+      },
+      "view_images": {
+        "anyOf": [
+          {
+            "items": {
+              "properties": {
+                "image_url": {
+                  "type": "string"
+                },
+                "view": {
+                  "enum": [
+                    "back",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "left_front",
+                    "right_front"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "view",
+                "image_url"
+              ],
+              "type": "object"
+            },
+            "maxItems": 7,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## hunyuan-3d/v3.6/text-to-3d — active text-to-3d (spec written for fal-ai/hunyuan-3d-v36/v3.6/text-to-3d)
+{
+  "POST /fal-ai/hunyuan-3d-v36/v3.6/text-to-3d (application/json)": {
+    "properties": {
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "face_count": {
+        "default": 2000000,
+        "maximum": 2000000,
+        "minimum": 1000,
+        "type": "integer"
+      },
+      "face_strict_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "generate_type": {
+        "default": "Normal",
+        "enum": [
+          "Normal",
+          "Geometry"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 1024,
+        "type": "string"
+      },
+      "seamless_texture": {
+        "default": false,
+        "type": "boolean"
+      },
+      "style": {
+        "anyOf": [
+          {
+            "enum": [
+              "qinghuaci",
+              "china_style",
+              "sculpture",
+              "cartoon",
+              "cyberpunk"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "texture_format": {
+        "default": "jpeg",
+        "enum": [
+          "png",
+          "jpeg",
+          "jpg",
+          "webp"
+        ],
+        "type": "string"
+      },
+      "texture_resolution": {
+        "default": "4k",
+        "enum": [
+          "2k",
+          "4k",
+          "8k"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
     ],
     "type": "object"
   }

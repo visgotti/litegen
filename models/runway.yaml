@@ -38,7 +38,7 @@ models:
     # Not text_to_image: a prompt-only request cannot succeed (referenceImages
     # is required: "An array of one to three images to be used as references
     # for the generated image output").
-    # @see https://docs.dev.runwayml.com/openapi.json (POST /v1/text_to_image, 2026-10-30)
+    # @see https://docs.dev.runwayml.com/openapi.json (POST /v1/text_to_image, 2026-12-23)
     capabilities: { image_to_image: true }
     # promptText: "A non-empty string up to 1000 characters".
     # @see https://docs.dev.runwayml.com/openapi.json (POST /v1/text_to_image)
@@ -69,10 +69,17 @@ models:
   # branch of the request union: litegen's aspect_ratio (and resolution tier,
   # where the branch has several) picks one of the branch's `ratio` sizes
   # (image/runway.rs RESOLD); outputCount is never sent (one image a call).
-  # Not carried: recraft_v4_1_flash and recraft_v4_1_vector (no price on the
-  # pricing guide).
-  # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
-  # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+  # A prompt names a tagged row's reference images by their tags: @ref0 for
+  # the first, @ref1 for the second.
+  # Not carried:
+  # - recraft_v4_1_flash, recraft_v4_1_vector and ideogram_4_6, which are in
+  #   the API document but on neither the models nor the pricing guide;
+  # - seedream5_pro_layers, seedream5.5_layers and nano_banana_3_layers: they
+  #   answer with a base image and its layers, which an image answer has no
+  #   place for.
+  # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+  # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+  # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
   - id: runway/gpt_image_2
     provider: runway
     media_type: image
@@ -83,7 +90,7 @@ models:
     #   `gpt_image_2` is billed as credits per image × `outputCount`. The `auto` resolution is billed at the 4K tier. Default quality is `high`.
     #   | `high`   | 20        | 41                |
     # The default request is 20 credits = $0.20.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.2
       variable_pricing:
@@ -95,7 +102,7 @@ models:
         - { when: { quality: auto }, usd: 0.2 }
         - { when: { quality: auto, resolution: "4K" }, usd: 0.41 }
     # The gpt_image_2 branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 32000.
     prompt: { required: true, max_length: 32000 }
@@ -128,7 +135,7 @@ models:
     #   `gpt_image_2_5_flare` and `gpt_image_2_5_sunburst` are billed on the same tables, as (credits per image + 1 credit per reference image) × `outputCount`
     #   | `high`   | 11 | 8 | 7 | 6 | 5 | 4 | (1K: 1:1, 4:5/5:4, 3:4/4:3, 2:3/3:2, 9:16/16:9, 21:9)
     # The default request is 11 credits = $0.11.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.11
       variable_pricing:
@@ -299,7 +306,7 @@ models:
         - { when: { references: 15 }, add_usd: 0.15 }
         - { when: { references: 16 }, add_usd: 0.16 }
     # The gpt_image_2_5_flare branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 32000.
     prompt: { required: true, max_length: 32000 }
@@ -332,7 +339,7 @@ models:
     #   `gpt_image_2_5_flare` and `gpt_image_2_5_sunburst` are billed on the same tables, as (credits per image + 1 credit per reference image) × `outputCount`
     #   | `high`   | 11 | 8 | 7 | 6 | 5 | 4 | (1K: 1:1, 4:5/5:4, 3:4/4:3, 2:3/3:2, 9:16/16:9, 21:9)
     # The default request is 11 credits = $0.11.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.11
       variable_pricing:
@@ -503,7 +510,7 @@ models:
         - { when: { references: 15 }, add_usd: 0.15 }
         - { when: { references: 16 }, add_usd: 0.16 }
     # The gpt_image_2_5_sunburst branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 32000.
     prompt: { required: true, max_length: 32000 }
@@ -538,7 +545,7 @@ models:
     #   | `medium` | 9 | 6 | 6 | 5 | 4 | 3 | (1K; 2K 13 9 8 7 5 4; 4K 16 13 12 11 9 6)
     #   | `high`   | 11 | 8 | 7 | 6 | 5 | 4 | (1K; 2K 16 11 10 8 6 5; 4K 19 15 14 13 11 7)
     # The default request is 11 credits = $0.11. (On 2026-11-10 `low` and `medium` were GPT Image 2.5's rows.)
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-16)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.11
       variable_pricing:
@@ -649,7 +656,7 @@ models:
         - { when: { references: 15 }, add_usd: 0.15 }
         - { when: { references: 16 }, add_usd: 0.16 }
     # The gpt_image_2_6_flare branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 32000.
     prompt: { required: true, max_length: 32000 }
@@ -663,6 +670,11 @@ models:
       resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
       quality: { kind: string, enum_values: [low, medium, high], default: high }
       background: { kind: string, enum_values: [transparent, opaque] }
+      # `outputFormat` also has gif and svg, which are not offered: "GIF and SVG cannot use reference images", and
+      # each has a price of its own. "`png`, `jpeg` and `webp` output cost the same."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: png }
     ref_inputs:
       max_total: 16
       default_role: init
@@ -671,9 +683,11 @@ models:
         init: { required: false, min_count: 0, max_count: 16 }
     extra_allowlist: [reasoningEffort]
     extra_params:
-      # The branch's `reasoningEffort` enum: "low", "medium", "high" ("Reasoning effort does not change the price").
-      # @see https://docs.dev.runwayml.com/openapi.json (2026-11-16)
-      reasoningEffort: { kind: string, enum_values: [low, medium, high] }
+      # The branch's `reasoningEffort`: low, medium or high; "Both models default to `quality: "high"` and
+      # `reasoningEffort: "high"`. Reasoning effort does not change the price."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+      reasoningEffort: { kind: string, enum_values: [low, medium, high], default: high }
     tags: [text-to-image, image-to-image]
 
   - id: runway/gpt_image_2_6_sunburst
@@ -688,7 +702,7 @@ models:
     #   | `medium` | 9 | 6 | 6 | 5 | 4 | 3 | (1K; 2K 13 9 8 7 5 4; 4K 16 13 12 11 9 6)
     #   | `high`   | 11 | 8 | 7 | 6 | 5 | 4 | (1K; 2K 16 11 10 8 6 5; 4K 19 15 14 13 11 7)
     # The default request is 11 credits = $0.11. (On 2026-11-10 `low` and `medium` were GPT Image 2.5's rows.)
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-16)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.11
       variable_pricing:
@@ -799,7 +813,7 @@ models:
         - { when: { references: 15 }, add_usd: 0.15 }
         - { when: { references: 16 }, add_usd: 0.16 }
     # The gpt_image_2_6_sunburst branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 32000.
     prompt: { required: true, max_length: 32000 }
@@ -813,6 +827,11 @@ models:
       resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
       quality: { kind: string, enum_values: [low, medium, high], default: high }
       background: { kind: string, enum_values: [transparent, opaque] }
+      # `outputFormat` also has gif and svg, which are not offered: "GIF and SVG cannot use reference images", and
+      # each has a price of its own. "`png`, `jpeg` and `webp` output cost the same."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: png }
     ref_inputs:
       max_total: 16
       default_role: init
@@ -821,9 +840,11 @@ models:
         init: { required: false, min_count: 0, max_count: 16 }
     extra_allowlist: [reasoningEffort]
     extra_params:
-      # The branch's `reasoningEffort` enum: "low", "medium", "high" ("Reasoning effort does not change the price").
-      # @see https://docs.dev.runwayml.com/openapi.json (2026-11-16)
-      reasoningEffort: { kind: string, enum_values: [low, medium, high] }
+      # The branch's `reasoningEffort`: low, medium or high; "Both models default to `quality: "high"` and
+      # `reasoningEffort: "high"`. Reasoning effort does not change the price."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+      reasoningEffort: { kind: string, enum_values: [low, medium, high], default: high }
     tags: [text-to-image, image-to-image]
 
   - id: runway/gemini_2.5_flash
@@ -835,10 +856,10 @@ models:
     # "Credits can be purchased for $0.01 per credit"; gemini_2.5_flash:
     #   | `gemini_2.5_flash`        | 5 credits per image, any resolution                    |
     # The default request is 5 credits = $0.05.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.05 }
     # The gemini_2.5_flash branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 45000.
     prompt: { required: true, max_length: 45000 }
@@ -867,13 +888,13 @@ models:
     # "Credits can be purchased for $0.01 per credit"; gemini_image3_pro:
     #   | `gemini_image3_pro`       | 20 credits per 1K or 2K image, 40 credits per 4K image |
     # The default request is 20 credits = $0.20.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.2
       variable_pricing:
         - { when: { resolution: "4K" }, usd: 0.4 }
     # The gemini_image3_pro branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: minLength 3, maxLength 45000.
     prompt: { required: true, min_length: 3, max_length: 45000 }
@@ -903,7 +924,7 @@ models:
     # "Credits can be purchased for $0.01 per credit"; gemini_image3.1_flash:
     #   | `gemini_image3.1_flash`   | 5 credits per 512px image, 7 credits per 1K image, 11 credits per 2K image, 16 credits per 4K image |
     # The default request is 7 credits = $0.07.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.07
       variable_pricing:
@@ -911,7 +932,7 @@ models:
         - { when: { resolution: "2K" }, usd: 0.11 }
         - { when: { resolution: "4K" }, usd: 0.16 }
     # The gemini_image3.1_flash branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 45000.
     prompt: { required: true, max_length: 45000 }
@@ -941,10 +962,10 @@ models:
     # "Credits can be purchased for $0.01 per credit"; gemini_image3.1_flash_lite:
     #   | `gemini_image3.1_flash_lite` | 4 credits per 1K image |
     # The default request is 4 credits = $0.04.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.04 }
     # The gemini_image3.1_flash_lite branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 45000.
     prompt: { required: true, max_length: 45000 }
@@ -973,14 +994,14 @@ models:
     # "Credits can be purchased for $0.01 per credit"; nano_banana_2.1:
     #   | `nano_banana_2.1`         | 4 credits per 1K image, 6 credits per 2K image, 12 credits per 4K image |
     # The default request is 4 credits = $0.04.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.04
       variable_pricing:
         - { when: { resolution: "2K" }, usd: 0.06 }
         - { when: { resolution: "4K" }, usd: 0.12 }
     # The nano_banana_2.1 branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 45000.
     prompt: { required: true, max_length: 45000 }
@@ -999,21 +1020,77 @@ models:
       roles:
         init: { required: false, min_count: 0, max_count: 14 }
     extra_allowlist: [thinkingLevel]
+    extra_params:
+      # "How much the model reasons about the prompt before generating. Defaults to medium."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      thinkingLevel: { kind: string, enum_values: [minimal, medium, high], default: medium }
     tags: [text-to-image, image-to-image]
+
+  - id: runway/nano_banana_3
+    provider: runway
+    media_type: image
+    display_name: Nano Banana 3 (Runway)
+    description: Google's Nano Banana 3 through Runway's API — text-to-image and edits from up to 14 images, 1K to 4K, with mask edits and transparent backgrounds.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post
+    # "Credits can be purchased for $0.01 per credit"; nano_banana_3:
+    #   | `nano_banana_3` | 4 credits per 1K image, 6 credits per 2K image, 12 credits per 4K image, 35 credits per 8K image. Mask edits are billed at the 1K price
+    # The default request is 4 credits = $0.04.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.04
+      variable_pricing:
+        - { when: { resolution: "2K" }, usd: 0.06 }
+        - { when: { resolution: "4K" }, usd: 0.12 }
+    # The nano_banana_3 branch of POST /v1/text_to_image (required ["promptText","model"]).
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
+    # promptText: maxLength 45000.
+    prompt: { required: true, max_length: 45000 }
+    params:
+      # aspect_ratio × resolution → `ratio`: one size per cell of the branch's `ratio` enum
+      # (image/runway.rs NANO_BANANA_3_SIZES).
+      # "Required unless `maskUri` is set; a mask edit keeps the shape of the image being edited and renders at 1K.":
+      # image/runway.rs refuses an aspect_ratio or a resolution beside a mask. 8K is not offered: a PNG of 67 megapixels
+      # runs past the 64 MiB litegen downloads.
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1"]
+        default: "1:1"
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
+      background: { kind: string, enum_values: [transparent, opaque] }
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+    # No output_format: it "returns PNG images"; its SVG designs are another product, at a flat price.
+    # `maskUri`: "Send exactly one reference image and a mask the same size as it: white areas (or painted areas, on a
+    # transparent mask) are edited and black areas are kept. The mask must contain both."
+    # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+    ref_inputs:
+      max_total: 15
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 14 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: [thinkingLevel]
+    extra_params:
+      # "How much the model reasons about the prompt before generating. Defaults to medium."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      thinkingLevel: { kind: string, enum_values: [minimal, medium, high], default: medium }
+    tags: [text-to-image, image-to-image, inpainting]
 
   - id: runway/muse_image
     provider: runway
     media_type: image
     display_name: Muse Image (Runway)
-    description: Muse Image through Runway's API — text-to-image and edits from up to 10 images.
+    description: Meta's Muse Image through Runway's API — text-to-image and edits from up to 10 images.
     docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post
     # "Credits can be purchased for $0.01 per credit"; muse_image:
     #   | `muse_image`              | 1 credit per image, any resolution                     |
     # The default request is 1 credits = $0.01.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.01 }
     # The muse_image branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 4000.
     prompt: { required: true, max_length: 4000 }
@@ -1034,6 +1111,268 @@ models:
     extra_allowlist: []
     tags: [text-to-image, image-to-image]
 
+  - id: runway/muse_image_2
+    provider: runway
+    media_type: image
+    display_name: Muse Image 2 (Runway)
+    description: Meta's Muse Image 2 through Runway's API — text-to-image and edits from up to 10 images, which a prompt names @ref0, @ref1 and so on.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post
+    # "Credits can be purchased for $0.01 per credit"; muse_image_2:
+    #   | `muse_image_2`            | 1 credit per image, multiplied by `outputCount`; reference images add no charge |
+    # The default request is 1 credit = $0.01.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.01 }
+    # The muse_image_2 branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_image: true, image_to_image: true }
+    # promptText: maxLength 32000.
+    prompt: { required: true, max_length: 32000 }
+    params:
+      # aspect_ratio → `ratio`: one size per cell of the branch's `ratio` enum
+      # (image/runway.rs MUSE_IMAGE_2_SIZES).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "9:21"]
+        default: "1:1"
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: png }
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: []
+    tags: [text-to-image, image-to-image]
+
+  - id: runway/krea_image_3
+    provider: runway
+    media_type: image
+    display_name: Krea Image 3 (Runway)
+    description: Krea Image 3 through Runway's API — art-directed 2K images from text, and edits from up to 7 images.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post
+    # "Credits can be purchased for $0.01 per credit"; krea_image_3:
+    #   | `krea_image_3` | 6 credits per image, any ratio, thinking mode or variant. Reference images add no charge |
+    # The default request is 6 credits = $0.06.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.06 }
+    # The krea_image_3 branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_image: true, image_to_image: true }
+    # promptText: maxLength 5000.
+    prompt: { required: true, max_length: 5000 }
+    params:
+      # aspect_ratio → `ratio`: one size per cell of the branch's `ratio` enum
+      # (image/runway.rs KREA_IMAGE_3_SIZES).
+      # `ratio` is required: with no aspect_ratio asked it is `auto`, which "picks the supported ratio closest to the first
+      # reference image, or `2048:2048` without reference images."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"]
+      # `negativePromptText`: "A hint about what the image should avoid", maxLength 1024.
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      negative_prompt: { kind: string, max_length: 1024 }
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 7
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 7 }
+    extra_allowlist: [thinkingMode, variant]
+    extra_params:
+      # "`high` plans the image in more detail before generating it, which can help complex scenes and layouts. Defaults to
+      # `fast`. Both cost the same."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      thinkingMode: { kind: string, enum_values: [fast, high], default: fast }
+      # "`berry` favours quality and `jam` favours speed. Defaults to `berry`. Both cost the same."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      variant: { kind: string, enum_values: [berry, jam], default: berry }
+    tags: [text-to-image, image-to-image]
+
+  - id: runway/minimax_h3_image
+    provider: runway
+    media_type: image
+    display_name: MiniMax H3 Image (Runway)
+    description: MiniMax H3 Image through Runway's API — text-to-image and edits from up to 16 images, 1K to 4K, with a faster Highspeed mode.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post
+    # "Credits can be purchased for $0.01 per credit"; minimax_h3_image:
+    #   | `minimax_h3_image` | 3–18 credits per image, or 4–27 with `highspeed: true`, by resolution and reference count
+    #   | References | 1K | 2K | 4K | 1K Highspeed | 2K Highspeed | 4K Highspeed |
+    #   | 0 | 3 | 3 | 7 | 4 | 4 | 14 |
+    #   | 16 | 14 | 15 | 18 | 18 | 18 | 27 |
+    #   "one 2K Highspeed image with 4 reference images is 7 credits, and four text-only 4K images are 28 credits"
+    # The default request (1K, no references) is 3 credits = $0.03.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.03
+      variable_pricing:
+        # 1K, by reference images.
+        - { when: { resolution: "1K", references: { gte: 2 } }, usd: 0.04 }
+        - { when: { resolution: "1K", references: { gte: 4 } }, usd: 0.05 }
+        - { when: { resolution: "1K", references: { gte: 5 } }, usd: 0.06 }
+        - { when: { resolution: "1K", references: { gte: 7 } }, usd: 0.07 }
+        - { when: { resolution: "1K", references: { gte: 8 } }, usd: 0.08 }
+        - { when: { resolution: "1K", references: { gte: 9 } }, usd: 0.09 }
+        - { when: { resolution: "1K", references: { gte: 11 } }, usd: 0.1 }
+        - { when: { resolution: "1K", references: { gte: 12 } }, usd: 0.11 }
+        - { when: { resolution: "1K", references: { gte: 13 } }, usd: 0.12 }
+        - { when: { resolution: "1K", references: { gte: 15 } }, usd: 0.13 }
+        - { when: { resolution: "1K", references: { gte: 16 } }, usd: 0.14 }
+        # 2K, by reference images.
+        - { when: { resolution: "2K" }, usd: 0.03 }
+        - { when: { resolution: "2K", references: { gte: 2 } }, usd: 0.04 }
+        - { when: { resolution: "2K", references: { gte: 3 } }, usd: 0.05 }
+        - { when: { resolution: "2K", references: { gte: 5 } }, usd: 0.06 }
+        - { when: { resolution: "2K", references: { gte: 6 } }, usd: 0.07 }
+        - { when: { resolution: "2K", references: { gte: 7 } }, usd: 0.08 }
+        - { when: { resolution: "2K", references: { gte: 9 } }, usd: 0.09 }
+        - { when: { resolution: "2K", references: { gte: 10 } }, usd: 0.1 }
+        - { when: { resolution: "2K", references: { gte: 11 } }, usd: 0.11 }
+        - { when: { resolution: "2K", references: { gte: 12 } }, usd: 0.12 }
+        - { when: { resolution: "2K", references: { gte: 14 } }, usd: 0.13 }
+        - { when: { resolution: "2K", references: { gte: 15 } }, usd: 0.14 }
+        - { when: { resolution: "2K", references: { gte: 16 } }, usd: 0.15 }
+        # 4K, by reference images.
+        - { when: { resolution: "4K" }, usd: 0.07 }
+        - { when: { resolution: "4K", references: { gte: 1 } }, usd: 0.08 }
+        - { when: { resolution: "4K", references: { gte: 4 } }, usd: 0.09 }
+        - { when: { resolution: "4K", references: { gte: 5 } }, usd: 0.1 }
+        - { when: { resolution: "4K", references: { gte: 6 } }, usd: 0.11 }
+        - { when: { resolution: "4K", references: { gte: 8 } }, usd: 0.12 }
+        - { when: { resolution: "4K", references: { gte: 9 } }, usd: 0.13 }
+        - { when: { resolution: "4K", references: { gte: 10 } }, usd: 0.14 }
+        - { when: { resolution: "4K", references: { gte: 12 } }, usd: 0.15 }
+        - { when: { resolution: "4K", references: { gte: 13 } }, usd: 0.16 }
+        - { when: { resolution: "4K", references: { gte: 14 } }, usd: 0.17 }
+        - { when: { resolution: "4K", references: { gte: 15 } }, usd: 0.18 }
+        # 1K Highspeed, by reference images.
+        - { when: { resolution: "1K", extra.highspeed: true }, usd: 0.04 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 1 } }, usd: 0.05 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 2 } }, usd: 0.06 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 3 } }, usd: 0.07 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 5 } }, usd: 0.08 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 6 } }, usd: 0.09 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 7 } }, usd: 0.1 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 8 } }, usd: 0.11 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 9 } }, usd: 0.12 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 10 } }, usd: 0.13 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 12 } }, usd: 0.14 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 13 } }, usd: 0.15 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 14 } }, usd: 0.16 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 15 } }, usd: 0.17 }
+        - { when: { resolution: "1K", extra.highspeed: true, references: { gte: 16 } }, usd: 0.18 }
+        # 2K Highspeed, by reference images.
+        - { when: { resolution: "2K", extra.highspeed: true }, usd: 0.04 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 1 } }, usd: 0.05 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 2 } }, usd: 0.06 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 3 } }, usd: 0.07 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 5 } }, usd: 0.08 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 6 } }, usd: 0.09 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 7 } }, usd: 0.1 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 8 } }, usd: 0.11 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 9 } }, usd: 0.12 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 10 } }, usd: 0.13 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 11 } }, usd: 0.14 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 13 } }, usd: 0.15 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 14 } }, usd: 0.16 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 15 } }, usd: 0.17 }
+        - { when: { resolution: "2K", extra.highspeed: true, references: { gte: 16 } }, usd: 0.18 }
+        # 4K Highspeed, by reference images.
+        - { when: { resolution: "4K", extra.highspeed: true }, usd: 0.14 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 2 } }, usd: 0.15 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 3 } }, usd: 0.16 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 4 } }, usd: 0.17 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 5 } }, usd: 0.18 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 6 } }, usd: 0.19 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 8 } }, usd: 0.2 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 9 } }, usd: 0.21 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 10 } }, usd: 0.22 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 11 } }, usd: 0.23 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 12 } }, usd: 0.24 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 13 } }, usd: 0.25 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 15 } }, usd: 0.26 }
+        - { when: { resolution: "4K", extra.highspeed: true, references: { gte: 16 } }, usd: 0.27 }
+    # The minimax_h3_image branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_image: true, image_to_image: true }
+    # promptText: maxLength 32000.
+    prompt: { required: true, max_length: 32000 }
+    params:
+      # aspect_ratio × resolution → `ratio`: one size per cell of the branch's `ratio` enum
+      # (image/runway.rs MINIMAX_H3_IMAGE_SIZES).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "9:21", "2:1", "1:2", "3:1", "1:3"]
+        default: "1:1"
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
+    ref_inputs:
+      max_total: 16
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 16 }
+    extra_allowlist: [highspeed]
+    extra_params:
+      # "When true, generate with the faster MiniMax H3 Image Highspeed model, which costs more credits per image. Defaults
+      # to false."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      highspeed: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image]
+
+  - id: runway/seedream5.5
+    provider: runway
+    media_type: image
+    display_name: Seedream 5.5 (Runway)
+    description: ByteDance's Seedream 5.5 through Runway's API — text-to-image and edits from up to 10 images, 1K to 2K, with transparent backgrounds.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post
+    # "Credits can be purchased for $0.01 per credit"; seedream5.5:
+    #   | `seedream5.5` | 2 credits per 1K or 1.5K image, 4 credits per 2K image, plus 0.8 credits per reference image
+    #   billed as `outputCount × (perImage + referenceCount × 0.8)`, rounded up to a whole credit per request.
+    # The default request (1K, no references) is 2 credits = $0.02.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.02
+      variable_pricing:
+        - { when: { resolution: "2K" }, usd: 0.04 }
+        # 0.8 credits per reference image, rounded up.
+        - { when: { references: 1 }, add_usd: 0.01 }
+        - { when: { references: 2 }, add_usd: 0.02 }
+        - { when: { references: 3 }, add_usd: 0.03 }
+        - { when: { references: 4 }, add_usd: 0.04 }
+        - { when: { references: 5 }, add_usd: 0.04 }
+        - { when: { references: 6 }, add_usd: 0.05 }
+        - { when: { references: 7 }, add_usd: 0.06 }
+        - { when: { references: 8 }, add_usd: 0.07 }
+        - { when: { references: 9 }, add_usd: 0.08 }
+        - { when: { references: 10 }, add_usd: 0.08 }
+    # The seedream5.5 branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_image: true, image_to_image: true }
+    # promptText: maxLength 4000.
+    prompt: { required: true, max_length: 4000 }
+    params:
+      # aspect_ratio × resolution → `ratio`: one size per cell of the branch's `ratio` enum
+      # (image/runway.rs SEEDREAM5_5_SIZES).
+      # The enum has 4K sizes too, which are not offered: neither the pricing guide nor the input guide ("24 pixel
+      # `width:height` sizes across 1K, 1.5K, and 2K") has them.
+      # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"]
+        default: "1:1"
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K"], default: "1K" }
+      output_format: { kind: string, enum_values: [png, jpeg], default: png }
+      background: { kind: string, enum_values: [transparent, opaque] }
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: []
+    tags: [text-to-image, image-to-image]
+
   - id: runway/seedream5_pro
     provider: runway
     media_type: image
@@ -1043,13 +1382,13 @@ models:
     # "Credits can be purchased for $0.01 per credit"; seedream5_pro:
     #   | `seedream5_pro`           | 5 credits per 1K image, 9 credits per 2K image |
     # The default request is 5 credits = $0.05.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.05
       variable_pricing:
         - { when: { resolution: "2K" }, usd: 0.09 }
     # The seedream5_pro branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 4000.
     prompt: { required: true, max_length: 4000 }
@@ -1070,8 +1409,9 @@ models:
         init: { required: false, min_count: 0, max_count: 10 }
     extra_allowlist: [grounding]
     extra_params:
-      # From a switch (image/runway.rs tests send it as a boolean).
-      grounding: { kind: bool }
+      # "When true, enable live web search so the model can use current brand, trend, or event context."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      grounding: { kind: bool, default: false }
     tags: [text-to-image, image-to-image]
 
   - id: runway/seedream5_lite
@@ -1083,10 +1423,10 @@ models:
     # "Credits can be purchased for $0.01 per credit"; seedream5_lite:
     #   | `seedream5_lite`          | 4 credits per image, any resolution            |
     # The default request is 4 credits = $0.04.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.04 }
     # The seedream5_lite branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 4000.
     prompt: { required: true, max_length: 4000 }
@@ -1107,8 +1447,9 @@ models:
         init: { required: false, min_count: 0, max_count: 14 }
     extra_allowlist: [grounding]
     extra_params:
-      # From a switch (image/runway.rs tests send it as a boolean).
-      grounding: { kind: bool }
+      # "When true, enable live web search so the model can use current brand, trend, or event context."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      grounding: { kind: bool, default: false }
     tags: [text-to-image, image-to-image]
 
   - id: runway/seedream5_flash
@@ -1120,10 +1461,10 @@ models:
     # "Credits can be purchased for $0.01 per credit"; seedream5_flash:
     #   | `seedream5_flash`         | 2 credits per image, any resolution            |
     # The default request is 2 credits = $0.02.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.02 }
     # The seedream5_flash branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 4000.
     prompt: { required: true, max_length: 4000 }
@@ -1156,7 +1497,7 @@ models:
     #   | `low`    | 4                    | 6                    |
     #   | `medium` | 6                    | 8                    |
     # The default request is 6 credits = $0.06.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.06
       variable_pricing:
@@ -1168,7 +1509,7 @@ models:
         - { when: { references: 2 }, add_usd: 0.02 }
         - { when: { references: 3 }, add_usd: 0.03 }
     # The grok_imagine_image_2 branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 2500.
     prompt: { required: true, max_length: 2500 }
@@ -1189,7 +1530,9 @@ models:
         init: { required: false, min_count: 0, max_count: 3 }
     extra_allowlist: [edit]
     extra_params:
-      # From a switch (image/runway.rs `switched_on`).
+      # "When true with exactly one reference image, edit that image directly instead of using it as a loose
+      # visual reference. … Requires at least one reference image." (image/runway.rs refuses it without one).
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
       edit: { kind: bool }
     tags: [text-to-image, image-to-image]
 
@@ -1202,13 +1545,13 @@ models:
     # "Credits can be purchased for $0.01 per credit"; bria_fibo_1_5:
     #   | `bria_fibo_1_5`           | 5 credits per 1MP image, 10 credits per 4MP image      |
     # The default request is 5 credits = $0.05.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.05
       variable_pricing:
         - { when: { resolution: "2K" }, usd: 0.1 }
     # The bria_fibo_1_5 branch of POST /v1/text_to_image (required ["promptText","ratio","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 10000.
     prompt: { required: true, max_length: 10000 }
@@ -1240,10 +1583,10 @@ models:
     # "Credits can be purchased for $0.01 per credit"; bria_fibo_edit_1_5:
     #   | `bria_fibo_edit_1_5`      | 5 credits per image                                    |
     # The default request is 5 credits = $0.05.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.05 }
     # The bria_fibo_edit_1_5 branch of POST /v1/text_to_image (required ["promptText","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { image_to_image: true }
     # promptText: maxLength 10000.
     prompt: { required: true, max_length: 10000 }
@@ -1276,14 +1619,14 @@ models:
     #   | `medium`   | 8              | 7              |
     #   | `high`     | 25             | 11             |
     # The default request is 7 credits = $0.07.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.07
       variable_pricing:
         - { when: { quality: low }, usd: 0.04 }
         - { when: { quality: high }, usd: 0.11 }
     # The ideogram_4_0 branch of POST /v1/text_to_image (required ["promptText","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 4000.
     prompt: { required: true, max_length: 4000 }
@@ -1317,7 +1660,7 @@ models:
     #   | `medium`   | 8              | 7              |
     #   | `high`     | 25             | 11             |
     # The default request is 25 credits = $0.25.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.25
       variable_pricing:
@@ -1328,7 +1671,7 @@ models:
         - { when: { quality: medium }, usd: 0.08 }
         - { when: { quality: high }, usd: 0.25 }
     # The ideogram_4_5 branch of POST /v1/text_to_image (required ["promptText","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
     # promptText: maxLength 10000.
     prompt: { required: true, max_length: 10000 }
@@ -1336,12 +1679,18 @@ models:
       # aspect_ratio × resolution → `ratio`: one size per cell of the branch's `ratio` enum
       # (image/runway.rs IDEOGRAM_4_5_SIZES).
       # `ratio` is optional on this branch: with no aspect_ratio or resolution asked, none is sent (an edit keeps its image's size); a resolution alone is 1:1 at that tier.
+      # "With reference images, widescreen 1K sizes are `1024:576`, `576:1024`, `1408:704`, `704:1408`", and it is
+      # "Not available with `maskUri` or `preciseEdit`": image/runway.rs refuses an aspect_ratio or a resolution there.
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "2:1", "1:2"]
       resolution: { kind: string, enum_values: ["1K", "2K"], default: "1K" }
+      # No default: Runway's own depends on the request (the prices above), and image/runway.rs names the one priced.
       quality: { kind: string, enum_values: [very_low, low, medium, high] }
       region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+    # `maskUri` "Supports up to 3 additional reference images": image/runway.rs takes at most four images beside a mask.
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     ref_inputs:
       max_total: 6
       default_role: init
@@ -1353,6 +1702,10 @@ models:
     extra_params:
       # A switch: `true` turns it on (the price above, and image/runway.rs `switched_on`).
       preciseEdit: { kind: bool }
+      # "Precise-edit region: none, auto (requires maskUri), or top,left,bottom,right in original-image pixels, with
+      # exclusive maximum edges." … "Requires edit-window access."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      contextWindow: { kind: string, pattern: '^(none|auto|\d+,\d+,\d+,\d+)$' }
     tags: [text-to-image, image-to-image, inpainting]
 
   - id: runway/ideogram_vector
@@ -1368,7 +1721,7 @@ models:
     #   | Text to image, `high`                      | 22                |
     #   | Text to image, `high` with reference images | 35               |
     # The default request is 17 credits = $0.17.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.17
       variable_pricing:
@@ -1376,7 +1729,7 @@ models:
         - { when: { quality: high }, usd: 0.22 }
         - { when: { quality: high, references: "*" }, usd: 0.35 }
     # The ideogram_vector branch of POST /v1/text_to_image (required ["promptText","model"]).
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_image: true, image_to_image: true }
     # promptText: maxLength 9500.
     prompt: { required: true, max_length: 9500 }
@@ -1392,6 +1745,76 @@ models:
     extra_allowlist: []
     tags: [text-to-image, image-to-image, vector]
 
+  # Runway's one-image tools: one `imageUri` in, one image out, no prompt, each
+  # on an endpoint of its own (image/runway.rs TOOLS). Not carried:
+  # magnific_precision_upscaler_v2, priced by the size it makes ("25 credits per
+  # image, or 150 credits when output exceeds 4096px"), which a request doesn't
+  # say.
+  # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+  - id: runway/nano_banana_3_upscale
+    provider: runway
+    media_type: image
+    display_name: Nano Banana 3 Upscale (Runway)
+    description: Google's Nano Banana 3 Upscale through Runway's API — makes one image larger, to 2K or 4K, in its own shape. The image must be smaller than the size asked.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_upscale/post
+    # "Credits can be purchased for $0.01 per credit"; nano_banana_3_upscale:
+    #   | `nano_banana_3_upscale` | 6 credits per 2K image, 12 credits per 4K image, 35 credits per 8K image |
+    # The default request (2K) is 6 credits = $0.06.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.06
+      variable_pricing:
+        - { when: { resolution: "4K" }, usd: 0.12 }
+    # The nano_banana_3_upscale branch of POST /v1/image_upscale (required ["imageUri","model"]).
+    # "An image counts as 2K, 4K, or 8K once its width times height reaches 2048 × 2048, 4096 × 4096, or 8192 × 8192
+    # pixels, and a request for a size the image already meets returns a 400."
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      # `resolution`: "`2k` (the default), `4k`, or `8k`"; 8K is not offered, as on nano_banana_3.
+      # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+      resolution: { kind: string, enum_values: ["2K", "4K"], default: "2K" }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [image-to-image, upscale]
+
+  - id: runway/ideogram_vectorize
+    provider: runway
+    media_type: image
+    display_name: Ideogram Vectorize (Runway)
+    description: Ideogram Vector through Runway's API — traces one image into an SVG.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_vector/post
+    # "Credits can be purchased for $0.01 per credit"; ideogram_vector:
+    #   "Converting an image on `POST /v1/image_to_vector` costs 11 credits, for either `vectorizationMode`."
+    # The request is 11 credits = $0.11.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing: { base_cost_usd: 0.11 }
+    # The ideogram_vector branch of POST /v1/image_to_vector (required ["imageUri","model"]): "That endpoint takes no prompt".
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params: {}
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [vectorizationMode]
+    extra_params:
+      # "`default` (the default, retains more detail) or `simple` (fewer shapes)".
+      # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
+      vectorizationMode: { kind: string, enum_values: [default, simple], default: default }
+    tags: [image-to-image, vector]
+
   # gen3a_turbo was removed from the Runway API on 2026-07-30 ("Requests that
   # use these model identifiers will fail"). gen4_turbo is the fast tier and
   # gen4.5 the quality tier.
@@ -1403,7 +1826,7 @@ models:
     description: Runway Gen-4 Turbo image-to-video (requires a first-frame image).
     docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
     # gen4_turbo: "5 credits per second", "$0.01 per credit": the default 5 s is $0.25.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-10-30)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.25
       variable_pricing:
@@ -1412,7 +1835,7 @@ models:
     # required); /v1/text_to_video has no gen4_turbo branch. Its branch is
     # `required: ["promptImage","ratio","model"]`: promptText is optional,
     # "A non-empty string up to 1000 characters", and none is sent when empty.
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-10-30)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { image_to_video: true }
     prompt: { required: false, max_length: 1000 }
     params:
@@ -1479,8 +1902,8 @@ models:
     # per second; 40 credits per second when the output is larger than 4
     # megapixels (roughly 4K)"), and this row prices and delivers an H.264
     # .mp4.
-    # @see https://docs.dev.runwayml.com/openapi.json (POST /v1/text_to_video, 2026-10-30)
-    # @see https://docs.dev.runwayml.com/guides/pricing.md#professional-and-hdr-output-formats (2026-11-09)
+    # @see https://docs.dev.runwayml.com/openapi.json (POST /v1/text_to_video, 2026-12-23)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md#professional-and-hdr-output-formats (2026-12-23)
     extra_allowlist: [contentModeration]
     tags: [text-to-video, image-to-video, premium]
 
@@ -1494,9 +1917,13 @@ models:
   # them. aspect_ratio and resolution reach Runway as each mode takes them:
   # one size of the branch's `ratio` enum, the aspect itself, `auto_<tier>`,
   # or a `resolution` field (video/runway.rs RESOLD). Reference video and
-  # audio (`referenceVideos`, `referenceAudio`) are not taken.
-  # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
-  # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+  # audio (`referenceVideos`, `referenceAudio`), Kling 4.0's middle frames and
+  # an `auto` duration are not taken.
+  # Not carried: hailuo3_highspeed and hailuo3_lite, which are in the API
+  # document but on neither the models nor the pricing guide.
+  # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+  # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+  # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
   - id: runway/veo3.1
     provider: runway
     media_type: video
@@ -1507,7 +1934,7 @@ models:
     #   | `veo3.1 (audio)` | 40 credits per second
     #   | `veo3.1 (no audio)` | 20 credits per second
     # The default request (720p, audio, 8 s) is 40 × 8 = 320 credits = $3.2.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 3.2
       variable_pricing:
@@ -1515,7 +1942,7 @@ models:
         - { when: { audio: false }, per_second_usd: 0.2 }
     # The veo3.1 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","ratio","model"], image-to-video ["promptImage","ratio","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
     prompt: { required: false, required_for_text_to_video: true, max_length: 1000 }
@@ -1552,7 +1979,7 @@ models:
     #   | `veo3.1_fast (audio)` | 15 credits per second
     #   | `veo3.1_fast (no audio)` | 10 credits per second
     # The default request (720p, audio, 8 s) is 15 × 8 = 120 credits = $1.2.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 1.2
       variable_pricing:
@@ -1560,7 +1987,7 @@ models:
         - { when: { audio: false }, per_second_usd: 0.1 }
     # The veo3.1_fast branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","ratio","model"], image-to-video ["promptImage","ratio","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
     prompt: { required: false, required_for_text_to_video: true, max_length: 1000 }
@@ -1598,7 +2025,7 @@ models:
     #   | `gemini_omni_flash` (image to video) | 10 credits per second, plus 1 credit for the first-frame image
     # The default request (720p, 5 s) is 10 × 5 = 50 credits = $0.5.
     # Then 1 credit for an image-to-video start frame (the count rules below).
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.5
       variable_pricing:
@@ -1606,13 +2033,13 @@ models:
         - { when: { references.first_frame: 1 }, add_usd: 0.01 }
     # The gemini_omni_flash branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
     prompt: { required: false, required_for_text_to_video: true, max_length: 4000 }
     params:
       duration_seconds: { kind: int, min: 3, max: 10, default: 5 }
-      # `ratio`: text-to-video always sent; image-to-video sent only when an aspect or a tier is asked (else the image sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs GEMINI_OMNI_FLASH_SIZES).
+      # `ratio`: text-to-video always sent; image-to-video always sent (Runway makes 1280:720 where none is). Each aspect × tier is one size of the branch's enum (video/runway.rs GEMINI_OMNI_FLASH_SIZES).
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["9:16", "16:9"]
@@ -1637,7 +2064,7 @@ models:
     #   (720p) 10, (1080p) 15, (4K) 30 credits per second
     # The default request (720p, 5 s) is 10 × 5 = 50 credits = $0.5.
     # Then 1 credit per reference image or frame (the count rules below).
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.5
       variable_pricing:
@@ -1652,12 +2079,12 @@ models:
         - { when: { references: 5 }, add_usd: 0.05 }
     # The gemini_omni_flash_1.1 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","promptText","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 4000 }
     params:
       duration_seconds: { kind: int, min: 3, max: 10, default: 5 }
-      # `ratio`: text-to-video always sent; image-to-video sent only when an aspect or a tier is asked (else the image sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs GEMINI_OMNI_FLASH_1_1_SIZES).
+      # `ratio`: text-to-video always sent; image-to-video always sent (Runway makes 1280:720 where none is). Each aspect × tier is one size of the branch's enum (video/runway.rs GEMINI_OMNI_FLASH_1_1_SIZES).
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["9:16", "16:9"]
@@ -1689,7 +2116,7 @@ models:
     #   (720p) 7, (1080p) 10, (4K) 21 credits per second
     # The default request (720p, 5 s) is 7 × 5 = 35 credits = $0.35.
     # Then 1 credit per reference image or frame (the count rules below).
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.35
       variable_pricing:
@@ -1704,12 +2131,12 @@ models:
         - { when: { references: 5 }, add_usd: 0.05 }
     # The gemini_omni_flash_1.2 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","promptText","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 4000 }
     params:
       duration_seconds: { kind: int, min: 3, max: 15, default: 5 }
-      # `ratio`: text-to-video always sent; image-to-video sent only when an aspect or a tier is asked (else the image sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs GEMINI_OMNI_FLASH_1_1_SIZES).
+      # `ratio`: text-to-video always sent; image-to-video always sent (Runway makes 1280:720 where none is). Each aspect × tier is one size of the branch's enum (video/runway.rs GEMINI_OMNI_FLASH_1_1_SIZES).
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["9:16", "16:9"]
@@ -1738,14 +2165,14 @@ models:
     # "Credits can be purchased for $0.01 per credit"; kling2.5_turbo_pro:
     #   | `kling2.5_turbo_pro` | 12 credits per second
     # The default request (720p, 5 s) is 12 × 5 = 60 credits = $0.6.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.6
       variable_pricing:
         - { per_second_usd: 0.12 }
     # The kling2.5_turbo_pro branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptText","promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, min_length: 2, max_length: 2500 }
     params:
@@ -1757,7 +2184,7 @@ models:
         default: "16:9"
         # image_to_video's kling2.5_turbo_pro branch: cfgScale, duration, model,
         # promptImage, promptText — no ratio, so a frame sets the shape (E5).
-        # @see https://docs.dev.runwayml.com/openapi.json (2026-11-11)
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
         frames_set_shape: without_references
       resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
     ref_inputs:
@@ -1770,8 +2197,9 @@ models:
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     extra_allowlist: [cfgScale]
     extra_params:
-      # From a number (video/runway.rs tests send 0.3); providerSettings stays untyped.
-      cfgScale: { kind: float }
+      # "0 gives the model maximum creative freedom, 1 makes it follow the prompt most strictly. Defaults to 0.5."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      cfgScale: { kind: float, min: 0, max: 1, default: 0.5 }
     tags: [text-to-video, image-to-video]
 
   - id: runway/kling3.0_standard
@@ -1785,7 +2213,7 @@ models:
     #   | `kling3.0_standard` (audio) | 13 credits per second
     #   use the no-audio rate when `audio` is `false`
     # The default request (audio, 5 s) is 13 × 5 = 65 credits = $0.65.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.65
       variable_pricing:
@@ -1793,7 +2221,7 @@ models:
         - { when: { audio: false }, per_second_usd: 0.09 }
     # The kling3.0_standard branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["ratio","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: false, min_length: 2, max_length: 2500 }
     params:
@@ -1815,8 +2243,9 @@ models:
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     extra_allowlist: [cfgScale, providerSettings]
     extra_params:
-      # From a number (video/runway.rs tests send 0.3); providerSettings stays untyped.
-      cfgScale: { kind: float }
+      # "0 gives the model maximum creative freedom, 1 makes it follow the prompt most strictly. Defaults to 0.5."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      cfgScale: { kind: float, min: 0, max: 1, default: 0.5 }
     tags: [text-to-video, image-to-video]
 
   - id: runway/kling3.0_pro
@@ -1830,7 +2259,7 @@ models:
     #   | `kling3.0_pro` (audio) | 17 credits per second
     #   use the no-audio rate when `audio` is `false`
     # The default request (audio, 5 s) is 17 × 5 = 85 credits = $0.85.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.85
       variable_pricing:
@@ -1838,7 +2267,7 @@ models:
         - { when: { audio: false }, per_second_usd: 0.12 }
     # The kling3.0_pro branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["ratio","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: false, min_length: 2, max_length: 2500 }
     params:
@@ -1860,8 +2289,9 @@ models:
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     extra_allowlist: [cfgScale, providerSettings]
     extra_params:
-      # From a number (video/runway.rs tests send 0.3); providerSettings stays untyped.
-      cfgScale: { kind: float }
+      # "0 gives the model maximum creative freedom, 1 makes it follow the prompt most strictly. Defaults to 0.5."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      cfgScale: { kind: float, min: 0, max: 1, default: 0.5 }
     tags: [text-to-video, image-to-video]
 
   - id: runway/kling3.0_4k
@@ -1874,14 +2304,14 @@ models:
     #   | `kling3.0_4k` | 43 credits per second
     #   Kling 3.0 4K uses the same rate either way.
     # The default request (audio, 5 s) is 43 × 5 = 215 credits = $2.15.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 2.15
       variable_pricing:
         - { per_second_usd: 0.43 }
     # The kling3.0_4k branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["ratio","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: false, min_length: 2, max_length: 2500 }
     params:
@@ -1903,28 +2333,29 @@ models:
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     extra_allowlist: [cfgScale, providerSettings]
     extra_params:
-      # From a number (video/runway.rs tests send 0.3); providerSettings stays untyped.
-      cfgScale: { kind: float }
+      # "0 gives the model maximum creative freedom, 1 makes it follow the prompt most strictly. Defaults to 0.5."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      cfgScale: { kind: float, min: 0, max: 1, default: 0.5 }
     tags: [text-to-video, image-to-video]
 
   - id: runway/klingO3_standard
     provider: runway
     media_type: video
     display_name: Kling O3 Standard (Runway)
-    description: Kling O3 Standard through Runway's API — text-to-video, image-to-video (first and last frame), up to 7 reference images; 3–15 s, 720p.
+    description: Kling O3 Standard through Runway's API — text-to-video, image-to-video (first and last frame), up to 6 reference images beside its first frame; 3–15 s, 720p.
     docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
     # "Credits can be purchased for $0.01 per credit"; klingO3_standard:
     #   | `klingO3_standard` | 13 credits per second
     #   Kling O3 is billed at the rates above whether or not `audio` is `false`.
     # The default request (audio, 5 s) is 13 × 5 = 65 credits = $0.65.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.65
       variable_pricing:
         - { per_second_usd: 0.13 }
     # The klingO3_standard branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["ratio","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: false, min_length: 2, max_length: 2500 }
     params:
@@ -1936,8 +2367,11 @@ models:
         kind: aspect_ratio
         allowed: ["1:1", "9:16", "16:9"]
         default: "16:9"
+    # "Image-to-video also accepts up to 7 reference images, including keyframes."; "A last keyframe and `multiPrompt`
+    # cannot be combined." (video/runway.rs refuses it).
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
     ref_inputs:
-      max_total: 9
+      max_total: 7
       default_role: first_frame
       provider_format: { form: url }
       roles:
@@ -1947,8 +2381,8 @@ models:
         # References need a start frame: the klingO3_standard branch of /v1/text_to_video takes no `references`
         # (audio, providerSettings, promptText, ratio, duration, model), its /v1/image_to_video branch does
         # (runway.rs `references_t2v: 0`, `references_i2v: 7`; `resold_request` refuses them alone too).
-        # @see https://docs.dev.runwayml.com/openapi.json (2026-11-15)
-        reference: { required: false, min_count: 0, max_count: 7, needs_first_frame: true }
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        reference: { required: false, min_count: 0, max_count: 6, needs_first_frame: true }
     extra_allowlist: [providerSettings]
     tags: [text-to-video, image-to-video, reference-to-video]
 
@@ -1956,20 +2390,20 @@ models:
     provider: runway
     media_type: video
     display_name: Kling O3 Pro (Runway)
-    description: Kling O3 Pro through Runway's API — text-to-video, image-to-video (first and last frame), up to 7 reference images; 3–15 s, 1080p.
+    description: Kling O3 Pro through Runway's API — text-to-video, image-to-video (first and last frame), up to 6 reference images beside its first frame; 3–15 s, 1080p.
     docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
     # "Credits can be purchased for $0.01 per credit"; klingO3_pro:
     #   | `klingO3_pro` | 17 credits per second
     #   Kling O3 is billed at the rates above whether or not `audio` is `false`.
     # The default request (audio, 5 s) is 17 × 5 = 85 credits = $0.85.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.85
       variable_pricing:
         - { per_second_usd: 0.17 }
     # The klingO3_pro branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["ratio","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: false, min_length: 2, max_length: 2500 }
     params:
@@ -1981,8 +2415,11 @@ models:
         kind: aspect_ratio
         allowed: ["1:1", "9:16", "16:9"]
         default: "16:9"
+    # "Image-to-video also accepts up to 7 reference images, including keyframes."; "A last keyframe and `multiPrompt`
+    # cannot be combined." (video/runway.rs refuses it).
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
     ref_inputs:
-      max_total: 9
+      max_total: 7
       default_role: first_frame
       provider_format: { form: url }
       roles:
@@ -1990,7 +2427,7 @@ models:
         # A last frame needs a first: Veo "does not support generating with only a last frame", and every promptImage array leads with its first frame (runway.rs `resold_request`).
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         # References need a start frame, as on klingO3_standard (its /v1/text_to_video branch takes no `references`).
-        reference: { required: false, min_count: 0, max_count: 7, needs_first_frame: true }
+        reference: { required: false, min_count: 0, max_count: 6, needs_first_frame: true }
     extra_allowlist: [providerSettings]
     tags: [text-to-video, image-to-video, reference-to-video]
 
@@ -1998,20 +2435,20 @@ models:
     provider: runway
     media_type: video
     display_name: Kling O3 4K (Runway)
-    description: Kling O3 4K through Runway's API — text-to-video, image-to-video (first and last frame), up to 7 reference images; 3–15 s, 4k.
+    description: Kling O3 4K through Runway's API — text-to-video, image-to-video (first and last frame), up to 6 reference images beside its first frame; 3–15 s, 4k.
     docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
     # "Credits can be purchased for $0.01 per credit"; klingO3_4k:
     #   | `klingO3_4k` | 43 credits per second
     #   Kling O3 is billed at the rates above whether or not `audio` is `false`.
     # The default request (audio, 5 s) is 43 × 5 = 215 credits = $2.15.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 2.15
       variable_pricing:
         - { per_second_usd: 0.43 }
     # The klingO3_4k branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["ratio","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: false, min_length: 2, max_length: 2500 }
     params:
@@ -2023,8 +2460,11 @@ models:
         kind: aspect_ratio
         allowed: ["1:1", "9:16", "16:9"]
         default: "16:9"
+    # "Image-to-video also accepts up to 7 reference images, including keyframes."; "A last keyframe and `multiPrompt`
+    # cannot be combined." (video/runway.rs refuses it).
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
     ref_inputs:
-      max_total: 9
+      max_total: 7
       default_role: first_frame
       provider_format: { form: url }
       roles:
@@ -2032,7 +2472,7 @@ models:
         # A last frame needs a first: Veo "does not support generating with only a last frame", and every promptImage array leads with its first frame (runway.rs `resold_request`).
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         # References need a start frame, as on klingO3_standard (its /v1/text_to_video branch takes no `references`).
-        reference: { required: false, min_count: 0, max_count: 7, needs_first_frame: true }
+        reference: { required: false, min_count: 0, max_count: 6, needs_first_frame: true }
     extra_allowlist: [providerSettings]
     tags: [text-to-video, image-to-video, reference-to-video]
 
@@ -2040,7 +2480,7 @@ models:
     provider: runway
     media_type: video
     display_name: Kling 4.0 (Runway)
-    description: Kling 4.0 through Runway's API — text-to-video, image-to-video (first and last frame), up to 10 reference images; 3–30 s, 720p to 1080p.
+    description: Kling 4.0 through Runway's API — text-to-video, image-to-video (first and last frame), up to 10 reference images; 3–30 s, 720p to 4k, with HDR output at 1080p and 4k.
     docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
     # "Credits can be purchased for $0.01 per credit"; kling_4:
     #   | `kling_4` (720p) | … List price: 15.7 and 9.4 credits per second
@@ -2048,18 +2488,27 @@ models:
     #   Kling 4.0 includes audio and has no audio toggle. Charges are rounded up to the next credit.
     # The default request (1080p, 10 s) is 23.5 × 10 = 235 credits = $2.35.
     # Runway rounds the charge up to the next credit; this bills the exact product (at most $0.01 under).
-    # The list price, not the 20% promotion that ends 2026-11-30 UTC.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # The list price: the 20% promotion ended on 2026-11-30 UTC.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    # "4K is billed at 54.9 credits per second without an input video and 32.9 with one. HDR adds 4.7 credits per
+    # output second at 1080p and 7.8 at 4K." (only the changelog prices them):
+    # 1080p HDR is 23.5 + 4.7 = 28.2 credits a second, 4K HDR 54.9 + 7.8 = 62.7.
+    # @see https://docs.dev.runwayml.com/changelog.md (2026-12-23)
     pricing:
       base_cost_usd: 2.35
       variable_pricing:
         - { per_second_usd: 0.235 }
         - { when: { resolution: "720p" }, per_second_usd: 0.157 }
+        - { when: { resolution: "4k" }, per_second_usd: 0.549 }
+        - { when: { resolution: "1080p", extra.hdr: true }, per_second_usd: 0.282 }
+        - { when: { resolution: "4k", extra.hdr: true }, per_second_usd: 0.627 }
     # The kling_4 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
+    # "`promptText` is required except when image-to-video uses only frames.": video/runway.rs refuses references without one.
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
     prompt: { required: false, required_for_text_to_video: true, max_length: 26000 }
     params:
       duration_seconds: { kind: int, min: 3, max: 30, default: 10 }
@@ -2068,11 +2517,11 @@ models:
         kind: aspect_ratio
         allowed: ["1:1", "9:16", "16:9", "21:9"]
         default: "16:9"
-        # image_to_video's kling_4 branch: ratio "auto_720p" | "auto_1080p" only,
+        # image_to_video's kling_4 branch: ratio "auto_720p" | "auto_1080p" | "auto_4k" only,
         # beside its `references`: a frame sets the shape, references or not (E5).
-        # @see https://docs.dev.runwayml.com/openapi.json (2026-11-11)
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
         frames_set_shape: always
-      resolution: { kind: string, enum_values: [720p, 1080p], default: 1080p }
+      resolution: { kind: string, enum_values: [720p, 1080p, 4k], default: 1080p }
     # references: "Up to 10 images in total, frames included".
     ref_inputs:
       max_total: 10
@@ -2083,7 +2532,12 @@ models:
         # A last frame needs a first: Veo "does not support generating with only a last frame", and every promptImage array leads with its first frame (runway.rs `resold_request`).
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         reference: { required: false, min_count: 0, max_count: 10 }
-    extra_allowlist: []
+    extra_allowlist: [hdr]
+    extra_params:
+      # "Generate 10-bit HDR output. Requires a 1080p or 4K ratio. Additional charges apply per output second. Defaults
+      # to false." (video/runway.rs refuses it at 720p.)
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      hdr: { kind: bool, default: false }
     tags: [text-to-video, image-to-video, reference-to-video]
 
   - id: runway/kling_4_flash
@@ -2097,16 +2551,18 @@ models:
     #   `kling_4_flash` includes audio at the same price on every endpoint.
     # The default request (5 s) is 9.4 × 5 = 47 credits = $0.47.
     # Runway rounds the charge up to the next credit; this bills the exact product (at most $0.01 under).
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.47
       variable_pricing:
         - { per_second_usd: 0.094 }
     # The kling_4_flash branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
+    # "it may be omitted only for image-to-video without references": video/runway.rs refuses references without one.
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
     prompt: { required: false, required_for_text_to_video: true, max_length: 26000 }
     params:
       duration_seconds: { kind: int, min: 3, max: 20, default: 5 }
@@ -2117,7 +2573,7 @@ models:
         default: "16:9"
         # image_to_video's kling_4_flash branch: ratio const "auto_720p", beside
         # its `references`: a frame sets the shape, references or not (E5).
-        # @see https://docs.dev.runwayml.com/openapi.json (2026-11-11)
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
         frames_set_shape: always
     # references: "Up to 10 images in total, frames included".
     ref_inputs:
@@ -2130,6 +2586,57 @@ models:
     extra_allowlist: []
     tags: [text-to-video, image-to-video, reference-to-video]
 
+  - id: runway/kling_4_5
+    provider: runway
+    media_type: video
+    display_name: Kling 4.5 (Runway)
+    description: Kling 4.5 through Runway's API — text-to-video, image-to-video (first and last frame), with sound; 3–45 s, a 480p draft or 1080p.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
+    # "Credits can be purchased for $0.01 per credit"; kling_4_5:
+    #   | `kling_4_5` (480p) | 6.6 credits per second (draft previews), rounded up to the next credit (20-credit minimum at 3 s) |
+    #   | `kling_4_5` (1080p) | 24.6 credits per second for direct generation and draft enhancement, rounded up to the next credit (74-credit minimum at 3 s) |
+    # The default request (1080p, 5 s) is 24.6 × 5 = 123 credits = $1.23.
+    # Runway rounds the charge up to the next credit; this bills the exact product (at most $0.01 under).
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 1.23
+      variable_pricing:
+        - { per_second_usd: 0.246 }
+        - { when: { resolution: "480p" }, per_second_usd: 0.066 }
+    # The kling_4_5 branches of POST /v1/text_to_video and /v1/image_to_video:
+    # text-to-video requires ["model"], image-to-video ["promptImage","model"] (a text request without a prompt enhances a draft).
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_video: true, image_to_video: true }
+    # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
+    # "a last frame requires `promptText`": video/runway.rs refuses one without. "up to 52,000 English characters or 22,000
+    # non-English characters": the row takes the longer; Runway refuses a non-English prompt over its own limit.
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+    prompt: { required: false, required_for_text_to_video: true, max_length: 52000 }
+    params:
+      duration_seconds: { kind: int, min: 3, max: 45, default: 5 }
+      # `ratio`: text-to-video always sent; image-to-video always `auto_<tier>`: the frame sets the aspect. Each aspect × tier is one size of the branch's enum (video/runway.rs KLING_4_5_SIZES).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
+        default: "16:9"
+        # image_to_video's kling_4_5 branch takes `auto_480p` or `auto_1080p` only: "The video keeps the input frame
+        # aspect ratio".
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
+      # 480p "generates a draft preview"; `draft` and `draftTaskId`, which enhance one to 1080p, are not offered.
+      resolution: { kind: string, enum_values: [480p, 1080p], default: 1080p }
+    ref_inputs:
+      max_total: 2
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: every promptImage array leads with its first frame (runway.rs `refusal`).
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video]
+
   - id: runway/hailuo3
     provider: runway
     media_type: video
@@ -2141,7 +2648,7 @@ models:
     #   | `hailuo3` (2K) | 15 credits per second, plus 2 credits per reference image or keyframe
     # The default request (768P, 5 s) is 10 × 5 = 50 credits = $0.5.
     # Then 2 credits per reference image or frame (the count rules below).
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.5
       variable_pricing:
@@ -2158,7 +2665,7 @@ models:
         - { when: { references: 9 }, add_usd: 0.18 }
     # The hailuo3 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","promptText","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 6000 }
     params:
@@ -2168,7 +2675,8 @@ models:
         kind: aspect_ratio
         allowed: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
         default: "16:9"
-      # `resolution` in both modes.
+      # `resolution` in both modes, sent as 768p / 2k: Runway deprecates the uppercase spellings ("Use "768p" instead.").
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
       resolution: { kind: string, enum_values: [768P, 2K], default: 768P }
     ref_inputs:
       max_total: 11
@@ -2194,7 +2702,7 @@ models:
     #   | `h3_max` (480p) | 5 credits per second
     #   | `h3_max` (768p) | 8 credits per second
     # The default request (768P, 5 s) is 8 × 5 = 40 credits = $0.4.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.4
       variable_pricing:
@@ -2202,7 +2710,7 @@ models:
         - { when: { resolution: "480P" }, per_second_usd: 0.05 }
     # The h3_max branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","promptText","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 6000 }
     params:
@@ -2219,7 +2727,64 @@ models:
         # A last frame needs a first: Veo "does not support generating with only a last frame", and every promptImage array leads with its first frame (runway.rs `resold_request`).
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     extra_allowlist: [promptExpansionMode]
+    extra_params:
+      # "How the model rewrites the prompt before generating. disabled keeps the prompt as written. balanced (the
+      # default) does a short rewrite. quality spends extra time rewriting for a stronger result."
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      promptExpansionMode: { kind: string, enum_values: [disabled, balanced, quality], default: balanced }
     tags: [text-to-video, image-to-video]
+
+  - id: runway/seedance2_6
+    provider: runway
+    media_type: video
+    display_name: Seedance 2.6 (Runway)
+    description: ByteDance's Seedance 2.6 through Runway's API — text-to-video, image-to-video (first and last frame), up to 30 reference images; 4–30 s, 720p to 4k.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
+    # "Credits can be purchased for $0.01 per credit"; seedance2_6:
+    #   | `seedance2_6` (720p) | 32 credits per second of output, plus … input and reference video
+    #   | `seedance2_6` (1080p) | 72 credits per second of output, plus … input and reference video
+    #   | `seedance2_6` (4K) | 117 credits per second of output, plus … input and reference video
+    #   reference images and audio are free (128 credit minimum per generation)
+    # The default request (720p, audio, 5 s) is 32 × 5 = 160 credits = $1.6. The minimum is the shortest clip at 720p.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 1.6
+      variable_pricing:
+        - { per_second_usd: 0.32 }
+        - { when: { resolution: "1080p" }, per_second_usd: 0.72 }
+        - { when: { resolution: "4k" }, per_second_usd: 1.17 }
+    # The seedance2_6 branches of POST /v1/text_to_video and /v1/image_to_video:
+    # text-to-video requires ["model"], image-to-video ["promptImage","model"].
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, max_length: 15000 }
+    params:
+      duration_seconds: { kind: int, min: 4, max: 30, default: 5 }
+      # `audio` "default": true; sent only when asked.
+      audio: { kind: bool, default: true }
+      seed: { kind: seed, min: 0, max: 4294967295 }
+      # `ratio`: text-to-video always sent; image-to-video always sent, for its tier (the frame sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_6_SIZES).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
+        default: "16:9"
+        # With a first or last frame "the video keeps the frame's shape and `ratio` only sets the resolution tier".
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
+      resolution: { kind: string, enum_values: [720p, 1080p, 4k], default: 720p }
+    ref_inputs:
+      max_total: 32
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: every promptImage array leads with its first frame (runway.rs `refusal`).
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, not both: image_to_video's seedance2_6 branch takes no `references`, as on
+        # gemini_omni_flash_1.1 (runway.rs refuses the mix too).
+        reference: { required: false, min_count: 0, max_count: 30, not_with: [first_frame, last_frame] }
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video, reference-to-video]
 
   - id: runway/seedance2
     provider: runway
@@ -2234,7 +2799,7 @@ models:
     #   | `seedance2` (4K) | 150 credits per second
     #   bill `bitrate: "standard"` (the default) and `bitrate: "high"` at the same rates.
     # The default request (720p, audio, 5 s) is 30 × 5 = 150 credits = $1.5.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 1.5
       variable_pricing:
@@ -2244,7 +2809,7 @@ models:
         - { when: { resolution: "4k" }, per_second_usd: 1.5 }
     # The seedance2 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
     prompt: { required: false, required_for_text_to_video: true, max_length: 10000 }
@@ -2253,11 +2818,14 @@ models:
       # `audio` "default": true; sent only when asked.
       audio: { kind: bool, default: true }
       seed: { kind: seed, min: 0, max: 4294967295 }
-      # `ratio`: text-to-video always sent; image-to-video sent only when an aspect or a tier is asked (else the image sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_SIZES).
+      # `ratio`: text-to-video always sent; image-to-video always sent, for its tier (the frame sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_SIZES).
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
         default: "16:9"
+        # With a first or last frame "the video keeps the frame's shape and `ratio` only sets the resolution tier".
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
       resolution: { kind: string, enum_values: [480p, 720p, 1080p, 4k], default: 720p }
     ref_inputs:
       max_total: 11
@@ -2287,7 +2855,7 @@ models:
     #   | `seedance2_fast` (720p) | 24 credits per second
     #   bill `bitrate: "standard"` (the default) and `bitrate: "high"` at the same rates.
     # The default request (720p, audio, 5 s) is 24 × 5 = 120 credits = $1.2.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 1.2
       variable_pricing:
@@ -2295,7 +2863,7 @@ models:
         - { when: { resolution: "480p" }, per_second_usd: 0.11 }
     # The seedance2_fast branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
     prompt: { required: false, required_for_text_to_video: true, max_length: 10000 }
@@ -2304,11 +2872,14 @@ models:
       # `audio` "default": true; sent only when asked.
       audio: { kind: bool, default: true }
       seed: { kind: seed, min: 0, max: 4294967295 }
-      # `ratio`: text-to-video always sent; image-to-video sent only when an aspect or a tier is asked (else the image sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_FAST_SIZES).
+      # `ratio`: text-to-video always sent; image-to-video always sent, for its tier (the frame sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_FAST_SIZES).
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
         default: "16:9"
+        # With a first or last frame "the video keeps the frame's shape and `ratio` only sets the resolution tier".
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
       resolution: { kind: string, enum_values: [480p, 720p], default: 720p }
     ref_inputs:
       max_total: 11
@@ -2338,7 +2909,7 @@ models:
     #   | `seedance2_mini` (720p) | 15 credits per second
     #   bill `bitrate: "standard"` (the default) and `bitrate: "high"` at the same rates.
     # The default request (720p, audio, 5 s) is 15 × 5 = 75 credits = $0.75.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.75
       variable_pricing:
@@ -2346,7 +2917,7 @@ models:
         - { when: { resolution: "480p" }, per_second_usd: 0.07 }
     # The seedance2_mini branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
     prompt: { required: false, required_for_text_to_video: true, max_length: 10000 }
@@ -2355,11 +2926,14 @@ models:
       # `audio` "default": true; sent only when asked.
       audio: { kind: bool, default: true }
       seed: { kind: seed, min: 0, max: 4294967295 }
-      # `ratio`: text-to-video always sent; image-to-video sent only when an aspect or a tier is asked (else the image sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_FAST_SIZES).
+      # `ratio`: text-to-video always sent; image-to-video always sent, for its tier (the frame sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_FAST_SIZES).
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
         default: "16:9"
+        # With a first or last frame "the video keeps the frame's shape and `ratio` only sets the resolution tier".
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
       resolution: { kind: string, enum_values: [480p, 720p], default: 720p }
     ref_inputs:
       max_total: 11
@@ -2382,25 +2956,27 @@ models:
     provider: runway
     media_type: video
     display_name: Seedance 2.5 (Runway)
-    description: ByteDance's Seedance 2.5 through Runway's API — text-to-video, image-to-video (first and last frame), up to 30 reference images; 4–30 s, 480p to 1080p.
+    description: ByteDance's Seedance 2.5 through Runway's API — text-to-video, image-to-video (first and last frame), up to 30 reference images; 4–30 s, 480p to 4k.
     docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
     # "Credits can be purchased for $0.01 per credit"; seedance2_5:
     #   | `seedance2_5` (480p) | 20 credits per second of output, plus … input and reference video
     #   | `seedance2_5` (720p) | 30 credits per second of output, plus … input and reference video
     #   | `seedance2_5` (1080p) | 68 credits per second of output, plus … input and reference video
+    #   | `seedance2_5` (4K) | 110 credits per second of output, plus … input and reference video
     #   A preview (`draft: true` …) bills at the 480p rate.
     # The default request (720p, audio, 5 s) is 30 × 5 = 150 credits = $1.5.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 1.5
       variable_pricing:
         - { per_second_usd: 0.3 }
         - { when: { resolution: "480p" }, per_second_usd: 0.2 }
         - { when: { resolution: "1080p" }, per_second_usd: 0.68 }
+        - { when: { resolution: "4k" }, per_second_usd: 1.1 }
         - { when: { extra.draft: true }, per_second_usd: 0.2 }
     # The seedance2_5 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: false, max_length: 15000 }
     params:
@@ -2408,12 +2984,15 @@ models:
       # `audio` "default": true; sent only when asked.
       audio: { kind: bool, default: true }
       seed: { kind: seed, min: 0, max: 4294967295 }
-      # `ratio`: text-to-video always sent; image-to-video sent only when an aspect or a tier is asked (else the image sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_5_SIZES).
+      # `ratio`: text-to-video always sent; image-to-video always sent, for its tier (the frame sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_5_SIZES).
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
         default: "16:9"
-      resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 720p }
+        # With a first or last frame "the video keeps the frame's shape and `ratio` only sets the resolution tier".
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p, 4k], default: 720p }
     ref_inputs:
       max_total: 32
       default_role: first_frame
@@ -2431,6 +3010,56 @@ models:
       draft: { kind: bool }
     tags: [text-to-video, image-to-video, reference-to-video]
 
+  - id: runway/seedance2_5_flash
+    provider: runway
+    media_type: video
+    display_name: Seedance 2.5 Flash (Runway)
+    description: ByteDance's Seedance 2.5 Flash through Runway's API — text-to-video, image-to-video (first and last frame), up to 10 reference images; 4–30 s, 480p to 720p.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
+    # "Credits can be purchased for $0.01 per credit"; seedance2_5_flash:
+    #   | `seedance2_5_flash` (480p) | 13 credits per second of output, plus … input and reference video
+    #   | `seedance2_5_flash` (720p) | 20 credits per second of output, plus … input and reference video
+    #   reference images and audio are free (52 credit minimum per generation)
+    # The default request (720p, audio, 5 s) is 20 × 5 = 100 credits = $1. The minimum is the shortest clip at 480p.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 1.0
+      variable_pricing:
+        - { per_second_usd: 0.2 }
+        - { when: { resolution: "480p" }, per_second_usd: 0.13 }
+    # The seedance2_5_flash branches of POST /v1/text_to_video and /v1/image_to_video:
+    # text-to-video requires ["model"], image-to-video ["promptImage","model"].
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: false, max_length: 15000 }
+    params:
+      duration_seconds: { kind: int, min: 4, max: 30, default: 5 }
+      # `audio` "default": true; sent only when asked.
+      audio: { kind: bool, default: true }
+      seed: { kind: seed, min: 0, max: 4294967295 }
+      # `ratio`: text-to-video always sent; image-to-video always sent, for its tier (the frame sets the shape). Each aspect × tier is one size of the branch's enum (video/runway.rs SEEDANCE2_5_FLASH_SIZES).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
+        default: "16:9"
+        # With a first or last frame "the video keeps the frame's shape and `ratio` only sets the resolution tier".
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
+      resolution: { kind: string, enum_values: [480p, 720p], default: 720p }
+    ref_inputs:
+      max_total: 12
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: every promptImage array leads with its first frame (runway.rs `refusal`).
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, not both: image_to_video's seedance2_5_flash branch takes no `references`, as on
+        # gemini_omni_flash_1.1 (runway.rs refuses the mix too).
+        reference: { required: false, min_count: 0, max_count: 10, not_with: [first_frame, last_frame] }
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video, reference-to-video]
+
   - id: runway/grok_imagine_1_5
     provider: runway
     media_type: video
@@ -2442,7 +3071,7 @@ models:
     #   (720p) 16, (1080p) 29 credits per second
     # The default request (720p, 5 s) is 16 × 5 = 80 credits = $0.8.
     # Then 1 credit per reference image or frame (the count rules below).
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.8
       variable_pricing:
@@ -2458,7 +3087,7 @@ models:
         - { when: { references: 7 }, add_usd: 0.07 }
     # The grok_imagine_1_5 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
     prompt: { required: false, required_for_text_to_video: true, max_length: 2500 }
@@ -2471,9 +3100,10 @@ models:
         default: "16:9"
         # image_to_video's grok_imagine_1_5 branch: duration, model, promptImage,
         # promptText, resolution — no ratio, so a frame sets the shape (E5).
-        # @see https://docs.dev.runwayml.com/openapi.json (2026-11-11)
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
         frames_set_shape: without_references
-      # `resolution` in both modes.
+      # `resolution` in both modes. "Requests with image references are capped at 720p." (video/runway.rs refuses 1080p).
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
       resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 720p }
     ref_inputs:
       max_total: 8
@@ -2498,7 +3128,7 @@ models:
     #   (720p) 3, (1080p) 14 credits per second
     # The default request (720p, 5 s) is 3 × 5 = 15 credits = $0.15.
     # Then 1 credit for an image-to-video start frame (the count rules below).
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.15
       variable_pricing:
@@ -2508,7 +3138,7 @@ models:
         - { when: { references.first_frame: 1 }, add_usd: 0.01 }
     # The grok_imagine_1_5_lite branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
     prompt: { required: false, required_for_text_to_video: true, max_length: 2500 }
@@ -2521,7 +3151,7 @@ models:
         default: "16:9"
         # image_to_video's grok_imagine_1_5_lite branch: ratio "auto_480p" |
         # "auto_720p" | "auto_1080p" only, so a frame sets the shape (E5).
-        # @see https://docs.dev.runwayml.com/openapi.json (2026-11-11)
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
         frames_set_shape: without_references
       resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 720p }
     ref_inputs:
@@ -2544,7 +3174,7 @@ models:
     #   | `wan3` (720p) | 10 credits per second
     #   | `wan3` (1080p) | 20 credits per second
     # The default request (720p, 5 s) is 10 × 5 = 50 credits = $0.5.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.5
       variable_pricing:
@@ -2553,18 +3183,22 @@ models:
         - { when: { resolution: "1080p" }, per_second_usd: 0.2 }
     # The wan3 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","promptText","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 20000 }
     params:
       duration_seconds: { kind: int, min: 2, max: 30, default: 5 }
       # `audio` (no default documented); sent only when asked.
       audio: { kind: bool }
-      # `ratio`: text-to-video always sent; image-to-video sent only when an aspect or a tier is asked (else the image sets the shape); a tier alone is `auto_<tier>`. Each aspect × tier is one size of the branch's enum (video/runway.rs WAN3_SIZES).
+      # `ratio`: text-to-video always sent; image-to-video always `auto_<tier>`: the first frame sets the aspect. Each aspect × tier is one size of the branch's enum (video/runway.rs WAN3_SIZES).
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["1:1", "3:4", "4:3", "9:16", "16:9"]
         default: "16:9"
+        # "Keyframe image-to-video requests must use `auto_480p`, `auto_720p`, or `auto_1080p` because their aspect
+        # ratio follows the first frame."
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
       resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 720p }
     ref_inputs:
       max_total: 12
@@ -2591,7 +3225,7 @@ models:
     #   | `wan3_prime` (720p) | 14 credits per second
     #   | `wan3_prime` (1080p) | 28 credits per second
     # The default request (720p, 5 s) is 14 × 5 = 70 credits = $0.7.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.7
       variable_pricing:
@@ -2600,18 +3234,22 @@ models:
         - { when: { resolution: "1080p" }, per_second_usd: 0.28 }
     # The wan3_prime branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","promptText","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 20000 }
     params:
       duration_seconds: { kind: int, min: 2, max: 30, default: 5 }
       # `audio` (no default documented); sent only when asked.
       audio: { kind: bool }
-      # `ratio`: text-to-video always sent; image-to-video sent only when an aspect or a tier is asked (else the image sets the shape); a tier alone is `auto_<tier>`. Each aspect × tier is one size of the branch's enum (video/runway.rs WAN3_SIZES).
+      # `ratio`: text-to-video always sent; image-to-video always `auto_<tier>`: the first frame sets the aspect. Each aspect × tier is one size of the branch's enum (video/runway.rs WAN3_SIZES).
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["1:1", "3:4", "4:3", "9:16", "16:9"]
         default: "16:9"
+        # "Keyframe image-to-video requests must use `auto_480p`, `auto_720p`, or `auto_1080p` because their aspect
+        # ratio follows the first frame."
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
       resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 720p }
     ref_inputs:
       max_total: 12
@@ -2627,17 +3265,123 @@ models:
     extra_allowlist: []
     tags: [text-to-video, image-to-video, reference-to-video]
 
+  - id: runway/happywan
+    provider: runway
+    media_type: video
+    display_name: HappyWan (Runway)
+    description: Alibaba's HappyWan through Runway's API — text-to-video, image-to-video (first and last frame), up to 50 reference images; 2–45 s, 480p to 1080p.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
+    # "Credits can be purchased for $0.01 per credit"; happywan:
+    #   | `happywan` (480p) | 5 credits per second of output, plus … input video
+    #   | `happywan` (720p) | 10 credits per second of output, plus … input video
+    #   | `happywan` (1080p) | 20 credits per second of output, plus … input video
+    # The default request (1080p, Runway's own default tier, 5 s) is 20 × 5 = 100 credits = $1.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 1.0
+      variable_pricing:
+        - { per_second_usd: 0.2 }
+        - { when: { resolution: "480p" }, per_second_usd: 0.05 }
+        - { when: { resolution: "720p" }, per_second_usd: 0.1 }
+    # The happywan branches of POST /v1/text_to_video and /v1/image_to_video:
+    # text-to-video requires ["promptText","model"], image-to-video ["promptImage","promptText","model"].
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 25000 }
+    params:
+      duration_seconds: { kind: int, min: 2, max: 45, default: 5 }
+      # `audio` (no default documented); sent only when asked.
+      audio: { kind: bool }
+      # `ratio`: text-to-video always sent; image-to-video a size when an aspect is asked, else `auto_<tier>`: the frame's own shape. Each aspect × tier is one size of the branch's enum (video/runway.rs HAPPYWAN_SIZES).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
+        default: "16:9"
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 1080p }
+    ref_inputs:
+      max_total: 52
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: every promptImage array leads with its first frame (runway.rs `refusal`).
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, not both: image_to_video's happywan branch takes no `references`, as on
+        # gemini_omni_flash_1.1 (runway.rs refuses the mix too).
+        reference: { required: false, min_count: 0, max_count: 50, not_with: [first_frame, last_frame] }
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  - id: runway/happywan_prime
+    provider: runway
+    media_type: video
+    display_name: HappyWan Prime (Runway)
+    description: Alibaba's HappyWan Prime through Runway's API — text-to-video, image-to-video (first and last frame), up to 50 reference images; 2–45 s, 480p to 4k, with HDR output at 4k.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
+    # "Credits can be purchased for $0.01 per credit"; happywan_prime:
+    #   | `happywan_prime` (480p) | 6.8 credits per second of output, plus … input video
+    #   | `happywan_prime` (720p) | 14 credits per second of output, plus … input video
+    #   | `happywan_prime` (1080p) | 28 credits per second of output, plus … input video
+    #   | `happywan_prime` (4K SDR) | 51 credits per second of output, plus … input video
+    #   | `happywan_prime` (4K HDR) | 59 credits per second of output, plus … input video
+    # The default request (1080p, Runway's own default tier, 5 s) is 28 × 5 = 140 credits = $1.4.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 1.4
+      variable_pricing:
+        - { per_second_usd: 0.28 }
+        - { when: { resolution: "480p" }, per_second_usd: 0.068 }
+        - { when: { resolution: "720p" }, per_second_usd: 0.14 }
+        - { when: { resolution: "4k" }, per_second_usd: 0.51 }
+        - { when: { resolution: "4k", extra.dynamicRange: hdr }, per_second_usd: 0.59 }
+    # The happywan_prime branches of POST /v1/text_to_video and /v1/image_to_video:
+    # text-to-video requires ["promptText","model"], image-to-video ["promptImage","promptText","model"].
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 25000 }
+    params:
+      duration_seconds: { kind: int, min: 2, max: 45, default: 5 }
+      # `audio` (no default documented); sent only when asked.
+      audio: { kind: bool }
+      # `ratio`: text-to-video always sent; image-to-video a size when an aspect is asked, else `auto_<tier>`: the frame's own shape. Each aspect × tier is one size of the branch's enum (video/runway.rs HAPPYWAN_PRIME_SIZES).
+      # "Keyframes cannot use `3840:2160` or `4096:2160`.": video/runway.rs refuses a frame at 16:9 and 4k; the 17:9 size
+      # is not offered.
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
+        default: "16:9"
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p, 4k], default: 1080p }
+    ref_inputs:
+      max_total: 52
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: every promptImage array leads with its first frame (runway.rs `refusal`).
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # Frames or references, not both: image_to_video's happywan_prime branch takes no `references`, as on
+        # gemini_omni_flash_1.1 (runway.rs refuses the mix too).
+        reference: { required: false, min_count: 0, max_count: 50, not_with: [first_frame, last_frame] }
+    extra_allowlist: [dynamicRange]
+    extra_params:
+      # "The dynamic range of the output video. Defaults to `sdr`. Only 4K supports `hdr`. Both 4K ranges produce a 10-bit
+      # HEVC MP4." (video/runway.rs refuses hdr below 4k.)
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      dynamicRange: { kind: string, enum_values: [sdr, hdr], default: sdr }
+    tags: [text-to-video, image-to-video, reference-to-video]
+
   - id: runway/happyhorse_1_0
     provider: runway
     media_type: video
     display_name: HappyHorse 1.0 (Runway)
-    description: HappyHorse 1.0 through Runway's API — text-to-video, image-to-video (first frame); 3–15 s, 720p to 1080p.
+    description: Alibaba's HappyHorse 1.0 through Runway's API — text-to-video, image-to-video (first frame); 3–15 s, 720p to 1080p.
     docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
     # "Credits can be purchased for $0.01 per credit"; happyhorse_1_0:
     #   | `happyhorse_1_0` (720p) | 15 credits per second
     #   | `happyhorse_1_0` (1080p) | 30 credits per second
     # The default request (720p, 5 s) is 15 × 5 = 75 credits = $0.75.
-    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-11-10)
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
     pricing:
       base_cost_usd: 0.75
       variable_pricing:
@@ -2645,7 +3389,7 @@ models:
         - { when: { resolution: "1080p" }, per_second_usd: 0.3 }
     # The happyhorse_1_0 branches of POST /v1/text_to_video and /v1/image_to_video:
     # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
-    # @see https://docs.dev.runwayml.com/openapi.json (2026-11-10)
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
     capabilities: { text_to_video: true, image_to_video: true }
     # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
     prompt: { required: false, required_for_text_to_video: true, min_length: 2, max_length: 2500 }
@@ -2658,7 +3402,7 @@ models:
         default: "16:9"
         # image_to_video's happyhorse_1_0 branch: duration, model, promptImage,
         # promptText, resolution — no ratio, so a frame sets the shape (E5).
-        # @see https://docs.dev.runwayml.com/openapi.json (2026-11-11)
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
         frames_set_shape: without_references
       # `resolution` on image-to-video (text-to-video takes the tier through `ratio`).
       resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
@@ -2670,3 +3414,397 @@ models:
         first_frame: { required: false, min_count: 0, max_count: 1 }
     extra_allowlist: []
     tags: [text-to-video, image-to-video]
+
+  - id: runway/pixverse_v7
+    provider: runway
+    media_type: video
+    display_name: PixVerse V7 (Runway)
+    description: PixVerse V7 through Runway's API — text-to-video, image-to-video (first frame), up to 30 reference images, which a prompt names @Image1, @Image2 and so on, with sound; 3–60 s, 480p to 2k.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post
+    # "Credits can be purchased for $0.01 per credit"; pixverse_v7:
+    #   | `pixverse_v7` (480p) | 3.552 credits per second of output and reference video, rounded up to a whole credit
+    #   | `pixverse_v7` (720p) | 7.104 credits per second …
+    #   | `pixverse_v7` (1080p) | 14.208 credits per second …
+    #   | `pixverse_v7` (2k) | 26.64 credits per second …
+    #   "Image references, audio references, and toggling `audio` add no charge."
+    # The default request (720p, 5 s) is 7.104 × 5 = 35.52 credits = $0.3552.
+    # Runway rounds the charge up to a whole credit; this bills the exact product (at most $0.01 under).
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.3552
+      variable_pricing:
+        - { per_second_usd: 0.07104 }
+        - { when: { resolution: "480p" }, per_second_usd: 0.03552 }
+        - { when: { resolution: "1080p" }, per_second_usd: 0.14208 }
+        - { when: { resolution: "2k" }, per_second_usd: 0.2664 }
+    # The pixverse_v7 branches of POST /v1/text_to_video and /v1/image_to_video:
+    # text-to-video requires ["promptText","model"], image-to-video ["promptImage","model"].
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_video: true, image_to_video: true }
+    # promptText is optional on image-to-video only: a text-to-video request (no first frame) without one is refused at validation, before anything is quoted or reserved.
+    # "Prompts accept up to 2,048 UTF-8 bytes": video/runway.rs counts the bytes. References are @Image1, @Image2 there.
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
+    prompt: { required: false, required_for_text_to_video: true, max_length: 2048 }
+    params:
+      duration_seconds: { kind: int, min: 3, max: 60, default: 5 }
+      # `audio` "default": true; sent only when asked.
+      audio: { kind: bool, default: true }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      # `ratio`: text-to-video sent as the aspect itself, always; image-to-video not sent: the image sets the shape.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "4:3", "3:2", "21:9", "1:1", "9:16", "3:4", "2:3"]
+        default: "16:9"
+        # image_to_video's pixverse_v7 branch has no `ratio`: "The output follows the input image aspect ratio."
+        # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+        frames_set_shape: without_references
+      # `resolution` in both modes.
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p, 2k], default: 720p }
+    ref_inputs:
+      max_total: 31
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # Frames or references, not both: image_to_video's pixverse_v7 branch takes no `references`, as on
+        # gemini_omni_flash_1.1 (runway.rs refuses the mix too).
+        reference: { required: false, min_count: 0, max_count: 30, not_with: [first_frame] }
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  - id: runway/muse_video_2
+    provider: runway
+    media_type: video
+    display_name: Muse Video 2 (Runway)
+    description: Meta's Muse Video 2 through Runway's API — text-to-video with up to 20 reference images, which a prompt names @Image1, @Image2 and so on, always with sound; 4–30 s, 720p.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_video/post
+    # "Credits can be purchased for $0.01 per credit"; muse_video_2:
+    #   | `muse_video_2` (720p) | 8 credits per second of output, with no additional charge for image, video, or audio references |
+    # The default request (10 s) is 8 × 10 = 80 credits = $0.8.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.8
+      variable_pricing:
+        - { per_second_usd: 0.08 }
+    # The muse_video_2 branch of POST /v1/text_to_video requires ["promptText","model"]; it has none on /v1/image_to_video.
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { text_to_video: true }
+    # promptText: maxLength 32000. A prompt names its reference images `@Image1`, `@Image2`, in the order sent.
+    # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+    prompt: { required: true, max_length: 32000 }
+    params:
+      duration_seconds: { kind: int, min: 4, max: 30, default: 10 }
+      # `ratio`: always sent. Each aspect is one size of the branch's enum (video/runway.rs MUSE_VIDEO_2_SIZES).
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:4", "4:3", "9:16", "16:9", "21:9"]
+        default: "16:9"
+    ref_inputs:
+      max_total: 20
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        reference: { required: false, min_count: 0, max_count: 20 }
+    extra_allowlist: []
+    tags: [text-to-video, reference-to-video]
+
+  # ─── Resold 3D models ───────────────────────────────────────────────────
+  # Third-party mesh models Runway sells on POST /v1/text_to_mesh and
+  # /v1/image_to_mesh, on the same task API and key as its images and videos
+  # (model3d/runway.rs MESHES), carried as runway routes beside each vendor's
+  # own (the hub-route policy, 2026-11-04). Each task makes "one GLB mesh";
+  # "These endpoints do not offer OBJ, FBX, or an `outputFormat` selector.":
+  # litegen derives the other containers.
+  # Not carried: seed3d_3_0, which is in the API document but on neither the
+  # models nor the pricing guide.
+  # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+  # @see https://docs.dev.runwayml.com/assets/outputs.md (2026-12-23)
+  # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+  - id: runway/trellis_2
+    provider: runway
+    media_type: model3d
+    display_name: TRELLIS 2 (Runway)
+    description: Microsoft's TRELLIS 2 through Runway's API — one image to a textured mesh, with a choice of geometry resolution.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_mesh/post
+    # "Each request generates one GLB mesh. One credit costs $0.01."; trellis_2:
+    #   | `trellis_2` | 25 at `resolution: 512`, 30 at `1024` (default), 35 at `1536` |
+    #   "Trellis 2's `textureSize`, `decimationTarget`, and `remesh` settings do not change the price."
+    # The default request is 30 credits = $0.3.
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.3
+      variable_pricing:
+        - { when: { extra.resolution: 512 }, usd: 0.25 }
+        - { when: { extra.resolution: 1536 }, usd: 0.35 }
+    # The trellis_2 branch of POST /v1/image_to_mesh (required ["imageUri","model"]); it has none on /v1/text_to_mesh.
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    capabilities: { image_to_3d: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Runway delivers glb; litegen derives the other containers.
+      # `seed` is an integer with no stated bounds; this is the positive range Runway documents for its other mesh models.
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [resolution, textureSize, decimationTarget, remesh]
+    extra_params:
+      # "`resolution` of 512, 1024 (default), or 1536, and `textureSize` of 1024, 2048 (default), or 4096. These control
+      # geometry and textures, not an output image's dimensions. `decimationTarget` is 5,000–2,000,000 (default 500,000),
+      # and `remesh` defaults to `true`."
+      # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+      resolution: { kind: int, values: [512, 1024, 1536], default: 1024 }
+      textureSize: { kind: int, values: [1024, 2048, 4096], default: 2048 }
+      decimationTarget: { kind: int, min: 5000, max: 2000000, default: 500000 }
+      remesh: { kind: bool, default: true }
+    tags: [3d, mesh, trellis]
+
+  - id: runway/tripo3d_h3_1
+    provider: runway
+    media_type: model3d
+    display_name: Tripo H3.1 (Runway)
+    description: Tripo H3.1 through Runway's API — a textured mesh from a prompt, one image, or up to four views of one subject.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_mesh/post
+    # "Each request generates one GLB mesh. One credit costs $0.01."; tripo3d_h3_1:
+    #   | `tripo3d_h3_1` | 10 for text input or 20 for image input, plus texture and geometry options below |
+    #   | No textures: `texture: false` and `pbr: false` | 0 |
+    #   | Standard textures: `textureQuality: "standard"` | 10 |
+    #   | Detailed textures: `textureQuality: "detailed"` | 20 |
+    #   | Detailed geometry: `geometryQuality: "detailed"` | 20 |
+    # "Default requests cost **20 credits ($0.20)** from text or **30 credits ($0.30)** from images." "Additional reference
+    # views do not add charges."
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.2
+      variable_pricing:
+        # From text: 10 credits, plus 10 or 20 for textures; "Texture quality has no charge when both textures and PBR are
+        # disabled."
+        # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+        - { when: { extra.textureQuality: detailed }, usd: 0.3 }
+        - { when: { texture: false, pbr: false }, usd: 0.1 }
+        - { when: { extra.geometryQuality: detailed }, add_usd: 0.2 }
+        # From one image or several: 20 credits in place of 10.
+        - { when: { references: "*" }, add_usd: 0.1 }
+    # The tripo3d_h3_1 branches of POST /v1/text_to_mesh, which requires promptText, and /v1/image_to_mesh, which requires
+    # referenceImages. "Do not combine a text prompt with reference images.": model3d/runway.rs refuses both together.
+    # "With multiple images, every image must have a distinct `type` and the views must form a set without gaps:
+    # `front`, `left`, `back`, `right`." Which side Tripo calls `left` is not documented (unverified): litegen sends the
+    # subject's left side, yaw 90, as on fal/tripo-h3.1-multiview.
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # promptText: maxLength 1024.
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Runway delivers glb; litegen derives the other containers.
+      # "`texture` and `pbr` both default to `true`; PBR enables textures even when `texture` is `false`."
+      # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+      texture: { kind: bool, default: true, label: Textures, description: "Sends `texture`. Send pbr: false too for a mesh without textures." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: "Sends `pbr`; PBR also turns textures on." }
+      # `faceLimit`: "Maximum face count: 1,500,000 with standard geometry or 2,000,000 with detailed geometry." model3d/runway.rs
+      # refuses more than 1,500,000 without geometryQuality detailed.
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      target_polycount:
+        kind: int
+        min: 1000
+        max: 2000000
+        label: Target polycount
+        description: "Sends `faceLimit`, the most faces the mesh may have. Over 1,500,000 needs extra.geometryQuality detailed."
+      # `modelSeed`, minimum -2147483648 in Runway's document; litegen's seeds start at 0.
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      provider_format: { form: url }
+      view_order: [front, left, back, right]
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [textureQuality, geometryQuality, textureSeed, imageSeed, autoSize, textureAlignment, orientation]
+    extra_params:
+      # `imageSeed` is in the text-to-mesh branch only, `textureAlignment` and `orientation` in the image-to-mesh branch
+      # only: model3d/runway.rs refuses each in the other mode. The seeds run from -2147483648 to 2147483647.
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      textureQuality: { kind: string, enum_values: [standard, detailed], default: standard }
+      geometryQuality: { kind: string, enum_values: [standard, detailed], default: standard }
+      textureSeed: { kind: int, min: -2147483648, max: 2147483647 }
+      imageSeed: { kind: int, min: -2147483648, max: 2147483647 }
+      # "Estimate the physical size of the object."
+      autoSize: { kind: bool, default: false }
+      textureAlignment: { kind: string, enum_values: [original_image, geometry] }
+      orientation: { kind: string, enum_values: [default, align_image] }
+    tags: [3d, mesh, tripo, multiview]
+
+  - id: runway/tripo3d_h3_5
+    provider: runway
+    media_type: model3d
+    display_name: Tripo H3.5 (Runway)
+    description: Tripo H3.5 through Runway's API — a textured mesh from a prompt, one image, or up to four views of one subject.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_mesh/post
+    # "Each request generates one GLB mesh. One credit costs $0.01."; tripo3d_h3_5:
+    #   | No textures: `texture: false` and `pbr: false` | 30 |
+    #   | Standard textures: `textureQuality: "standard"` | 40 |
+    #   | Detailed textures: `textureQuality: "detailed"` | 50 |
+    #   | Extreme textures: `textureQuality: "extreme"` | 60 |
+    # "Detailed geometry (`geometryQuality: "detailed"`) adds 15 credits." "Tripo H3.5 costs the same for text and image
+    # input"; "`faceLimit`, `autoSize`, `upscale`, and additional reference views do not change the price."
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.4
+      variable_pricing:
+        - { when: { extra.textureQuality: detailed }, usd: 0.5 }
+        - { when: { extra.textureQuality: extreme }, usd: 0.6 }
+        - { when: { texture: false, pbr: false }, usd: 0.3 }
+        - { when: { extra.geometryQuality: detailed }, add_usd: 0.15 }
+    # The tripo3d_h3_5 branches of POST /v1/text_to_mesh, which requires promptText, and /v1/image_to_mesh, which requires
+    # referenceImages. "Do not combine a text prompt with reference images.": model3d/runway.rs refuses both together.
+    # "With multiple images, every image must have a distinct `type` and the views must form a set without gaps:
+    # `front`, `left`, `back`, `right`." Which side Tripo calls `left` is not documented (unverified): litegen sends the
+    # subject's left side, yaw 90, as on fal/tripo-h3.1-multiview.
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # promptText: maxLength 1024.
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Runway delivers glb; litegen derives the other containers.
+      # "`texture` and `pbr` both default to `true`; PBR enables textures even when `texture` is `false`."
+      # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+      texture: { kind: bool, default: true, label: Textures, description: "Sends `texture`. Send pbr: false too for a mesh without textures." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: "Sends `pbr`; PBR also turns textures on." }
+      # `faceLimit`: "Maximum face count: 2,000,000 with standard geometry or 5,000,000 with detailed geometry." More than
+      # 2,000,000 is not offered: such a mesh runs past the 128 MiB litegen reads. The default is always sent: with no
+      # `faceLimit` this model makes about 5 million faces (155 to 162 MB in fal's samples of it, 2026-12-23), and the
+      # job would be billed and then fail.
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      target_polycount:
+        kind: int
+        min: 1000
+        max: 2000000
+        default: 2000000
+        label: Target polycount
+        description: Sends `faceLimit`, the most faces the mesh may have.
+      # `modelSeed`, minimum -2147483648 in Runway's document; litegen's seeds start at 0.
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      provider_format: { form: url }
+      view_order: [front, left, back, right]
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [textureQuality, geometryQuality, textureSeed, imageSeed, autoSize, upscale, textureAlignment, orientation]
+    extra_params:
+      # `imageSeed` is in the text-to-mesh branch only, `textureAlignment` and `orientation` in the image-to-mesh branch
+      # only: model3d/runway.rs refuses each in the other mode. The seeds run from -2147483648 to 2147483647.
+      # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+      textureQuality: { kind: string, enum_values: [standard, detailed, extreme], default: standard }
+      geometryQuality: { kind: string, enum_values: [standard, detailed], default: standard }
+      textureSeed: { kind: int, min: -2147483648, max: 2147483647 }
+      imageSeed: { kind: int, min: -2147483648, max: 2147483647 }
+      # "Estimate the physical size of the object."
+      autoSize: { kind: bool, default: false }
+      # "Upscale the reference images before generation. With a text prompt, upscales the intermediate image Tripo generates
+      # from it."
+      upscale: { kind: bool, default: false }
+      textureAlignment: { kind: string, enum_values: [original_image, geometry] }
+      orientation: { kind: string, enum_values: [default, align_image] }
+    tags: [3d, mesh, tripo, multiview]
+
+  - id: runway/hunyuan_3d_3_1_pro
+    provider: runway
+    media_type: model3d
+    display_name: Hunyuan 3D 3.1 Pro (Runway)
+    description: Tencent's Hunyuan 3D 3.1 Pro through Runway's API — a mesh from a prompt, one image, or up to eight views of one subject, textured or geometry only.
+    docs_url: https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_mesh/post
+    # "Each request generates one GLB mesh. One credit costs $0.01."; hunyuan_3d_3_1_pro:
+    #   | `hunyuan_3d_3_1_pro` | 38, plus 15 for each enabled option below |
+    #   | PBR materials: `enablePbr: true` | 15 |
+    #   | More than one reference image | 15 total, not per image |
+    #   | `faceCount` other than 500,000 | 15 |
+    # The default request is 38 credits = $0.38; "**83 credits ($0.83)** with all three extras".
+    # @see https://docs.dev.runwayml.com/guides/pricing.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.38
+      variable_pricing:
+        - { when: { pbr: true }, add_usd: 0.15 }
+        # Any view besides the front: a lone front view is one image.
+        - { when: { added_views: "*" }, add_usd: 0.15 }
+        - { when: { target_polycount: { lt: 500000 } }, add_usd: 0.15 }
+        - { when: { target_polycount: { gt: 500000 } }, add_usd: 0.15 }
+    # The hunyuan_3d_3_1_pro branches of POST /v1/text_to_mesh, which requires promptText, and /v1/image_to_mesh, which
+    # requires referenceImages. "Do not combine a text prompt with reference images.": model3d/runway.rs refuses both
+    # together. "include a front view and give each image a different `type`: `front`, `back`, `left`, `right`, `top`,
+    # `bottom`, `left_front`, or `right_front`." Tencent names a view for the side of the subject it shows, as litegen does
+    # (see fal/hunyuan3d-v3.1-pro).
+    # @see https://docs.dev.runwayml.com/openapi.json (2026-12-23)
+    # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+    # @see https://docs.dev.runwayml.com/assets/inputs.md (2026-12-23)
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # promptText: maxLength 1024.
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Runway delivers glb; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "Sends `generateType`: Normal (textured) or Geometry (untextured)." }
+      # "`enablePbr` defaults to `false` and requires `Normal`.": model3d/runway.rs refuses it with texture: false.
+      # @see https://docs.dev.runwayml.com/guides/models.md (2026-12-23)
+      pbr: { kind: bool, default: false, label: PBR materials, description: "Sends `enablePbr`; only on a textured mesh. Runway adds $0.15." }
+      target_polycount:
+        kind: int
+        min: 40000
+        max: 1500000
+        default: 500000
+        label: Target polycount
+        description: Sends `faceCount`. Runway adds $0.15 for any count but 500,000.
+    ref_inputs:
+      max_total: 8
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: []
+    tags: [3d, mesh, hunyuan, multiview]

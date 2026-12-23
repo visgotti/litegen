@@ -5,6 +5,48 @@ import { SeedModel } from '../types';
 
 export const seed: SeedModel[] = [
   {
+    id: "tokenhub/hidream-image-o1-1.5",
+    displayName: "HiDream O1 Image 1.5 (TokenHub)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0899 }],
+  },
+  {
+    id: "tokenhub/hidream-image-o1-1.5-edit",
+    displayName: "HiDream O1 Image Edit 1.5 (TokenHub)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0974 }],
+  },
+  {
+    id: "tokenhub/hy-3d-3.6",
+    displayName: "Hy3D 3.6 (TokenHub)",
+    mediaType: MediaType.MODEL_3D,
+    prices: [{ unit: PriceUnit.PER_REQUEST, amountUsd: 0.8992 }],
+  },
+  {
+    id: "tokenhub/hy-3d-3.6-flash",
+    displayName: "Hy3D 3.6 Flash (TokenHub)",
+    mediaType: MediaType.MODEL_3D,
+    prices: [{ unit: PriceUnit.PER_REQUEST, amountUsd: 0.5395 }],
+  },
+  {
+    id: "tokenhub/hy-3d-polygen-flash-image-3.0",
+    displayName: "Hy3D PolyGen Flash Image 3.0 (TokenHub)",
+    mediaType: MediaType.MODEL_3D,
+    prices: [{ unit: PriceUnit.PER_REQUEST, amountUsd: 0.1439 }],
+  },
+  {
+    id: "tokenhub/hy-3d-polygen-image-3.0",
+    displayName: "Hy3D PolyGen Image 3.0 (TokenHub)",
+    mediaType: MediaType.MODEL_3D,
+    prices: [{ unit: PriceUnit.PER_REQUEST, amountUsd: 0.1798 }],
+  },
+  {
+    id: "tokenhub/hy-image-v3.5",
+    displayName: "Hy-Image 3.5",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.03 }],
+  },
+  {
     id: "tokenhub/hy-image-v3.5-preview",
     displayName: "Hy-Image 3.5 Preview",
     mediaType: MediaType.IMAGE,
@@ -33,6 +75,18 @@ export const seed: SeedModel[] = [
     displayName: "Kling Image 3.0 Omni (TokenHub)",
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.03 }],
+  },
+  {
+    id: "tokenhub/kling-image-v4",
+    displayName: "Kling Image 4.0 (TokenHub)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0599 }],
+  },
+  {
+    id: "tokenhub/kling-image-v4-long",
+    displayName: "Kling Image 4.0 Long (TokenHub)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.5245 }],
   },
   {
     id: "tokenhub/kling-video-o1",
@@ -77,10 +131,46 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1.124 }],
   },
   {
+    id: "tokenhub/kling-video-v4-flash",
+    displayName: "Kling Video 4.0 Flash (TokenHub)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.4495 }],
+  },
+  {
+    id: "tokenhub/magi-video-v2",
+    displayName: "MAGI Video 2 (TokenHub)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.3745 }],
+  },
+  {
+    id: "tokenhub/minimax-image-h3",
+    displayName: "MiniMax H3-Image (TokenHub)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0678 }],
+  },
+  {
+    id: "tokenhub/minimax-image-h3-highspeed",
+    displayName: "MiniMax H3-Image Highspeed (TokenHub)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.1281 }],
+  },
+  {
     id: "tokenhub/minimax-video-h3",
     displayName: "MiniMax H3 (TokenHub)",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.3745 }],
+  },
+  {
+    id: "tokenhub/minimax-video-h3-highspeed",
+    displayName: "MiniMax H3 Highspeed (TokenHub)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.2995 }],
+  },
+  {
+    id: "tokenhub/minimax-video-h3-lite",
+    displayName: "MiniMax H3 Lite (TokenHub)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.195 }],
   },
   {
     id: "tokenhub/minimax-video-h3-max",
@@ -119,6 +209,12 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.154 }],
   },
   {
+    id: "tokenhub/pixverse-video-v6.0-max",
+    displayName: "PixVerse V6 Max (TokenHub)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.198 }],
+  },
+  {
     id: "tokenhub/seedream-image-v5.0-flash",
     displayName: "Seedream 5.0 Flash (TokenHub)",
     mediaType: MediaType.IMAGE,
@@ -129,6 +225,12 @@ export const seed: SeedModel[] = [
     displayName: "Seedream 5.0 Pro (TokenHub)",
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0899 }],
+  },
+  {
+    id: "tokenhub/seedream-image-v5.5",
+    displayName: "Seedream 5.5 (TokenHub)",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0345 }],
   },
   {
     id: "tokenhub/vidu-image-q2",
@@ -183,11 +285,5 @@ export const seed: SeedModel[] = [
     displayName: "WAND-Vega Video 1.0 Lite",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.281 }],
-  },
-  {
-    id: "tokenhub/yt-video-2.0",
-    displayName: "YouTu Video 2.0 (TokenHub)",
-    mediaType: MediaType.VIDEO,
-    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.7494 }],
   },
 ];

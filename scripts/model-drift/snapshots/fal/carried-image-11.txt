@@ -1,0 +1,474 @@
+## bria/extract-object — active image-to-image (spec written for bria/object-extraction/extract-object)
+{
+  "POST /bria/object-extraction/extract-object (application/json)": {
+    "properties": {
+      "autocrop": {
+        "default": false,
+        "type": "boolean"
+      },
+      "image_url": {
+        "default": "https://bria-datasets.s3.amazonaws.com/object-extraction/tools_construction_flatlay.jpg",
+        "type": "string"
+      },
+      "prompt": {
+        "default": "yellow hammer",
+        "type": "string"
+      },
+      "remove_background": {
+        "default": false,
+        "type": "boolean"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  }
+}
+
+## bria/fibo-edit-1.5/eraser — active image-to-image (spec written for bria/fibo-edit-1.5-eraser/eraser)
+{
+  "POST /bria/fibo-edit-1.5-eraser/eraser (application/json)": {
+    "properties": {
+      "composite": {
+        "default": false,
+        "type": "boolean"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "mask_type": {
+        "default": "manual",
+        "enum": [
+          "manual",
+          "automatic"
+        ],
+        "type": "string"
+      },
+      "mask_url": {
+        "type": "string"
+      },
+      "preserve_alpha": {
+        "default": false,
+        "type": "boolean"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_url",
+      "mask_url"
+    ],
+    "type": "object"
+  }
+}
+
+## bria/fibo-edit-1.5/expand — active image-to-image
+{
+  "POST /bria/fibo-edit-1.5/expand (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "1:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "canvas_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "original_image_location": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "original_image_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "preserve_alpha": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "retain_original_quality": {
+        "default": true,
+        "type": "boolean"
+      },
+      "return_model_output": {
+        "default": false,
+        "type": "boolean"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## bria/fibo-edit-1.5/virtual-try-on — active image-to-image
+{
+  "POST /bria/fibo-edit-1.5/virtual-try-on (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "1:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "garment_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 3,
+        "minItems": 1,
+        "type": "array"
+      },
+      "instruction": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "person_image_url": {
+        "type": "string"
+      },
+      "seed": {
+        "default": 5555,
+        "type": "integer"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "person_image_url",
+      "garment_image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## bria/guided-remove-background — active image-to-image
+{
+  "POST /bria/guided-remove-background (application/json)": {
+    "properties": {
+      "autocrop": {
+        "default": false,
+        "type": "boolean"
+      },
+      "image_url": {
+        "default": "https://labs-assets.bria.ai/api-examples/guided-remove-background/yoga_studio_input.jpg",
+        "type": "string"
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  }
+}
+
+## bria/increase-resolution — active image-to-image
+{
+  "POST /bria/increase-resolution (application/json)": {
+    "properties": {
+      "desired_increase": {
+        "default": 2,
+        "enum": [
+          2,
+          4
+        ],
+        "type": "integer"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "output_type": {
+        "default": "png",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "type": "string"
+      },
+      "preserve_alpha": {
+        "default": true,
+        "type": "boolean"
+      },
+      "preserve_color": {
+        "default": false,
+        "type": "boolean"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## bria/replace-background — active image-to-image
+{
+  "POST /bria/replace-background (application/json)": {
+    "properties": {
+      "image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "https://v3b.fal.media/files/b/0a8bea8c/Mztgx0NG3HPdby-4iPqwH_a_coffee_machine_standing_in_the_kitchen.png"
+      },
+      "negative_prompt": {
+        "default": "",
+        "type": "string"
+      },
+      "prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "seed": {
+        "default": 4925634,
+        "type": "integer"
+      },
+      "steps_num": {
+        "default": 30,
+        "type": "integer"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  }
+}
+
+## bria/upscale/image/exact — active image-to-image (spec written for bria/fibo-2-upscaler)
+{
+  "POST /bria/fibo-2-upscaler (application/json)": {
+    "properties": {
+      "image_url": {
+        "type": "string"
+      },
+      "input_sharpness": {
+        "default": 1,
+        "exclusiveMinimum": 0,
+        "maximum": 1,
+        "type": "number"
+      },
+      "output_format": {
+        "anyOf": [
+          {
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "output_height": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "output_width": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "preserve_alpha": {
+        "default": true,
+        "type": "boolean"
+      },
+      "seed": {
+        "default": 0,
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}

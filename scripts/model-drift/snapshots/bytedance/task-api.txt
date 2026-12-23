@@ -7,10 +7,9 @@ last_frame_url `string`
 video_url `string`
 created_at `integer`
 draft `boolean`
-  supported models: (none of ours)
-draft_task_id `string`
+  supported models: Dreamina-Seedance-2.5
 duration `integer`
-error `object / null`
+error `object`
 code `string`
 message `string`
 execution_expires_after `integer`
@@ -18,9 +17,10 @@ frames `integer`
 framespersecond `integer`
 generate_audio `boolean`
   values: `true`, `false`
+  supported models: Dreamina-Seedance-2.6 series, Dreamina-Seedance-2.5 series, Dreamina-Seedance-2.0 series
 output_format `string`
+  supported models: Dreamina-Seedance-2.6 series, Dreamina-Seedance-2.5 series
 priority `integer`
-  supported models: Dreamina Seedance 2.0 series
 ratio `string`
 resolution `string`
 safety_identifier `string`

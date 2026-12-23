@@ -185,7 +185,7 @@ text:
 - a value of the wrong kind, or out of a setting's range, stops litegen with a
   message that names the setting.
 
-Three settings are lists, and a variable gives them as a comma list, trimmed,
+Some settings are lists, and a variable gives them as a comma list, trimmed,
 with empty items dropped:
 
 | setting | variable |
@@ -193,6 +193,8 @@ with empty items dropped:
 | `cors.allowed_origins` | `LITEGEN__CORS__ALLOWED_ORIGINS=https://a.example,https://b.example` (or `*`) |
 | `mcp.allowed_hosts` | `LITEGEN__MCP__ALLOWED_HOSTS` |
 | `mcp.allowed_origins` | `LITEGEN__MCP__ALLOWED_ORIGINS` |
+| `mcp.oauth.trusted_redirect_hosts` | `LITEGEN__MCP__OAUTH__TRUSTED_REDIRECT_HOSTS` |
+| `provider_key_files` | `LITEGEN__PROVIDER_KEY_FILES=/run/secrets/litegen.env` ([importing keys](provider-config.md#importing-keys-from-a-file)) |
 
 `LITEGEN_CORS_ORIGINS`, the same comma list, replaces the CORS list when set.
 The other lists, `model_routes` and `hooks`, are set in the file only.

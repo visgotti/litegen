@@ -54,6 +54,8 @@ from .types import (
     Model3dGenerateParams,
     Model3dGenerationResponse,
     PasswordResetLink,
+    ImportProviderKeysRequest,
+    ImportProviderKeysResponse,
     PatchProviderConfigRequest,
     PendingInvitation,
     ProviderConfigView,
@@ -650,16 +652,19 @@ class _AsyncModels:
     def __init__(self, c: AsyncLiteGenClient) -> None:
         self._c = c
 
-    async def list(self, *, media_type: MediaType | None = None, all: bool = False) -> Any:
+    async def list(self, *, media_type: MediaType | None = None, all: bool = False, available: bool = False) -> Any:
         """The models the caller may use (``GET /v1/models``), optionally of one
-        ``media_type``. ``all=True`` lists every model the gateway serves, not
-        only the ones the org pool and app access allow (generations still
-        enforce both)."""
+        ``media_type``. ``available=True`` leaves out the ones whose provider
+        isn't set up. ``all=True`` lists every model the gateway serves, not only
+        the ones the org pool, app access and limits allow (generations still
+        enforce all three)."""
         params: dict[str, str] = {}
         if media_type is not None:
             params["media_type"] = media_type
         if all:
             params["all"] = "true"
+        if available:
+            params["available"] = "true"
         resp = await self._c._request("GET", "/v1/models", params=params or None)
         return resp["data"] if isinstance(resp, dict) and "data" in resp else resp
 
@@ -1135,6 +1140,11 @@ class _AsyncAdminProviders:
         left out keeps its stored value. See
         :meth:`litegen.client._AdminProvidersNamespace.patch`."""
         return await self._c._request("PATCH", f"/v1/admin/providers/{_q(name)}", json=dict(fields))
+
+    async def import_keys(self, **what: Unpack[ImportProviderKeysRequest]) -> ImportProviderKeysResponse:
+        """Copy provider keys from a file on the server's disk into its database,
+        encrypted. See :meth:`litegen.client._AdminProvidersNamespace.import_keys`."""
+        return await self._c._request("POST", "/v1/admin/providers/import-keys", json=dict(what))
 
     async def reset(self, name: str) -> Any:
         """Drop the runtime config; the provider falls back to its env/YAML config."""

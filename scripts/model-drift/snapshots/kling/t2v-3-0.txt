@@ -28,8 +28,8 @@
 - `settings.multi_shot`: When set to false, multi-shot prompts will not produce multi-shot output.
 - `settings.audio`: native: The generated video includes native audio matching the visuals.
 - `settings.audio`: off: The generated video has no audio.
-- `settings.resolution`: 720p: Output video with a resolution of 720P.
-- `settings.resolution`: 1080p: Output video with a resolution of 1080P.
+- `settings.resolution`: 720p: Output video with a resolution of 720p.
+- `settings.resolution`: 1080p: Output video with a resolution of 1080p.
 - `settings.resolution`: 4k: Output video with a resolution of 4K.
 - `options.callback_url`: See [Callback Protocol](https://kling.ai/document-api/api/get-started/callbacks) for the message schema.
 - `options.external_task_id`: Users can provide a Custom task ID, which does not overwrite the system-generated task ID. It can be used to query task status.

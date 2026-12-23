@@ -1,41 +1,84 @@
 # Video generation models · Input without video
-| Model | Online inference |  |  | Offline inference |
-|  | 480p and 720p | 1080p | 4K |  |
-| dreamina-seedance-2-0-mini-260615 | $3.5 | Not supported | Not supported | Not supported |
-| seedance-1-0-pro-250528 | $2.5 |  |  | $1.25 |
-| seedance-1-0-pro-fast-251015 | $1 |  |  | $0.5 |
+| Model | Online inference |  |  |  | Offline inference |
+|  | 480p | 720p | 1080p | 4K |  |
+| dreamina-seedance-2-6-261215 | Not supported | $11.70 | $12.80 | $5.20 | Not supported |
+| dreamina-seedance-2-6-flash-261215 | Original price $5.20 Limited-time 20% off | Original price $4.70 Limited-time 20% off | Original price $4.20 Limited-time 20% off | Not supported | Not supported |
+| dreamina-seedance-2-5-flash-261115 | $7.00 | $7.00 | Not supported | Not supported | Not supported |
+| dreamina-seedance-2-5-260628 | $10.70 | $10.70 | $11.70 | $4.70 | Not supported |
+| dreamina-seedance-2-0-260128 | $7.00 | $7.00 | $7.70 | $4.00 | Not supported |
+| dreamina-seedance-2-0-fast-260128 | $5.60 | $5.60 | Not supported | Not supported | Not supported |
+| dreamina-seedance-2-0-mini-260615 | $3.50 | $3.50 | Not supported | Not supported | Not supported |
+| seedance-1-0-pro-250528 | $2.50 | $2.50 | Not supported | Not supported | $1.25 |
+| seedance-1-0-pro-fast-251015 | $1 | $1 | Not supported | Not supported | $0.50 |
 
 # Video generation models · Input with video
-| Model | Online inference |  |  | Offline inference |
-|  | 480p and 720p | 1080p | 4K |  |
-| dreamina-seedance-2-0-mini-260615 | $2.1 | Not supported | Not supported | Not supported |
+| Model | Online inference |  |  |  | Offline inference |
+|  | 480p | 720p | 1080p | 4K |  |
+| dreamina-seedance-2-6-261215 | Not supported | $7.00 | $7.70 | $3.20 | Not supported |
+| dreamina-seedance-2-6-flash-261215 | Original price $3.20 Limited-time 20% off | Original price $2.80 Limited-time 20% off | Original price $2.50 Limited-time 20% off | Not supported | Not supported |
+| dreamina-seedance-2-5-flash-261115 | $4.30 | $4.30 | Not supported | Not supported | Not supported |
+| dreamina-seedance-2-5-260628 | $6.40 | $6.40 | $7.00 | $2.90 | Not supported |
+| dreamina-seedance-2-0-260128 | $4.30 | $4.30 | $4.70 | $2.40 | Not supported |
+| dreamina-seedance-2-0-fast-260128 | $3.30 | $3.30 | Not supported | Not supported | Not supported |
+| dreamina-seedance-2-0-mini-260615 | $2.10 | $2.10 | Not supported | Not supported | Not supported |
 
 # Image generation models · Pricing
-| Model ID | Input image | Output image > P is the total pixel count of a single output image. |
-| dola-seedream-5-0-pro-260628 | * First image: Free * From the second image: $0.003 > Pricing varies by image generation scenario. | * Single-image generation: * P ≤ 2.61 million (1.5K or lower): $0.045 * P > 2.61 million (higher than 1.5K): $0.09 * Layer decomposition: * P ≤ 2.61 million (1.5K or lower): $0.0225 * P > 2.61 million (higher than 1.5K): $0.045 |
+| Model ID | Input image | Output image |
+| dola-seedream-5-5-261028 | $0.008 | 921,600 ≤ P ≤ 1536² × 1.05² (2,601,123.84): $0.020 1536² × 1.05² (2,601,123.84) < P ≤ 2048² × 1.05² (4,624,220.16): $0.035 2048² × 1.05² (4,624,220.16) < P ≤ 2880² (8,294,400): $0.079 |
+| dola-seedream-5-0-pro-260628 | First image: Free From the second image: $0.003 > Pricing varies by image generation scenario. | Single-image generation: * P ≤ 2.61 million (1.5K or lower): $0.045 * P > 2.61 million (higher than 1.5K): $0.09 Layer decomposition: * P ≤ 2.61 million (1.5K or lower): $0.0225 * P > 2.61 million (higher than 1.5K): $0.045 |
 | dola-seedream-5-0-flash-260915 | Free | $0.018 |
 | seedream-5-0-lite-260128 | Free | $0.035 |
 | seedream-4-5-251128 | Free | $0.04 |
 | seedream-4-0-250828 | Free | $0.03 |
 
-# billing example · Dreamina Seedance 2.0 series · Input without video
+# billing example · Dreamina-Seedance-2.6 series · Input without video
 | Resolution | 480p | 720p | 1080p | 4K |
 | Aspect ratio | 16:9 | 16:9 | 16:9 | 16:9 |
 | Output video duration (seconds) | 5 | 5 | 5 | 5 |
-| Dreamina Seedance 2.0 | * $0.35 per video * $0.07 per second | * $0.76 per video * $0.15 per second | * $1.87 per video * $0.37 per second | * $3.89 per video * $0.78 per second |
-| Dreamina Seedance 2.0 Fast | * $0.28 per video * $0.06 per second | * $0.60 per video * $0.12 per second | Not supported | Not supported |
-| Dreamina Seedance 2.0 Mini | * $0.18 per video * $0.04 per second | * $0.38 per video * $0.08 per second | Not supported | Not supported |
+| Dreamina-Seedance-2.6 | Not supported | $1.264 per video $0.253 per second | $3.110 per video $0.622 per second | $5.054 per video $1.011 per second |
+| Dreamina-Seedance-2.6-flash | $0.250 per video $0.050 per second | $0.508 per video $0.102 per second | $1.021 per video $0.204 per second | Not supported |
 
-# billing example · Dreamina Seedance 2.0 series · Input with video
+# billing example · Dreamina-Seedance-2.6 series · Input with video
+| Resolution | 480p | 720p | 1080p | 4K |
+| Aspect ratio | 16:9 | 16:9 | 16:9 | 16:9 |
+| Input duration (seconds) | 2-30 | 2-30 | 2-30 | 2-30 |
+| Output duration (seconds) | 5 | 5 | 5 | 5 |
+| Dreamina-Seedance-2.6 | Not supported | $1.361-$5.292 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $3.368-$13.098 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $5.599-$21.773 Lowest price: 2-4 seconds input Highest price: 30 seconds input |
+| Dreamina-Seedance-2.6-flash | $0.277-$1.076 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $0.544-$2.117 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $1.094-$4.253 Lowest price: 2-4 seconds input Highest price: 30 seconds input | Not supported |
+
+# billing example · Dreamina-Seedance-2.5 series · Input without video
+| Resolution | 480p | 720p | 1080p | 4K |
+| Aspect ratio | 16:9 | 16:9 | 16:9 | 16:9 |
+| Output video duration (seconds) | 5 | 5 | 5 | 5 |
+| Dreamina-Seedance-2.5 | $0.514 per video $0.103 per second | $1.156 per video $0.231 per second | $2.843 per video $0.569 per second | $4.568 per video $0.914 per second |
+| Dreamina-Seedance-2.5-flash | $0.34 per video $0.07 per second | $0.76 per video $0.15 per second | Not supported | Not supported |
+
+# billing example · Dreamina-Seedance-2.5 series · Input with video
+| Resolution | 480p | 720p | 1080p | 4K |
+| Aspect ratio | 16:9 | 16:9 | 16:9 | 16:9 |
+| Input duration (seconds) | 2-30 | 2-30 | 2-30 | 2-30 |
+| Output duration (seconds) | 5 | 5 | 5 | 5 |
+| Dreamina-Seedance-2.5 | $0.553-$2.152 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $1.244-$4.838 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $3.062-$11.907 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $5.074-$19.732 Lowest price: 2-4 seconds input Highest price: 30 seconds input |
+| Dreamina-Seedance-2.5-flash | $0.37-$1.45 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $0.84-$3.25 Lowest price: 2-4 seconds input Highest price: 30 seconds input | Not supported | Not supported |
+
+# billing example · Dreamina-Seedance-2.0 series · Input without video
+| Resolution | 480p | 720p | 1080p | 4K |
+| Aspect ratio | 16:9 | 16:9 | 16:9 | 16:9 |
+| Output video duration (seconds) | 5 | 5 | 5 | 5 |
+| Dreamina-Seedance-2.0 | $0.35 per video $0.07 per second | $0.76 per video $0.15 per second | $1.87 per video $0.37 per second | $3.89 per video $0.78 per second |
+| Dreamina-Seedance-2.0-fast | $0.28 per video $0.06 per second | $0.60 per video $0.12 per second | Not supported | Not supported |
+| Dreamina-Seedance-2.0-mini | $0.18 per video $0.04 per second | $0.38 per video $0.08 per second | Not supported | Not supported |
+
+# billing example · Dreamina-Seedance-2.0 series · Input with video
 | Resolution | 480p | 720p | 1080p | 4K |
 | Aspect ratio | 16:9 | 16:9 | 16:9 | 16:9 |
 | Input duration (seconds) | 2-15 | 2-15 | 2-15 | 2-15 |
 | Output duration (seconds) | 5 | 5 | 5 | 5 |
-| Dreamina Seedance 2.0 | $0.39-$0.86 * Lowest price: 2-4 seconds input * Highest price: 15 seconds input | $0.84-$1.86 * Lowest price: 2-4 seconds input * Highest price: 15 seconds input | $2.06-$4.57 * Lowest price: 2-4 seconds input * Highest price: 15 seconds input | $4.20-$9.33 * Lowest price: 2-4 seconds input * Highest price: 15 seconds input |
-| Dreamina Seedance 2.0 Fast | $0.30-$0.66 * Lowest price: 2-4 seconds input * Highest price: 15 seconds input | $0.64-$1.43 * Lowest price: 2-4 seconds input * Highest price: 15 seconds input | Not supported | Not supported |
-| Dreamina Seedance 2.0 Mini | $0.19-$0.42 * Lowest price: 2-4 seconds input * Highest price: 15 seconds input | $0.41-$0.91 * Lowest price: 2-4 seconds input * Highest price: 15 seconds input | Not supported | Not supported |
+| Dreamina-Seedance-2.0 | $0.39-$0.86 Lowest price: 2-4 seconds input Highest price: 15 seconds input | $0.84-$1.86 Lowest price: 2-4 seconds input Highest price: 15 seconds input | $2.06-$4.57 Lowest price: 2-4 seconds input Highest price: 15 seconds input | $4.20-$9.33 Lowest price: 2-4 seconds input Highest price: 15 seconds input |
+| Dreamina-Seedance-2.0-fast | $0.30-$0.66 Lowest price: 2-4 seconds input Highest price: 15 seconds input | $0.64-$1.43 Lowest price: 2-4 seconds input Highest price: 15 seconds input | Not supported | Not supported |
+| Dreamina-Seedance-2.0-mini | $0.19-$0.42 Lowest price: 2-4 seconds input Highest price: 15 seconds input | $0.41-$0.91 Lowest price: 2-4 seconds input Highest price: 15 seconds input | Not supported | Not supported |
 
-# billing example · Seedance 1.0 Pro
+# billing example · Seedance-1.0-pro
 | Resolution | Ratio | Long side × short side (px) | Frame rate (frame/s) | Duration (seconds) | Usage (tokens) | Price |
 | 480p | 16:9 | 864×480 | 24 | 5 | 48600 | $0.12 |
 |  | 16:9 | 864×480 | 24 | 10 | 97000 | $0.24 |
@@ -62,7 +105,7 @@
 |  | 21:9 | 2176×928 | 24 | 5 | 236640 | $0.59 |
 |  | 21:9 | 2176×928 | 24 | 10 | 473280 | $1.18 |
 
-# billing example · Seedance 1.0 Pro Fast
+# billing example · Seedance-1.0-pro-fast
 | Resolution | Ratio | Long side × short side (px) | Frame rate (frame/s) | Duration (seconds) | Usage (tokens) | Price |
 | 480p | 16:9 | 864×480 | 24 | 5 | 48600 | $0.05 |
 |  | 16:9 | 864×480 | 24 | 10 | 97000 | $0.10 |

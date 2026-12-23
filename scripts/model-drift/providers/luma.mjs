@@ -4,9 +4,11 @@
 // one page per endpoint our adapters call (the two creates and the poll), plus
 // llms.txt as the page index.
 // The reference now points to a separate, newer "Luma Agents API"
-// (docs.agents.lumalabs.ai, its own base URL and keys; uni-1, ray-3.2) that
-// our adapters do not call — its model table is an index source, so a lineup
-// change there shows up as a changed snapshot rather than as ids.
+// (docs.agents.lumalabs.ai, its own base URL and keys; uni-1, uni-1-max,
+// ray-3.2) that our adapters do not call: it prices in credits only, and says of
+// their dollar value "Do not assume a default rate." (2026-12-23), so litegen
+// could not bill it. Its model table is an index source, so a lineup change
+// there shows up as a changed snapshot rather than as ids.
 // Mapping mirrors litegen-core/src/providers/image/luma.rs and
 // video/luma.rs `resolve_model` (luma/dream-machine is an alias: it sends ray-2).
 import { markdownExcerpt, openapiModelIds, openapiExcerpt } from '../extract.mjs';

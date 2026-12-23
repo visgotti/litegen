@@ -3,6 +3,9 @@ image/2-1/multi-image-to-image
 image/3-0-omni/elements
 image/3-0-omni/image-generation
 image/3-0-omni/image-omni
+image/4-0/elements
+image/4-0/image-generation
+image/4-0/long-image-generation
 image/common/outpainting
 image/common/subject-completion
 image/o1/elements
@@ -30,6 +33,9 @@ video/4-0/image-to-video
 video/4-0/text-to-video
 video/4-0/video-omni
 video/4-0/voice-customization
+video/4-5-preview/draft-to-video
+video/4-5-preview/image-to-video
+video/4-5-preview/text-to-video
 video/audio-generation/text-to-audio
 video/audio-generation/video-to-audio
 video/avatar

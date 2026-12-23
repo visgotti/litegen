@@ -1,4 +1,5 @@
 # model values
+v7
 v6-max
 c1
 v6
@@ -11,85 +12,168 @@ v5.5
 v5.6
 
 # request property descriptions
-
+model: Video generation model: v7, v6-max, c1, v6, v3.5, v4, v4.5, v5, v5-fast, v5.5, v5.6. Use the exact lowercase value.
+prompt: Describe the video to generate.
+duration: Output duration in seconds. V7: 1–60. V6 Max/C1/V6: 1–15. Standard durations: V5.6/V5.5: 5, 8, or 10 (only 5 or 8 at 1080p); V5/V5 Fast: 5 or 8; V3.5/V4/V4.5: 5 or 8 (only 5 at 1080p).
+quality: Output resolution. V7: 480p, 720p, 1080p, 2k (lowercase). Other listed models: 360p, 540p, 720p, 1080p under the standard settings documented here.
+aspect_ratio: Output aspect ratio. V7/V6 Max/C1/V6: 16:9, 9:16, 4:3, 3:4, 1:1, 2:3, 3:2, 21:9. Other listed models: 16:9, 9:16, 4:3, 3:4, 1:1.
+seed: Random seed; 0 selects a random seed.
+webhook_id: ID of a Webhook configured in the same account, not a callback URL. Omit when polling task status.
+generate_audio_switch: Set true to generate audio on v7, v6-max, c1, v6, v5.6 or v5.5. For other models and templates, omit this field or use false. This switch does not control template soundtracks.
+generate_multi_clip_switch: Set true for multiple clips on v6-max, v6 or v5.5. For c1 and v7, describe shots in the prompt. For other models, omit this field or use false. Omit it for templates or use false.
+template_id: ID of an active video template for text-to-video. Omit for standard generation. Not supported by v7 or v6-max.
+sound_effect_switch: Enable sound effects (default: false). For template requests, availability depends on the template.
+sound_effect_content: Optional when sound_effect_switch is true. Without a template, the limit is 2,048 characters after trimming leading and trailing whitespace. A built-in template soundtrack takes priority.
+lip_sync_switch: Enable lip sync (default: false). When true, provide both TTS fields below.
+lip_sync_tts_content: Required for lip sync. Enter 1–120 characters after trimming leading and trailing whitespace. Internal spaces count.
+lip_sync_tts_speaker_id: Required for lip sync. Pass a valid speaker ID from Get TTS Speaker List as a string.
 
 {
   "POST /openapi/v2/video/text/generate (application/json)": {
-    "oneOf": [
+    "additionalProperties": false,
+    "allOf": [
       {
-        "properties": {
-          "aspect_ratio": {
-            "enum": [
-              "16:9",
-              "9:16",
-              "4:3",
-              "3:4",
-              "1:1",
-              "2:3",
-              "3:2",
-              "21:9"
-            ],
-            "type": "string"
-          },
-          "duration": {
-            "maximum": 15,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "generate_audio_switch": {
-            "default": false,
-            "type": "boolean"
-          },
-          "generate_multi_clip_switch": {
-            "default": false,
-            "type": "boolean"
-          },
-          "model": {
-            "enum": [
-              "v6-max",
-              "c1",
-              "v6",
-              "v3.5",
-              "v4",
-              "v4.5",
-              "v5",
-              "v5-fast",
-              "v5.5",
-              "v5.6"
-            ],
-            "type": "string"
-          },
-          "prompt": {
-            "maxLength": 5000,
-            "type": "string"
-          },
-          "quality": {
-            "enum": [
-              "360p",
-              "540p",
-              "720p",
-              "1080p"
-            ],
-            "type": "string"
-          },
-          "seed": {
-            "maximum": 2147483647,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "webhook_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "model",
-          "prompt",
-          "duration",
-          "quality",
-          "aspect_ratio"
-        ],
-        "type": "object"
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
       }
-    ]
+    ],
+    "properties": {
+      "aspect_ratio": {
+        "enum": [
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "1:1",
+          "2:3",
+          "3:2",
+          "21:9"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "type": "integer"
+      },
+      "generate_audio_switch": {
+        "type": "boolean"
+      },
+      "generate_multi_clip_switch": {
+        "type": "boolean"
+      },
+      "lip_sync_switch": {
+        "type": "boolean"
+      },
+      "lip_sync_tts_content": {
+        "type": "string"
+      },
+      "lip_sync_tts_speaker_id": {
+        "type": "string"
+      },
+      "model": {
+        "enum": [
+          "v7",
+          "v6-max",
+          "c1",
+          "v6",
+          "v3.5",
+          "v4",
+          "v4.5",
+          "v5",
+          "v5-fast",
+          "v5.5",
+          "v5.6"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "quality": {
+        "type": "string"
+      },
+      "seed": {
+        "maximum": 2147483647,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "sound_effect_content": {
+        "type": "string"
+      },
+      "sound_effect_switch": {
+        "type": "boolean"
+      },
+      "template_id": {
+        "format": "int64",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "webhook_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "model",
+      "prompt",
+      "duration",
+      "quality",
+      "aspect_ratio"
+    ],
+    "type": "object"
   }
 }

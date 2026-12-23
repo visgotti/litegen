@@ -281,15 +281,15 @@ models:
     tags: [text-to-image, quality]
 
   # ─── Edits (PixelGenie 3D doc §4) ──────────────────────────────────────────
-  # @see https://developer.ideogram.ai/v2/api-reference/images/precise-edit/ideogram-4-5.md
-  #   (2026-10-30): "POST https://api.ideogram.ai/v2/image/precise-edit/ideogram-4-5
-  #   / Content-Type: multipart/form-data"; image (required; "pixels the edit
-  #   did not meaningfully change are copied exactly from it"), mask ("Black
-  #   marks the area to edit and white the area to keep"), context_window
-  #   (`y_min,x_min,y_max,x_max`, ends exclusive; "measure at least 256px on
-  #   each side … have an aspect ratio between 1:6 and 6:1"), quality
-  #   (very_low | low | medium | high, default medium), seed (0–2147483647).
-  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json
+  # POST https://api.ideogram.ai/v2/image/precise-edit/{model}, multipart:
+  # `image` ("The output always matches this image's width and height, and
+  # pixels the edit did not meaningfully change are copied exactly from it."),
+  # `mask` ("Black marks the area to edit and white the area to keep"),
+  # `context_window` (`y_min,x_min,y_max,x_max`: "The maximum edges are
+  # exclusive"; at least 256 px a side, between 1:6 and 6:1),
+  # `reference_images`, `quality` (very_low | low | medium | high, default
+  # medium), `seed` (0–2147483647), `enable_copyright_detection`.
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
   - id: ideogram/ideogram-4-5-precise-edit
     provider: ideogram
     media_type: image
@@ -346,7 +346,9 @@ models:
         init: { required: true, min_count: 1, max_count: 1 }
         mask: { required: false, min_count: 0, max_count: 1, convention: black_edits }
         reference: { required: false, min_count: 0, max_count: 4 }
-    extra_allowlist: []
+    extra_allowlist: [enable_copyright_detection]
+    extra_params:
+      enable_copyright_detection: { kind: bool }
     tags: [image-to-image, inpainting, region-edit]
 
   # Ideogram 4.5 (v2 only): POST /v2/image/generate/ideogram-4-5, multipart:
@@ -358,10 +360,17 @@ models:
   # refuses both), size, background (transparent | opaque | auto), quality
   # ("Defaults to `medium` with source images and `high` without. `very_low`
   # … requires source images" — refused without one), seed, num_images
-  # (litegen asks for one), enable_copyright_detection, async (litegen waits)
-  # and webhook_url (litegen fires its own).
-  # @see https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-5.md (2026-11-03)
-  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-11-03)
+  # (litegen asks for one), enable_copyright_detection and webhook_url (litegen
+  # fires its own).
+  #
+  # 4.5 and 4.6, with their Precise Edit and Remix, go with `async` and are
+  # polled at GET /v2/generations/{generation_id}: "A synchronous request waits
+  # up to 265 seconds for its result. When the wait runs out, the request
+  # returns an error with status `503`, but only your wait ends: the generation
+  # keeps running and is billed when it completes."
+  # @see https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-5.md (2026-12-23)
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  # @see https://developer.ideogram.ai/v2/ideogram-api/errors.md (2026-12-23)
   - id: ideogram/ideogram-4-5
     provider: ideogram
     media_type: image
@@ -386,8 +395,7 @@ models:
         - { when: { quality: high, references: '*' }, usd: 0.22 }
         - { when: { quality: very_low }, usd: 0.008 }
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
-    # `prompt`: "minLength: 1", "maxLength: 10000".
-    # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (/v2/image/generate/ideogram-4-5, 2026-11-09)
+    # `prompt`: minLength 1, maxLength 10000 (/v2/image/generate/ideogram-4-5 in the v2 spec, 2026-12-23).
     prompt: { required: true, max_length: 10000 }
     params:
       # No default: Ideogram's differs by mode (high without images, medium
@@ -428,19 +436,543 @@ models:
       enable_copyright_detection: { kind: bool }
     tags: [text-to-image, image-to-image, inpainting]
 
+  # ─── Ideogram 4.6 (v2 only) ────────────────────────────────────────────────
+  # POST /v2/image/generate/ideogram-4-6, 4.5's multipart fields with wider
+  # limits: `images` "Optional source images to edit (max 5, max 25MB each;
+  # JPEG, PNG, or WEBP). The first image is the one being edited; any others are
+  # extra references."; `mask` "Black marks the area to edit and white the area
+  # to keep", "A masked request can include at most three other source images.
+  # With a mask, the output is always the first source image's own size, so
+  # `size` cannot be set." (the adapter refuses both); `quality` "Defaults to
+  # `medium`. `very_low` is the fastest and cheapest, and renders up to 2K
+  # (2048x2048 total pixels)."
+  # @see https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-6.md (2026-12-23)
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  - id: ideogram/ideogram-4-6
+    provider: ideogram
+    media_type: image
+    display_name: Ideogram 4.6
+    description: Ideogram 4.6, Ideogram's newest model — text-to-image and editing with up to five source images and an optional mask, at 1K to 4K.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-6
+    # Ideogram's price catalog (US$ micros), "Billed per generated image, by
+    # rendering speed and output size. Generate has its own rates when the
+    # request includes source images (image to image).", "Output over 2048x2048
+    # pixels is billed at the 4K rate.": Ideogram 4.6 Generate Very Low 8000
+    # ($0.008), Low 30000 ($0.03), Medium 60000 ($0.06), High 100000 ($0.10) at
+    # 1K and 2K alike; at 4K Low 60000 ($0.06), Medium 120000 ($0.12), High
+    # 200000 ($0.20). With source images High is 220000 ($0.22), and at 4K
+    # Medium 200000 ($0.20) and High 600000 ($0.60); the rest are the same. The
+    # default request (medium, 2K) is $0.06.
+    # A masked edit keeps its source's size, so one over 2048x2048 pixels bills
+    # at Ideogram's 4K rate and litegen's quote, which can't see that size, at 2K.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 0.06
+      variable_pricing:
+        - { when: { quality: very_low }, usd: 0.008 }
+        - { when: { quality: low }, usd: 0.03 }
+        - { when: { quality: high }, usd: 0.10 }
+        - { when: { quality: high, references: '*' }, usd: 0.22 }
+        - { when: { quality: low, resolution: 4K }, usd: 0.06 }
+        - { when: { quality: medium, resolution: 4K }, usd: 0.12 }
+        - { when: { quality: medium, resolution: 4K, references: '*' }, usd: 0.20 }
+        - { when: { quality: high, resolution: 4K }, usd: 0.20 }
+        - { when: { quality: high, resolution: 4K, references: '*' }, usd: 0.60 }
+        # An exact size over 2048x2048 (4,194,304 pixels).
+        - { when: { quality: low, size: '*', megapixels: { gt: 4.194304 } }, usd: 0.06 }
+        - { when: { quality: medium, size: '*', megapixels: { gt: 4.194304 } }, usd: 0.12 }
+        - { when: { quality: medium, size: '*', megapixels: { gt: 4.194304 }, references: '*' }, usd: 0.20 }
+        - { when: { quality: high, size: '*', megapixels: { gt: 4.194304 } }, usd: 0.20 }
+        - { when: { quality: high, size: '*', megapixels: { gt: 4.194304 }, references: '*' }, usd: 0.60 }
+    capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
+    # `prompt`: minLength 1, maxLength 10000.
+    prompt: { required: true, max_length: 10000 }
+    params:
+      quality:
+        kind: string
+        enum_values: [very_low, low, medium, high]
+        default: medium
+        label: Quality
+        description: Rendering quality, which sets Ideogram's price with the output size; very_low renders up to 2K.
+      # `size` "auto_2k" and "auto_4k" "also pick the aspect ratio from the
+      # prompt, but always render it at 2K or 4K."; "auto" "renders it at the
+      # default resolution, currently 2K". Sent as `size`; an exact size is
+      # the other way to choose, so the adapter refuses both together.
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      resolution:
+        kind: string
+        enum_values: ["2K", "4K"]
+        default: "2K"
+        label: Resolution
+        description: The output tier, in a shape Ideogram picks from the prompt or the source images; an exact size replaces it.
+      background: { kind: string, enum_values: [transparent, opaque] }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      # A region is drawn as the mask (black edits), as on every mask-taking row.
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+      # "An exact size must have both sides a multiple of 32 and at least 256px,
+      # no side longer than 8192px, a total of at most 4096x4096 pixels, and an
+      # aspect ratio of at most 6:1. At `very_low` quality the total is at most
+      # 2048x2048 pixels and no side may be longer than 4608px." (the adapter
+      # holds very_low to its own limits).
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      size: { kind: size, mode: freeform, min_width: 256, max_width: 8192, min_height: 256, max_height: 8192, multiple_of: 32, max_pixels: 16777216, max_aspect: 6.0 }
+    ref_inputs:
+      max_total: 6
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: images, reference: images, mask: mask } }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 4 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: black_edits }
+    extra_allowlist: [magic_prompt, enable_copyright_detection]
+    extra_params:
+      # `MagicPromptMode` auto | on | off, and a boolean (drift snapshot ideogram/openapi-v2.txt).
+      magic_prompt: { kind: string, enum_values: ["auto", "on", "off"] }
+      enable_copyright_detection: { kind: bool }
+    tags: [text-to-image, image-to-image, inpainting]
+
+  # POST /v2/image/precise-edit/ideogram-4-6: 4.5's Precise Edit on 4.6, up to
+  # 4096x4096 pixels in one edit.
+  # @see https://developer.ideogram.ai/v2/api-reference/images/precise-edit/ideogram-4-6.md (2026-12-23)
+  - id: ideogram/ideogram-4-6-precise-edit
+    provider: ideogram
+    media_type: image
+    display_name: Ideogram 4.6 Precise Edit
+    description: >-
+      Edits part of an image with Ideogram 4.6, keeping its size: a region
+      becomes Ideogram's own box (`context_window`, at least 256 px a side
+      within 1:6–6:1 — litegen enlarges a smaller one and sends the exact area
+      as the mask), and a mask goes in Ideogram's black-edits convention.
+      Pixels the edit did not meaningfully change come back exactly.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/precise-edit/ideogram-4-6
+    # Ideogram's price catalog (US$ micros), "Precise Edit edits a source image
+    # at its own size.": Ideogram 4.6 Precise Edit Very Low 8000 ($0.008), Low
+    # 30000 ($0.03), Medium 60000 ($0.06), High 220000 ($0.22) up to 2K; at 4K
+    # Low 60000 ($0.06), Medium 200000 ($0.20), High 600000 ($0.60). "The price
+    # also depends on the size of the image you send: an image over 2048x2048
+    # pixels is billed at the 4K price, except at `very_low`." The quote can't
+    # see the image's size, so litegen bills the 2K price for a larger one too.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+    pricing:
+      base_cost_usd: 0.06
+      variable_pricing:
+        - { when: { quality: very_low }, usd: 0.008 }
+        - { when: { quality: low }, usd: 0.03 }
+        - { when: { quality: high }, usd: 0.22 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    prompt: { required: true, max_length: 10000 }
+    # "pixels the edit did not meaningfully change are copied exactly from it"
+    preserves_unmasked: exact
+    params:
+      quality:
+        kind: string
+        enum_values: [very_low, low, medium, high]
+        default: medium
+        label: Quality
+        description: Sets Ideogram's price; high renders several candidates and keeps the best.
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      # `context_window` "must lie inside the image, measure at least 256px on
+      # each side, have an aspect ratio between 1:6 and 6:1, and cover no more
+      # than 16777216 pixels."
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      region:
+        kind: region
+        input: box
+        min_window_px: 256
+        max_aspect: 6.0
+        label: Region
+        description: The rectangle to edit, as Ideogram's context_window.
+    # `reference_images` "Optional images to guide the edit (max 4, max 50MB
+    # each; JPEG, PNG, or WEBP). They are never edited themselves; only `image`
+    # is.", "A request with a `mask` can include at most three, because the mask
+    # takes up one reference slot.": the image plus 4 shared slots is 5 in all;
+    # the adapter refuses 4 references beside a mask it drew from a region.
+    # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: image, mask: mask, reference: reference_images } }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: black_edits }
+        reference: { required: false, min_count: 0, max_count: 4 }
+    extra_allowlist: [enable_copyright_detection]
+    extra_params:
+      enable_copyright_detection: { kind: bool }
+    tags: [image-to-image, inpainting, region-edit]
+
+  # ─── Remix (v2): a new image from an old one ───────────────────────────────
+  # POST /v2/image/remix/{model}, multipart: `image` "The image to transform.",
+  # `reference_images` "Optional reference images to upload (max 4; JPEG, PNG,
+  # or WEBP).", `image_weight` "How closely the result should follow the source
+  # image, from 1 to 100. When omitted the server chooses a value from your
+  # prompt, which is the usual case." (litegen's `strength`, the other way
+  # round), `quality` low | medium | high (default high), `size`. "It is always
+  # read as an editing instruction, so there is no `magic_prompt` option.", and
+  # no seed. Remix of Ideogram 4.0, 3.0 and 2.x, which 4.5 and 4.6 supersede,
+  # isn't carried.
+  # @see https://developer.ideogram.ai/v2/api-reference/images/remix/ideogram-4-6.md (2026-12-23)
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  - id: ideogram/ideogram-4-6-remix
+    provider: ideogram
+    media_type: image
+    display_name: Ideogram 4.6 Remix
+    description: Ideogram 4.6 Remix — transforms an image from a prompt, as close to it or as far as `strength` says, with up to four reference images; 2K or 4K.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/remix/ideogram-4-6
+    # Ideogram's price catalog (US$ micros), "Remix has its own rates when the
+    # request includes reference images.": Ideogram 4.6 Remix Low 30000
+    # ($0.03), Medium 60000 ($0.06), High 100000 ($0.10) at 1K and 2K; at 4K
+    # 60000 ($0.06), 120000 ($0.12), 200000 ($0.20). With reference images High
+    # is 220000 ($0.22), and at 4K Medium 200000 ($0.20) and High 600000
+    # ($0.60). The default request (high, 2K) is $0.10.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 0.10
+      variable_pricing:
+        - { when: { references.reference: '*' }, usd: 0.22 }
+        - { when: { quality: low }, usd: 0.03 }
+        - { when: { quality: medium }, usd: 0.06 }
+        - { when: { quality: low, resolution: 4K }, usd: 0.06 }
+        - { when: { quality: medium, resolution: 4K }, usd: 0.12 }
+        - { when: { quality: medium, resolution: 4K, references.reference: '*' }, usd: 0.20 }
+        - { when: { quality: high, resolution: 4K }, usd: 0.20 }
+        - { when: { quality: high, resolution: 4K, references.reference: '*' }, usd: 0.60 }
+        # An exact size over 2048x2048 (4,194,304 pixels).
+        - { when: { quality: low, size: '*', megapixels: { gt: 4.194304 } }, usd: 0.06 }
+        - { when: { quality: medium, size: '*', megapixels: { gt: 4.194304 } }, usd: 0.12 }
+        - { when: { quality: medium, size: '*', megapixels: { gt: 4.194304 }, references.reference: '*' }, usd: 0.20 }
+        - { when: { quality: high, size: '*', megapixels: { gt: 4.194304 } }, usd: 0.20 }
+        - { when: { quality: high, size: '*', megapixels: { gt: 4.194304 }, references.reference: '*' }, usd: 0.60 }
+    capabilities: { image_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      quality: { kind: string, enum_values: [low, medium, high], default: high }
+      strength:
+        kind: float
+        min: 0.0
+        max: 1.0
+        label: Strength
+        description: "How far the result may move from the image: 0 stays closest. Sent as Ideogram's image_weight, 100 down to 1; left out, Ideogram picks one from the prompt."
+      # `size` "source" "(the default) keeps the source image's shape at 2K",
+      # "source_4k" "keeps it at 4K."; an exact size is the other way to choose.
+      resolution: { kind: string, enum_values: ["2K", "4K"], default: "2K", label: Resolution, description: "The output tier, in the image's own shape; an exact size replaces it." }
+      # "An exact size must have sides that are multiples of 32 and at least
+      # 256px, at most 4096x4096 total pixels, and a ratio up to 6:1; one whose
+      # aspect ratio differs from the source's cannot be combined with
+      # `image_weight`." (Ideogram refuses that mix with a 400, unbilled.)
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      size: { kind: size, mode: freeform, min_width: 256, max_width: 8192, min_height: 256, max_height: 8192, multiple_of: 32, max_pixels: 16777216, max_aspect: 6.0 }
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: image, reference: reference_images } }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 4 }
+    extra_allowlist: [enable_copyright_detection]
+    extra_params:
+      enable_copyright_detection: { kind: bool }
+    tags: [image-to-image]
+
+  - id: ideogram/ideogram-4-5-remix
+    provider: ideogram
+    media_type: image
+    display_name: Ideogram 4.5 Remix
+    description: Ideogram 4.5 Remix — transforms an image from a prompt, as close to it or as far as `strength` says, with up to four reference images.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/remix/ideogram-4-5
+    # Ideogram's price catalog (US$ micros): Ideogram 4.5 Remix Low 30000
+    # ($0.03), Medium 60000 ($0.06), High 100000 ($0.10), and High "with
+    # reference images" 220000 ($0.22); 1K and 2K alike. The default is high.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 0.10
+      variable_pricing:
+        - { when: { references.reference: '*' }, usd: 0.22 }
+        - { when: { quality: low }, usd: 0.03 }
+        - { when: { quality: medium }, usd: 0.06 }
+    capabilities: { image_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      quality: { kind: string, enum_values: [low, medium, high], default: high }
+      strength:
+        kind: float
+        min: 0.0
+        max: 1.0
+        label: Strength
+        description: "How far the result may move from the image: 0 stays closest. Sent as Ideogram's image_weight, 100 down to 1; left out, Ideogram picks one from the prompt."
+      # "An exact size must be a supported Ideogram 4.5 size (for example
+      # 2048x2048 or 1440x2560), and one whose aspect ratio differs from the
+      # source's cannot be combined with `image_weight`."; left out, "source"
+      # "keeps the source image's shape at the closest supported Ideogram 4.5
+      # size." The sizes are 4.5's presets, as on ideogram/ideogram-4-5.
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      size:
+        kind: size
+        mode: enum
+        values: [[2048,2048],[1440,2880],[2880,1440],[1664,2496],[2496,1664],[1792,2240],[2240,1792],[1440,2560],[2560,1440],[1600,2560],[2560,1600],[1728,2304],[2304,1728],[1152,2944],[2944,1152],[1248,3328],[3328,1248],[1280,3072],[3072,1280],[1024,3072],[3072,1024],[1024,1024],[896,1120],[1120,896],[864,1152],[1152,864],[832,1248],[1248,832],[800,1280],[1280,800],[512,1536],[1536,512]]
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: image, reference: reference_images } }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 4 }
+    extra_allowlist: [enable_copyright_detection]
+    extra_params:
+      enable_copyright_detection: { kind: bool }
+    tags: [image-to-image]
+
+  # ─── Transparent output (v2, JSON) ─────────────────────────────────────────
+  # POST /v2/image/generate/ideogram-4-transparent and …/ideogram-3-transparent:
+  # "Generate images on a transparent background with Ideogram 4.0, delivered as
+  # PNGs with alpha." `rendering_speed` turbo | default | quality is litegen's
+  # `quality` here, so each is one row.
+  # @see https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-transparent.md (2026-12-23)
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  - id: ideogram/ideogram-4-transparent
+    provider: ideogram
+    media_type: image
+    display_name: Ideogram 4.0 Transparent
+    description: Ideogram 4.0 on a transparent background — text-to-image for stickers, icons and print designs, at 1K to 4K.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-transparent
+    # Ideogram's price catalog (US$ micros): Ideogram 4.0 Transparent Turbo
+    # 30000 ($0.03), Default 60000 ($0.06), Quality 100000 ($0.10) at 1K and 2K;
+    # at 4K 190000 ($0.19), 220000 ($0.22), 260000 ($0.26). 8K (350000 to
+    # 420000) is past litegen's scale of tiers, so it isn't offered.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 0.06
+      variable_pricing:
+        - { when: { quality: turbo }, usd: 0.03 }
+        - { when: { quality: quality }, usd: 0.10 }
+        - { when: { resolution: 4K }, usd: 0.22 }
+        - { when: { quality: turbo, resolution: 4K }, usd: 0.19 }
+        - { when: { quality: quality, resolution: 4K }, usd: 0.26 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      quality: { kind: string, enum_values: [turbo, default, quality], default: default, label: Rendering speed, description: Turbo is fastest and cheapest (Ideogram's rendering_speed). }
+      # `output_resolution` 1k | 2k | 4k | 8k, "Defaults to 1k."; "Tiers above
+      # 2k are produced by upscaling after generation."
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
+      # IdeogramV4AspectRatio, sent as "16x9"; left out it is "auto", a shape
+      # picked from the prompt.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:4", "1:3", "1:2", "9:16", "10:16", "2:3", "3:4", "4:5", "1:1", "5:4", "4:3", "3:2", "16:10", "16:9", "2:1", "3:1", "4:1"]
+      background: { kind: string, enum_values: [transparent], default: transparent, label: Background, description: Always transparent on this model. }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    extra_allowlist: [magic_prompt, enable_copyright_detection]
+    extra_params:
+      magic_prompt: { kind: string, enum_values: ["auto", "on", "off"] }
+      enable_copyright_detection: { kind: bool }
+    tags: [text-to-image, transparent]
+
+  - id: ideogram/ideogram-3-transparent
+    provider: ideogram
+    media_type: image
+    display_name: Ideogram 3.0 Transparent
+    description: Ideogram 3.0 on a transparent background — text-to-image, with an optional 2x or 4x enlargement in the same call.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-3-transparent
+    # Ideogram's price catalog (US$ micros): Ideogram 3.0 Transparent Turbo
+    # 40000 ($0.04), Default 70000 ($0.07), Quality 100000 ($0.10); with a 2X
+    # upscale 160000, 190000, 220000 ($0.12 more), with 4X 200000, 230000,
+    # 260000 ($0.16 more).
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 0.07
+      variable_pricing:
+        - { when: { quality: turbo }, usd: 0.04 }
+        - { when: { quality: quality }, usd: 0.10 }
+        - { when: { extra.upscale_factor: x2 }, add_usd: 0.12 }
+        - { when: { extra.upscale_factor: x4 }, add_usd: 0.16 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      quality: { kind: string, enum_values: [turbo, default, quality], default: default, label: Rendering speed, description: Turbo is fastest and cheapest (Ideogram's rendering_speed). }
+      negative_prompt: { kind: string, max_length: 10000 }
+      # IdeogramV3AspectRatio, sent as "16x9"; "Omitting the field is not
+      # `auto`: it uses `1x1`."
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "16:9", "9:16", "3:2", "2:3", "4:3", "3:4", "4:5", "5:4", "16:10", "10:16", "3:1", "1:3", "2:1", "1:2"]
+        default: "1:1"
+      background: { kind: string, enum_values: [transparent], default: transparent, label: Background, description: Always transparent on this model. }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    extra_allowlist: [upscale_factor, magic_prompt, enable_copyright_detection]
+    extra_params:
+      # `upscale_factor` "Optional enhancement factor applied after generation. `x1` (the default) delivers the base render."
+      upscale_factor: { kind: string, enum_values: ["x1", "x2", "x4"] }
+      magic_prompt: { kind: string, enum_values: ["auto", "on", "off"] }
+      enable_copyright_detection: { kind: bool }
+    tags: [text-to-image, transparent]
+
+  # ─── Vectors (v2, SVG) ─────────────────────────────────────────────────────
+  # Ideogram Vector 1, asynchronous: POST /v2/svg/generate/ideogram-vector-1
+  # ("Generates SVG artwork from a prompt and optional image references.") and
+  # POST /v2/svg/vectorize/ideogram-vector-1 ("Converts an image to SVG
+  # asynchronously.") answer a generation_id; litegen polls GET
+  # /v2/generations/{generation_id} for the `svg.generation`.
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  - id: ideogram/ideogram-vector-1
+    provider: ideogram
+    media_type: image
+    display_name: Ideogram Vector 1
+    description: Ideogram Vector 1 — SVG artwork from a prompt, with up to five image references.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/vectors/generate-svg
+    # Ideogram's price catalog (US$ micros), "Prices per generated SVG, by
+    # quality.": Low 130000 ($0.13), Medium 160000 ($0.16), High 200000 ($0.20);
+    # "Image references to SVG, high quality. Billed per generated SVG." 320000
+    # ($0.32), low and medium the same as from text. The default is medium.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 0.16
+      variable_pricing:
+        - { when: { quality: low }, usd: 0.13 }
+        - { when: { quality: high }, usd: 0.20 }
+        - { when: { quality: high, references: '*' }, usd: 0.32 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true, max_length: 9500 }
+    params:
+      quality: { kind: string, enum_values: [low, medium, high], default: medium }
+      # IdeogramV4AspectRatio, sent as "16x9"; left out it is "auto".
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:4", "1:3", "1:2", "9:16", "10:16", "2:3", "3:4", "4:5", "1:1", "5:4", "4:3", "3:2", "16:10", "16:9", "2:1", "3:1", "4:1"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    # "SVG artwork from a prompt and up to 5 image references"; "The first image
+    # is the primary source; any others are additional references."
+    # @see https://developer.ideogram.ai/v2/ideogram-api/models.md (2026-12-23)
+    # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: images, reference: images } }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 4 }
+    extra_allowlist: [use_gradient]
+    extra_params:
+      # `use_gradient` "Whether the SVG may fill shapes with gradients. When false, every shape is one flat color."
+      use_gradient: { kind: bool, default: true }
+    tags: [text-to-image, image-to-image, vector]
+
+  - id: ideogram/ideogram-vector-1-vectorize
+    provider: ideogram
+    media_type: image
+    display_name: Ideogram Vectorizer
+    description: Ideogram's Vectorizer — turns a raster image into an SVG.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/vectors/image-to-svg
+    # "Convert an image to SVG. Simple and default modes have the same price per
+    # image.": 100000 US$ micros ($0.10).
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing: { base_cost_usd: 0.10 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params: {}
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: image } }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [mode, shape_density, color_variety, use_gradient]
+    extra_params:
+      # `mode` "Simple uses fewer shapes; detailed preserves fine detail; auto chooses the level of detail that best suits the image."
+      mode: { kind: string, enum_values: ["simple", "detailed", "auto"], default: "auto" }
+      # "from 1 (simplest, fewest shapes) to 16 (finest, most shapes)", default 14; "from 1 (fewest colors) to 8 (most colors)", default 7.
+      shape_density: { kind: float, min: 1.0, max: 16.0, default: 14.0 }
+      color_variety: { kind: float, min: 1.0, max: 8.0, default: 7.0 }
+      use_gradient: { kind: bool, default: true }
+    tags: [image-to-image, vector]
+
+  # ─── Backgrounds (v2) ──────────────────────────────────────────────────────
+  # POST /v2/image/remove-background/ideogram-1: "Remove the background from an
+  # image and return the foreground as a transparent PNG.", answered directly.
+  # `private` "Whether to keep the result out of the public gallery. When
+  # omitted, defaults to your plan's setting, or public if your plan has none.":
+  # litegen always sends true.
+  # @see https://developer.ideogram.ai/v2/api-reference/images/remove-background/ideogram-1.md (2026-12-23)
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  - id: ideogram/remove-background
+    provider: ideogram
+    media_type: image
+    display_name: Ideogram Remove Background
+    description: Ideogram's Remove Background — one image in, the subject on a transparent background out.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/remove-background/ideogram-1
+    # Ideogram's price catalog (US$ micros): "Remove the background from an
+    # image." 10000 ($0.01).
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing: { base_cost_usd: 0.01 }
+    capabilities: { background_removal: true }
+    prompt: { required: false, max_length: 0 }
+    params: {}
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: image } }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [background-removal]
+
+  # POST /v2/image/replace-background/ideogram-3: "Replace the background of an
+  # image from a text prompt with Ideogram 3.0, keeping the automatically
+  # detected foreground subject; no mask is needed.", asynchronous (a
+  # generation_id, polled). `prompt` maxLength 4000; `rendering_speed` turbo |
+  # default | quality is litegen's `quality`; `private` always goes out true.
+  # Not carried: replace-background with Ideogram 4.5 (a photo of the setting
+  # instead of a prompt; no price of its own is published) and with GPT Image 2
+  # (billed by OpenAI's tokens).
+  # @see https://developer.ideogram.ai/v2/api-reference/images/replace-background/ideogram-3.md (2026-12-23)
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  - id: ideogram/ideogram-3-replace-background
+    provider: ideogram
+    media_type: image
+    task: background_swap
+    display_name: Ideogram 3.0 Replace Background
+    description: Ideogram 3.0's Replace Background — keeps the subject it finds and draws a new background from the prompt.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/replace-background/ideogram-3
+    # "All Ideogram 3.0 endpoints use the selected model rate."; "Remove or
+    # replace the background and keep the subject. Same rate as generation.":
+    # Turbo 30000 US$ micros ($0.03), Default 60000 ($0.06), Quality 90000
+    # ($0.09).
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 0.06
+      variable_pricing:
+        - { when: { quality: turbo }, usd: 0.03 }
+        - { when: { quality: quality }, usd: 0.09 }
+    capabilities: { image_to_image: true }
+    prompt: { required: true, max_length: 4000 }
+    params:
+      quality: { kind: string, enum_values: [turbo, default, quality], default: default, label: Rendering speed, description: Turbo is fastest and cheapest (Ideogram's rendering_speed). }
+    # "The longer side must be at most 3 times the shorter side; wider aspect
+    # ratios are rejected with a 400."
+    # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: image } }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [image-to-image, background-swap]
+
   # ── Models Ideogram resells on v2 ───────────────────────────────────────────
-  # Carried as Ideogram routes beside google/* (the user, 2026-11-04: "like how
-  # litellm can still use openrouter"): POST /v2/image/generate/{model}
-  # (multipart, synchronous by default), answered in the same `data[]` shape as
-  # Ideogram 4.5. Fields: prompt ("passed to the model as written"), images
-  # ("max 10, max 25MB each; JPEG, PNG, or WEBP"; the edited one first),
-  # aspect_ratio, resolution_tier, num_images (litegen sends 1). Not async
-  # or webhook_url. No seed: the request body is prompt, images, aspect_ratio,
-  # resolution_tier, num_images, async, webhook_url; `seed` is a response field
-  # only ("seed (integer, required) — Random seed", under "## Response").
-  # @see https://developer.ideogram.ai/v2/api-reference/images/generate/nano-banana-2.md (2026-11-16)
-  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-11-16)
-  # @see https://ideogram.ai/api/usage-pricing/catalog (2026-11-09)
+  # Carried as Ideogram routes beside google/* and bytedance/* (the hub-route
+  # policy, 2026-11-04): POST /v2/image/generate/{model} (multipart, synchronous
+  # by default), answered in the same `data[]` shape as Ideogram 4.5. Nano
+  # Banana's fields: `prompt` ("It is passed to the model as written."),
+  # `images` (the edited one first), `aspect_ratio`, `resolution_tier`,
+  # `num_images` (litegen sends 1). Not `async` or `webhook_url`; there is no
+  # seed. The spec takes 14 images and the models page says "with up to 10
+  # source images": the stricter one holds.
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  # @see https://developer.ideogram.ai/v2/ideogram-api/models.md (2026-12-23)
   - id: ideogram/nano-banana-2
     provider: ideogram
     media_type: image
@@ -505,6 +1037,106 @@ models:
     extra_allowlist: []
     tags: [text-to-image, image-to-image]
 
+  # Nano Banana 2.1, Nano Banana 2's request with its own prices, which the
+  # catalog's `entries` publish (its page lists only 2 and Pro).
+  # @see https://developer.ideogram.ai/v2/api-reference/images/generate/nano-banana-2-1.md (2026-12-23)
+  - id: ideogram/nano-banana-2-1
+    provider: ideogram
+    media_type: image
+    display_name: Nano Banana 2.1 (Ideogram)
+    description: Google's Nano Banana 2.1 (Gemini) through Ideogram — text-to-image and edits from up to 10 images, 1K to 4K.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/generate/nano-banana-2-1
+    # Ideogram's price catalog, `entries` (US$): "nano_banana_2_1_generation"
+    # 0.0336 at 1K, 0.0504 at 2K, 0.0756 at 4K.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 0.0336
+      variable_pricing:
+        - { when: { resolution: 2K }, usd: 0.0504 }
+        - { when: { resolution: 4K }, usd: 0.0756 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    # As on ideogram/nano-banana-2: Gemini's 8000 characters, under Ideogram's 10000.
+    prompt: { required: true, max_length: 8000 }
+    params:
+      # "Output aspect ratios Nano Banana 2.1 serves. `auto` lets the model
+      # choose the shape; an edit keeps its source image's shape." (unset is auto)
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16", "21:9", "4:1", "1:4", "8:1", "1:8"]
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: images, reference: images } }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 9 }
+    extra_allowlist: []
+    tags: [text-to-image, image-to-image]
+
+  # ByteDance's Seedream 5.5 (`POST /v2/image/generate/seedream-5-5`,
+  # multipart): `prompt` "up to 3000 characters", `images` "Optional reference
+  # images to edit (max 10, max 25MB each; JPEG, PNG, or WEBP).", then
+  # `aspect_ratio` and `resolution_tier`, or one exact `resolution` "Cannot be
+  # combined with `aspect_ratio` or `resolution_tier`." (the adapter refuses
+  # both), and `background`. No seed.
+  # @see https://developer.ideogram.ai/v2/api-reference/images/generate/seedream-5-5.md (2026-12-23)
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  - id: ideogram/seedream-5-5
+    provider: ideogram
+    media_type: image
+    display_name: Seedream 5.5 (Ideogram)
+    description: ByteDance's Seedream 5.5 through Ideogram — text-to-image and edits from up to 10 images, 1K to 2K, with an optional transparent background.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/images/generate/seedream-5-5
+    # Ideogram's price catalog, `entries` (US$): "seedream_5_5_generation"
+    # 0.02 an image "up_to_2_61_mp", 0.035 "above_2_61_mp", and 0.008 more for
+    # each of its "input_images" (0 to 10). The default request (2K, no input
+    # image) is $0.035.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 0.035
+      variable_pricing:
+        - { when: { resolution: 1K }, usd: 0.02 }
+        - { when: { resolution: 1.5K }, usd: 0.02 }
+        - { when: { size: '*', megapixels: { lte: 2.61 } }, usd: 0.02 }
+        - { when: { references: 1 }, add_usd: 0.008 }
+        - { when: { references: 2 }, add_usd: 0.016 }
+        - { when: { references: 3 }, add_usd: 0.024 }
+        - { when: { references: 4 }, add_usd: 0.032 }
+        - { when: { references: 5 }, add_usd: 0.04 }
+        - { when: { references: 6 }, add_usd: 0.048 }
+        - { when: { references: 7 }, add_usd: 0.056 }
+        - { when: { references: 8 }, add_usd: 0.064 }
+        - { when: { references: 9 }, add_usd: 0.072 }
+        - { when: { references: 10 }, add_usd: 0.08 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true, max_length: 3000 }
+    params:
+      # Any W:H "up to 16:1 either way"; these are the usual ones (an exact
+      # size takes the rest). Unset it is 1:1 from text, and on an edit litegen
+      # asks for auto: "an edit follows its reference images".
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16", "2:1", "1:2", "21:9", "9:21"]
+      # `resolution_tier` "The image is sized at roughly 1024x1024, 1536x1536 or 2048x2048 pixels of area in the requested aspect ratio. Defaults to 2K."
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K"], default: "2K" }
+      background: { kind: string, enum_values: [transparent, opaque] }
+      # "Each side is between 256 and 16383 pixels, total pixels are between
+      # 0.92 MP and 4.62 MP, and the long:short ratio is at most 16:1."
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      size: { kind: size, mode: freeform, min_width: 256, max_width: 16383, min_height: 256, max_height: 16383, min_pixels: 921600, max_pixels: 4620000, max_aspect: 16.0 }
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: multipart, field_map: { init: images, reference: images } }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 9 }
+    extra_allowlist: []
+    tags: [text-to-image, image-to-image]
+
   # P-Image on Ideogram v2 (`POST /v2/image/generate/p-image-ideogram`, JSON),
   # Ideogram's budget tier: prompt (maxLength 10000), quality (very_low, low,
   # medium, high, very_high; "Defaults to `medium`"), resolution "1k" | "2k"
@@ -555,56 +1187,60 @@ models:
 
   # ─── Video, resold on v2 ─────────────────────────────────────────────────
   # The video models Ideogram resells, carried as Ideogram routes (the hub-
-  # route policy, 2026-11-04), through video/ideogram.rs. Each has
-  # `POST /v2/video/generate/{model}-text-to-video` (JSON), `…-image-to-video`
-  # ("Upload the first frame as `image`, and optionally a final frame as
-  # `end_image`, using `multipart/form-data`") and, but Kling, `…-reference-
-  # to-video` (`reference_images`, multipart). Each answers {generation_id,
-  # created}; `GET /v2/generations/{generation_id}` says pending | completed |
-  # failed, and a completed one's data[] holds a `video.generation` with "The
-  # direct link to the generated video". Frames and references go to
-  # different endpoints, so they aren't mixed; `reference_audios` and
-  # `webhook_url` are not sent. Prices: "Billed per second of output at the
-  # provider's list rate" (US$ micros in the catalog). Not carried: Kling 4.0
-  # (`POST /v2/video/generate/kling-4`, one multipart endpoint for every mode,
-  # in the v2 spec as of 2026-11-16; video/ideogram.rs routes only
-  # `{model}-{mode}-to-video`) and the Seedance 2.0 video edit (no endpoint
-  # documented).
-  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-11-10)
-  # @see https://ideogram.ai/api/usage-pricing/catalog (2026-11-10)
+  # route policy, 2026-11-04), through video/ideogram.rs. "Each model has one
+  # endpoint, `POST /v2/video/generate/{model}`. What the request does follows
+  # from the inputs you send": a prompt alone; a first frame as `image` with
+  # an optional final one as `end_image`; or `reference_images` (the images as
+  # multipart/form-data). "Frames and references can't be combined in one
+  # request, except on `kling-4`." Each answers a `generation_id`; `GET
+  # /v2/generations/{generation_id}` says pending | completed | failed, and a
+  # completed one's data[] holds a `video.generation` with "The direct link to
+  # the generated video." `reference_audios`, reference videos (by Ideogram
+  # asset id) and `webhook_url` are not sent. Prices: "Billed per second of
+  # output video at the provider's list rate." (US$ micros in the catalog; it
+  # still names the endpoints of before 2026-12, one a mode).
+  # Not carried, for want of a published price: Kling 4.5 Preview, Seedance 2.6
+  # and 2.5 Flash, Muse Video 2, Gemini Omni Flash 1.2, Happy Wan and P-Video 2
+  # Pro. Nor Seedance 2.0's edit of a stored video.
+  # @see https://developer.ideogram.ai/v2/ideogram-api/video.md (2026-12-23)
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
   - id: ideogram/kling-3-standard
     provider: ideogram
     media_type: video
     display_name: Kling 3.0 Standard (Ideogram)
     description: Kling's 3.0 Standard through Ideogram — text-to-video or first/last-frame image-to-video, 3–15 s at 1080p, with optional audio.
-    docs_url: https://developer.ideogram.ai/v2/api-reference/video/generate/kling-3-standard-text-to-video
-    # "Kling 3.0 Standard … Audio costs 1.5 times the silent rate": "1080p |
-    # silent 84000 | audio 126000" US$ micros a second. The default request
-    # (5 s, silent) is 5 × $0.084 = $0.42.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/video/generate/kling-3-standard
+    # "Kling 3.0 Standard": "Text to video and image to video. Audio costs 1.5
+    # times the silent rate.", 84000 US$ micros a second "Without audio" and
+    # 126000 "With audio". The default request (5 s, silent) is 5 × $0.084 =
+    # $0.42.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
     pricing:
       base_cost_usd: 0.42
       variable_pricing:
         - { per_second_usd: 0.084 }
         - { when: { audio: true }, per_second_usd: 0.126 }
     capabilities: { text_to_video: true, image_to_video: true }
-    # prompt "minLength: 1, maxLength: 2000" (both endpoints).
+    # `prompt` minLength 1, maxLength 2000.
     prompt: { required: true, max_length: 2000 }
     params:
-      # duration "minimum: 3, maximum: 15"; "Defaults to 5 seconds when omitted".
+      # `duration` minimum 3, maximum 15: "Defaults to 5 seconds when omitted."
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
       duration_seconds: { kind: int, min: 3, max: 15, default: 5 }
-      # generate_audio "default: false".
+      # generate_audio, off by default.
       audio: { kind: bool, default: false }
       negative_prompt: { kind: string, max_length: 2000 }
-      # Text-to-video's aspect_ratio "16x9" | "9x16" | "1x1" (default 16x9),
-      # sent as Ideogram spells it; image-to-video has none (the frame sets it).
+      # `aspect_ratio` "16x9" | "9x16" | "1x1" (default 16x9), sent as Ideogram
+      # spells it.
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["16:9", "9:16", "1:1"]
         default: "16:9"
-        # kling-3-standard-image-to-video's form: cfg_scale, duration, end_image,
-        # generate_audio, image, negative_prompt, prompt, shot_type, webhook_url —
-        # no aspect_ratio, so a frame sets the shape (E5).
-        # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-11-11)
+        # "With frames, Seedance 2.5, Kling v3 Standard and MiniMax H3 take the
+        # shape from the first frame and refuse a set ratio" (E5): none is sent
+        # beside one.
+        # @see https://developer.ideogram.ai/v2/ideogram-api/video.md (2026-12-23)
         frames_set_shape: without_references
     ref_inputs:
       max_total: 2
@@ -612,9 +1248,11 @@ models:
       provider_format: { form: multipart, field_map: { first_frame: image, last_frame: end_image } }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame needs a first: "`image` is required" (ideogram.rs refuses `end_image` alone).
+        # "An end image needs a first frame." (ideogram.rs refuses `end_image` alone)
+        # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     # shot_type "customize" | "intelligent"; cfg_scale "from 0 to 1" (a string).
+    # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
     extra_allowlist: [shot_type, cfg_scale]
     extra_params:
       # From the comment above (cfg_scale is a string).
@@ -622,16 +1260,67 @@ models:
       cfg_scale: { kind: string }
     tags: [text-to-video, image-to-video]
 
+  # Kling 4.0 (`POST /v2/video/generate/kling-4`): `frames` "Images for the
+  # video to pass through, in timeline order", of which litegen sends the
+  # first and the last ("The first opens the video and, with two or more, the
+  # last closes it."); `reference_images` beside them, which the prompt names
+  # [Image1], [Image2]. "Frames and reference images share one limit of 10
+  # images. Each image must be at least 300 px on each side, with a
+  # width-to-height ratio between 1:2.5 and 2.5:1. A request outside these
+  # limits is rejected with a 400 before it is charged." Frames in between
+  # (they carry no times) and reference videos are not offered.
+  # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+  - id: ideogram/kling-4
+    provider: ideogram
+    media_type: video
+    display_name: Kling 4.0 (Ideogram)
+    description: Kling 4.0 through Ideogram — text-to-video, first/last-frame image-to-video, and up to 10 reference images beside them; 3–30 s, 720p or 1080p, always with sound.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/video/generate/kling-4
+    # "Kling 4.0": "Every video has sound."; 157000 US$ micros a second at 720p
+    # and 235000 at 1080p "Without a reference video". The default request
+    # (1080p, 10 s) is 10 × $0.235 = $2.35.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
+    pricing:
+      base_cost_usd: 2.35
+      variable_pricing:
+        - { per_second_usd: 0.235 }
+        - { when: { resolution: 720p }, per_second_usd: 0.157 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # `prompt` minLength 1, maxLength 11000.
+    prompt: { required: true, max_length: 11000 }
+    params:
+      # `duration` minimum 3, maximum 30, default 10.
+      duration_seconds: { kind: int, min: 3, max: 30, default: 10 }
+      resolution: { kind: string, enum_values: [720p, 1080p], default: 1080p }
+      # "Defaults to the ratio nearest the first frame's shape, or 16x9 without
+      # a first frame.": sent only when asked, with a frame too.
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9", "9:16", "1:1", "21:9"]
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: multipart, field_map: { first_frame: frames, last_frame: frames, reference: reference_images } }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # `frames` opens on its first image, so a last one needs a first (ideogram.rs refuses it alone).
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        reference: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video, reference-to-video]
+
   - id: ideogram/minimax-h3
     provider: ideogram
     media_type: video
     display_name: MiniMax H3 (Ideogram)
     description: MiniMax's Hailuo 3 (H3) through Ideogram — text-to-video, first/last-frame image-to-video, or up to 9 reference images; 5–15 s, 480P to 4K, with audio.
-    docs_url: https://developer.ideogram.ai/v2/api-reference/video/generate/minimax-h3-text-to-video
-    # "MiniMax Hailuo 3": "480P | 50000", "768P | 80000", "2K | 130000", "4K
-    # | 160000" US$ micros a second; reference to video: "The first five
-    # reference images are free; each one after that adds US $0.04". The
-    # default request (2K, 5 s) is 5 × $0.13 = $0.65.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/video/generate/minimax-h3
+    # "MiniMax Hailuo 3" (US$ micros a second): 50000 at 480P, 80000 at 768P,
+    # 130000 at 2K, 160000 at 4K; "The first five reference images are free;
+    # each one after that adds US $0.04." The default request (2K, 5 s) is 5 ×
+    # $0.13 = $0.65.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
     pricing:
       base_cost_usd: 0.65
       variable_pricing:
@@ -646,41 +1335,42 @@ models:
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 2000 }
     params:
-      # duration "minimum: 5, maximum: 15, default: 5".
+      # `duration` minimum 5, maximum 15, default 5.
       duration_seconds: { kind: int, min: 5, max: 15, default: 5 }
-      # resolution "480P" | "768P" | "2K" | "4K", "default: 2K", every mode
-      # ("`480P` and `768P` are generated natively; `2K` and `4K` are upscaled").
+      # `resolution` "480P" | "768P" | "2K" | "4K", default 2K: "`480P` and
+      # `768P` are generated natively; `2K` and `4K` are upscaled from a `768P`
+      # result."
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
       resolution: { kind: string, enum_values: [480P, 768P, 2K, 4K], default: 2K }
-      # aspect_ratio on text and reference to video ("21x9" … "9x16", default
-      # 16x9); image-to-video has none (the frame sets it).
+      # `aspect_ratio` "21x9" … "9x16", default 16x9.
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
         default: "16:9"
-        # minimax-h3-image-to-video's form: duration, end_image, image, prompt,
-        # resolution, webhook_url — no aspect_ratio, so a frame sets the shape
-        # (E5); frames and references go to different endpoints.
-        # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-11-11)
+        # The first frame sets the shape and a set ratio is refused, as on ideogram/kling-3-standard (E5).
         frames_set_shape: without_references
-    # reference_images: no stated maximum; 9, MiniMax's own cap (minimax/MiniMax-H3).
+    # "up to 9 reference images, 3 reference videos and 3 `reference_audios` to guide the video"
+    # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
     ref_inputs:
       max_total: 9
       default_role: first_frame
       provider_format: { form: multipart, field_map: { first_frame: image, last_frame: end_image, reference: reference_images } }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame needs a first: "`image` is required" (ideogram.rs refuses `end_image` alone).
+        # A last frame needs a first, as on ideogram/kling-3-standard.
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
-        # Frames or references, not both: they go to different endpoints (image-to-video, reference-to-video), so a
-        # mix is refused before it is quoted (ideogram.rs refuses it too: "frames and reference images go to
-        # different endpoints: send one or the other").
+        # "A first frame cannot be combined with references.": the mix is
+        # refused before it is quoted (ideogram.rs refuses it too).
+        # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
         reference: { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
-    # prompt_expansion_mode "disabled" | "fast" | "balanced" | "quality": on
-    # reference to video only (refused on the other two).
+    # prompt_expansion_mode disabled | fast | balanced (the default) | quality:
+    # "How much the model may rewrite the prompt before generating.", with any
+    # input since 2026-12 (on reference to video only before).
+    # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
     extra_allowlist: [prompt_expansion_mode]
     extra_params:
       # From the comment above.
-      prompt_expansion_mode: { kind: string, enum_values: ["disabled", "fast", "balanced", "quality"] }
+      prompt_expansion_mode: { kind: string, enum_values: ["disabled", "fast", "balanced", "quality"], default: "balanced" }
     tags: [text-to-video, image-to-video, reference-to-video]
 
   - id: ideogram/seedance-2
@@ -688,36 +1378,43 @@ models:
     media_type: video
     display_name: Seedance 2.0 (Ideogram)
     description: ByteDance's Seedance 2.0 through Ideogram — text-to-video, first/last-frame image-to-video, or up to 9 reference images; 4–15 s, 480p or 720p, with optional audio.
-    docs_url: https://developer.ideogram.ai/v2/api-reference/video/generate/seedance-2-text-to-video
-    # "Seedance 2.0 … Audio adds nothing unless listed": "480p | 70000", "720p
-    # | 160000" US$ micros a second, reference images at the same rates. The
-    # default request (720p, 5 s) is 5 × $0.16 = $0.80.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/video/generate/seedance-2
+    # "Seedance 2.0" (US$ micros a second; "Audio adds nothing unless listed."):
+    # 70000 at 480p, 160000 at 720p, with "Reference images only" at the same
+    # rates. The default request (720p, 5 s) is 5 × $0.16 = $0.80.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
     pricing:
       base_cost_usd: 0.8
       variable_pricing:
         - { per_second_usd: 0.16 }
         - { when: { resolution: 480p }, per_second_usd: 0.07 }
     capabilities: { text_to_video: true, image_to_video: true }
+    # `prompt` maxLength 2000 in the spec; video.md says 30,000 characters, and
+    # the stricter one holds.
     prompt: { required: true, max_length: 2000 }
     params:
-      # duration "minimum: 4, maximum: 15"; "When omitted, the model picks the
-      # best duration" — litegen sends one (5 s unless asked), so the price is known.
+      # `duration` minimum 4, maximum 15: "When omitted, the model picks the
+      # best duration for the prompt" — litegen sends one (5 s unless asked),
+      # so the price is known.
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
       duration_seconds: { kind: int, min: 4, max: 15, default: 5 }
       audio: { kind: bool, default: false }
       resolution: { kind: string, enum_values: [480p, 720p], default: 720p }
-      # aspect_ratio in every mode, default "auto" ("lets the model choose"):
-      # sent only when asked.
+      # `aspect_ratio`, default auto, which "lets the model choose the most
+      # suitable ratio from the prompt": sent only when asked, with a frame too.
+      # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
-    # reference_images: no stated maximum; 9, ByteDance's own cap for Seedance 2.0.
+    # "up to 9 reference images, 3 reference videos and 3 `reference_audios` to guide the video"
+    # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23)
     ref_inputs:
       max_total: 9
       default_role: first_frame
       provider_format: { form: multipart, field_map: { first_frame: image, last_frame: end_image, reference: reference_images } }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame needs a first: "`image` is required" (ideogram.rs refuses `end_image` alone).
+        # A last frame needs a first, as on ideogram/kling-3-standard.
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         # Frames or references, not both, as on ideogram/minimax-h3 (ideogram.rs refuses the mix too).
         reference: { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
@@ -729,10 +1426,11 @@ models:
     media_type: video
     display_name: Seedance 2.5 (Ideogram)
     description: ByteDance's Seedance 2.5 through Ideogram — text-to-video, first/last-frame image-to-video, or up to 9 reference images; 4–30 s, 480p to 1080p, with optional audio.
-    docs_url: https://developer.ideogram.ai/v2/api-reference/video/generate/seedance-2-5-text-to-video
-    # "Seedance 2.5": "480p | 103000", "720p | 231000", "1080p | 614000" US$
-    # micros a second, reference images at the same rates. The default request
-    # (720p, 5 s) is 5 × $0.231 = $1.155.
+    docs_url: https://developer.ideogram.ai/v2/api-reference/video/generate/seedance-2-5
+    # "Seedance 2.5" (US$ micros a second): 103000 at 480p, 231000 at 720p,
+    # 614000 at 1080p, with "Reference images only" at the same rates. The
+    # default request (720p, 5 s) is 5 × $0.231 = $1.155.
+    # @see https://ideogram.ai/api/usage-pricing/catalog (2026-12-23)
     pricing:
       base_cost_usd: 1.155
       variable_pricing:
@@ -744,24 +1442,24 @@ models:
     params:
       duration_seconds: { kind: int, min: 4, max: 30, default: 5 }
       audio: { kind: bool, default: false }
+      # The spec's enum has a 4k too, with no price in the catalog, so it isn't offered.
       resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 720p }
-      # aspect_ratio on text and reference to video (default "auto", sent only
-      # when asked); image-to-video has none (the frame sets it).
+      # `aspect_ratio`, default auto: sent only when asked.
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
-        # seedance-2-5-image-to-video's form: duration, end_image,
-        # generate_audio, image, prompt, resolution, webhook_url — no
-        # aspect_ratio, so a frame sets the shape (E5).
-        # @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-11-11)
+        # The first frame sets the shape and a set ratio is refused, as on ideogram/kling-3-standard (E5).
         frames_set_shape: without_references
+    # The models page says "up to 9 reference images", the spec 30: the
+    # stricter one holds.
+    # @see https://developer.ideogram.ai/v2/ideogram-api/models.md (2026-12-23)
     ref_inputs:
       max_total: 9
       default_role: first_frame
       provider_format: { form: multipart, field_map: { first_frame: image, last_frame: end_image, reference: reference_images } }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-        # A last frame needs a first: "`image` is required" (ideogram.rs refuses `end_image` alone).
+        # A last frame needs a first, as on ideogram/kling-3-standard.
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         # Frames or references, not both, as on ideogram/minimax-h3 (ideogram.rs refuses the mix too).
         reference: { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }

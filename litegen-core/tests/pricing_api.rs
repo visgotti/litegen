@@ -190,13 +190,15 @@ async fn a_text_to_video_request_with_no_prompt_is_refused_before_it_is_quoted_o
 const LAST_FRAME_NEEDS_A_FIRST: &[(&str, bool, &str)] = &[
     ("bytedance", true, "bytedance.rs: \"needs a first_frame to go with a last_frame\" (\"Two image_url objects must be provided\")"),
     ("fal", true, "fal.rs `route`: \"a last frame needs a first frame\""),
-    ("ideogram", true, "ideogram.rs: \"a last frame needs a first frame (`image` is required)\""),
+    ("ideogram", true, "ideogram.rs: \"a last frame needs a first frame\" (\"An end image needs a first frame.\")"),
     ("kling", true, "kling.rs: \"last-frame-only video is not supported\""),
     ("pixverse", true, "pixverse.rs: \"a last_frame needs a first_frame\" (transition needs first_frame_img and last_frame_img)"),
+    ("replicate", true, "FLUX 3 on Replicate, by position: \"One image opens the clip\", \"Two images start and end it.\""),
     ("runway", true, "runway.rs `resold_request`: \"a last frame needs a first frame\" (Veo: \"does not support generating with only a last frame\")"),
     ("tokenhub", true, "tokenhub.rs, every body: \"a last_frame needs a first_frame\""),
     ("vidu", true, "vidu.rs: \"needs a first_frame to go with a last_frame\" (img2video takes its image as the first frame)"),
     ("bedrock", false, "Ray 2 on Bedrock: \"start (frame0) and/or end (frame1) keyframes\""),
+    ("bfl", false, "FLUX 3's `[seconds, image]` pairs: \"each image becomes the frame at that second\", so a last frame alone is one pair at the end"),
     ("luma", false, "Luma's keyframes: frame0 and frame1, each optional"),
     ("minimax", false, "MiniMax first-last-frame: \"required: - model - last_frame_image\"; V2 (H3): \"Image-to-video, last frame: `text` + 1 `image_url` (`role=last_frame`).\""),
     ("mock", false, "the mock adapter makes either"),
@@ -211,7 +213,7 @@ const LAST_FRAME_NEEDS_A_FIRST: &[(&str, bool, &str)] = &[
 #[tokio::test]
 async fn a_last_frame_without_a_first_is_refused_before_it_is_quoted_or_reserved() {
     use base64::Engine;
-    let configured = ["bytedance", "fal", "ideogram", "kling", "pixverse", "runway", "tokenhub", "vidu", "luma", "minimax"];
+    let configured = ["bytedance", "fal", "ideogram", "kling", "pixverse", "replicate", "runway", "tokenhub", "vidu", "luma", "minimax"];
     let dir = tempfile::tempdir().unwrap().keep();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in configured {
@@ -460,10 +462,6 @@ async fn a_rule_of_the_endpoint_the_images_choose_is_refused_at_the_quote_in_its
             json!({ "model": "fal/flux-3-video", "prompt": prompt, "reference_images": [keyframe(0.0), keyframe(0.01)] }),
             "fal/flux-3-video: two keyframes fall on frame 0 at 24 fps".to_string(),
         ),
-        (
-            json!({ "model": "ideogram/minimax-h3", "prompt": prompt, "extra": { "prompt_expansion_mode": "fast" } }),
-            "ideogram/minimax-h3: `prompt_expansion_mode` is taken by reference-to-video only (attach reference images)".to_string(),
-        ),
     ];
     let quoted = [
         json!({ "model": "vidu/vidu2.0", "prompt": prompt, "duration_seconds": 8, "resolution": "720p", "reference_images": [image("first_frame")] }),
@@ -471,7 +469,8 @@ async fn a_rule_of_the_endpoint_the_images_choose_is_refused_at_the_quote_in_its
         json!({ "model": "fal/flux-3-video", "prompt": prompt, "resolution": "1080p", "reference_images": [image("first_frame"), image("last_frame")] }),
         json!({ "model": "fal/flux-3-video", "prompt": prompt, "resolution": "1440p", "reference_images": [image("first_frame")] }),
         json!({ "model": "fal/flux-3-video", "prompt": prompt, "reference_images": [keyframe(0.0), keyframe(0.5)] }),
-        json!({ "model": "ideogram/minimax-h3", "prompt": prompt, "extra": { "prompt_expansion_mode": "fast" }, "reference_images": [image("reference")] }),
+        // Taken with any input since Ideogram gave each model one endpoint (2026-12-23).
+        json!({ "model": "ideogram/minimax-h3", "prompt": prompt, "extra": { "prompt_expansion_mode": "fast" } }),
     ];
     let mut wrong = Vec::new();
     for (body, words) in &refused {
@@ -499,14 +498,14 @@ async fn a_rule_of_the_endpoint_the_images_choose_is_refused_at_the_quote_in_its
 /// catalog can't say (two fields, or a field and the images) is refused at
 /// the quote in the adapter's words, and the generation refuses it before
 /// it reserves, one case per rule family: TokenHub's Seedream (a tier or a
-/// size, "不可混用"), Hy-Image 3.5 (a size, or a tier and/or ratio) and Kling
-/// image v3 (no negative prompt with an image), Kling's own, Hunyuan image
-/// (four sizes, and no seed, with an image), Ideogram 4.5 (`very_low` needs
+/// size, "不可混用"), Hy-Image 3.5 (a size, or a tier and/or ratio; an editing
+/// mode only with an image) and Kling image v3 (no negative prompt with an
+/// image), Kling's own, Ideogram 4.5 (`very_low` needs
 /// an image; no size with a mask), Runway (`very_low` and `edit` need an
-/// image; Bria FIBO Edit's ratio needs two), Stability (inpaint needs a mask
-/// or a region, search-and-replace a `mask_prompt`), fal's FLUX Fill (a
-/// mask or a region) and BFL's FLUX 3 Image (at most 4,194,304 pixels with
-/// an image). The Playground quotes before it generates, so each
+/// image; Bria FIBO Edit's ratio needs two), fal's FLUX Fill (a mask or a
+/// region) and BFL's FLUX 3 Image (at most 4,194,304 pixels with an image)
+/// and FLUX 3.1 Image (at most 9 images beside a mask, or a region drawn as
+/// one). The Playground quotes before it generates, so each
 /// used to be quoted, then refused at submit. A request that meets the rule
 /// is still quoted, a region standing for the mask it is drawn into.
 #[tokio::test]
@@ -514,7 +513,7 @@ async fn an_image_rule_the_catalog_cant_say_is_refused_at_the_quote_in_its_words
     use base64::Engine;
     let dir = tempfile::tempdir().unwrap().keep();
     let (app, db) = harness::app_with(&dir, |cfg| {
-        for v in ["tokenhub", "kling", "hunyuan", "ideogram", "runway", "stability", "fal", "bfl"] {
+        for v in ["tokenhub", "kling", "ideogram", "runway", "fal", "bfl", "replicate"] {
             cfg.providers.insert(v.to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
         }
     })
@@ -541,12 +540,12 @@ async fn an_image_rule_the_catalog_cant_say_is_refused_at_the_quote_in_its_words
             "kling/kling-v3: a negative_prompt cannot go with a reference image",
         ),
         (
-            json!({ "model": "hunyuan/hunyuan-image", "prompt": prompt, "size": "1280x720", "reference_images": [image("init")] }),
-            "hunyuan-image: with a reference image the size is 768x768, 768x1024, 1024x768 or 1024x1024, not 1280x720",
+            json!({ "model": "tokenhub/hy-image-v3.5", "prompt": prompt, "extra": { "generation_mode": "single_local_edit" } }),
+            "tokenhub/hy-image-v3.5: generation_mode single_local_edit works on an image you send",
         ),
         (
-            json!({ "model": "hunyuan/hunyuan-image", "prompt": prompt, "seed": 7, "reference_images": [image("init")] }),
-            "hunyuan-image: a seed has no effect with a reference image (Tencent keeps prompt expansion on)",
+            json!({ "model": "tokenhub/hy-image-v3.5", "prompt": prompt, "extra": { "generation_mode": "single_realistic" }, "reference_images": [image("init")] }),
+            "tokenhub/hy-image-v3.5: generation_mode single_realistic makes an image from text alone",
         ),
         (
             json!({ "model": "ideogram/ideogram-4-5", "prompt": prompt, "quality": "very_low" }),
@@ -569,14 +568,6 @@ async fn an_image_rule_the_catalog_cant_say_is_refused_at_the_quote_in_its_words
             "runway/bria_fibo_edit_1_5 keeps a single image's framing: an aspect_ratio needs at least 2 images",
         ),
         (
-            json!({ "model": "stability/inpaint", "prompt": prompt, "reference_images": [image("init")] }),
-            "'stability/inpaint' edits a masked area: send a mask or a region",
-        ),
-        (
-            json!({ "model": "stability/search-and-replace", "prompt": prompt, "reference_images": [image("init")] }),
-            "search-and-replace needs `mask_prompt`: what to find and replace",
-        ),
-        (
             json!({ "model": "fal/flux-pro-fill", "prompt": prompt, "reference_images": [image("init")] }),
             "fal/flux-pro-fill: send a mask, or a region to edit",
         ),
@@ -586,19 +577,28 @@ async fn an_image_rule_the_catalog_cant_say_is_refused_at_the_quote_in_its_words
             json!({ "model": "bfl/flux-3-image", "prompt": prompt, "size": "4096x2048", "reference_images": [image("init")] }),
             "FLUX 3 Image makes at most 4194304 pixels with reference images; the size asks for 8388608",
         ),
+        // The row's `max_total` can't see the mask litegen draws from a region.
+        (
+            json!({ "model": "bfl/flux-3.1-image", "prompt": prompt, "region": region, "reference_images": vec![image("init"); 10] }),
+            "bfl/flux-3.1-image: FLUX 3.1 Image takes at most 9 images beside a mask or a region",
+        ),
+        (
+            json!({ "model": "replicate/flux-3.1-image", "prompt": prompt, "region": region, "reference_images": vec![image("init"); 10] }),
+            "replicate/flux-3.1-image: FLUX 3.1 Image takes at most 9 images beside a mask or a region",
+        ),
     ];
     let quoted = [
         json!({ "model": "tokenhub/seedream-image-v5.0-pro", "prompt": prompt, "size": "2048x2048" }),
         json!({ "model": "tokenhub/hy-image-v3.5-preview", "prompt": prompt, "resolution": "2K", "aspect_ratio": "1:1" }),
         json!({ "model": "kling/kling-v3", "prompt": prompt, "negative_prompt": "blur" }),
-        json!({ "model": "hunyuan/hunyuan-image", "prompt": prompt, "size": "1024x1024", "reference_images": [image("init")] }),
+        json!({ "model": "tokenhub/hy-image-v3.5", "prompt": prompt, "extra": { "generation_mode": "single_local_edit" }, "reference_images": [image("init")] }),
         json!({ "model": "ideogram/ideogram-4-5", "prompt": prompt, "quality": "very_low", "reference_images": [image("init")] }),
         json!({ "model": "ideogram/ideogram-4-5", "prompt": prompt, "reference_images": [image("init"), image("mask")] }),
         json!({ "model": "runway/bria_fibo_edit_1_5", "prompt": prompt, "reference_images": [image("init")] }),
-        json!({ "model": "stability/inpaint", "prompt": prompt, "region": region, "reference_images": [image("init")] }),
-        json!({ "model": "stability/search-and-replace", "prompt": prompt, "mask_prompt": "the sky", "reference_images": [image("init")] }),
         json!({ "model": "fal/flux-pro-fill", "prompt": prompt, "region": region, "reference_images": [image("init")] }),
         json!({ "model": "bfl/flux-3-image", "prompt": prompt, "size": "4096x2048" }),
+        json!({ "model": "bfl/flux-3.1-image", "prompt": prompt, "region": region, "reference_images": vec![image("init"); 9] }),
+        json!({ "model": "replicate/flux-3.1-image", "prompt": prompt, "region": region, "reference_images": vec![image("init"); 9] }),
     ];
     let mut wrong = Vec::new();
     for (body, words) in &refused {
@@ -728,7 +728,8 @@ async fn an_openai_image_is_quoted_by_its_quality_and_its_size() {
     let high = quote(json!({ "model": "openai/gpt-image-2", "prompt": "x", "size": "1024x1024", "quality": "high" })).await;
     assert!(close(high, 0.211), "{high}");
     let big = quote(json!({ "model": "openai/gpt-image-2", "prompt": "x", "size": "2048x2048", "quality": "medium" })).await;
-    assert!(close(big, 0.212), "{big}");
+    // The page's calculator: 4,194,304 px at $0.01728 a megapixel plus $0.03456.
+    assert!(close(big, 0.10703757312), "{big}");
     let max = quote(json!({ "model": "openai/gpt-image-2.5-sunburst", "prompt": "x", "size": "1024x1024", "quality": "max" })).await;
     assert!(close(max, 0.0132 * 16.0), "{max}");
 }
@@ -737,21 +738,22 @@ async fn an_openai_image_is_quoted_by_its_quality_and_its_size() {
 /// s"): a clip of an unlisted length bills the next listed tier up — never
 /// the 5 s base — and a keyframe past the longest priced length is refused
 /// before anything is billed.
-/// @see <https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md> (2026-10-30)
+/// @see <https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md> (2026-12-23)
 #[tokio::test]
 async fn a_multi_transition_clip_of_an_unlisted_length_bills_the_next_tier_up() {
     let app = quoting_app(&["pixverse"]).await;
-    let keyframes = |last: f64| json!([
-        { "type": "url", "value": "https://x/a.png", "role": "keyframe", "time_s": 0.0 },
-        { "type": "url", "value": "https://x/b.png", "role": "keyframe", "time_s": last },
-    ]);
-    let body = |last: f64| json!({ "model": "pixverse/v5-multi-transition", "prompt": "x", "resolution": "1080p", "reference_images": keyframes(last) });
-    let (s, q) = post(&app, "/v1/videos/cost", body(29.0)).await;
+    // "with 3-7 images use 1-5 seconds per transition", so a long clip needs
+    // its keyframes at most 5 s apart.
+    let body = |times: &[f64]| {
+        let keyframes: Vec<Value> = times.iter().map(|t| json!({ "type": "url", "value": format!("https://x/{t}.png"), "role": "keyframe", "time_s": t })).collect();
+        json!({ "model": "pixverse/v5-multi-transition", "prompt": "x", "resolution": "1080p", "reference_images": keyframes })
+    };
+    let (s, q) = post(&app, "/v1/videos/cost", body(&[0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 29.0])).await;
     assert_eq!(s, StatusCode::OK, "{q}");
     assert!(close(q["total_cost_usd"].as_f64().unwrap(), 3.2), "29 s at 1080p bills the 30 s tier: {q}");
-    let (s, q) = post(&app, "/v1/videos/cost", body(12.0)).await;
+    let (s, q) = post(&app, "/v1/videos/cost", body(&[0.0, 5.0, 10.0, 12.0])).await;
     assert_eq!(s, StatusCode::OK, "{q}");
     assert!(close(q["total_cost_usd"].as_f64().unwrap(), 1.6), "12 s bills the 15 s tier: {q}");
-    let (s, q) = post(&app, "/v1/videos/cost", body(31.0)).await;
+    let (s, q) = post(&app, "/v1/videos/cost", body(&[0.0, 31.0])).await;
     assert_eq!((s, q["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("keyframe_time_out_of_range")), "{q}");
 }

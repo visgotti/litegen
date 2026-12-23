@@ -1,0 +1,18 @@
+inputs: object[] | string[]
+model: string — P1-20260311, P2-20260801
+texture_alignment: string, default `original_image` — original_image, geometry
+orientation: string, default `default` — default, align_image
+model_seed: integer
+face_limit: integer
+  - `P1-20260311`: 50 – 20,000
+  - `P2-20260801` triangle: 48 – 50,000; with `quad=true`: 48 – 25,000
+texture: boolean, default `true`
+pbr: boolean, default `true`
+texture_seed: integer
+texture_quality: string, default `standard` — fast, standard, detailed, extreme
+texture_version: string — v3.5-20260815, S-v1.0-20261209, v3.0-20250812
+delight: boolean
+auto_size: boolean, default `false`
+export_uv: boolean, default `true`
+export_orientation: string, default `+x` — +x, -x, -y, +y
+quad: boolean, default `false`

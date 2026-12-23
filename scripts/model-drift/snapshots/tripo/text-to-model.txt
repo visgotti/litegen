@@ -1,0 +1,25 @@
+prompt: string
+model: string — v3.5-20261108, v3.1-20260211, v3.0-20250812
+upscale: boolean, default `false`
+negative_prompt: string
+model_seed: integer
+image_seed: integer
+face_limit: integer
+  | Triangle — v3.5 | 2,000,000 | 5,000,000 |
+  | Triangle — v3.1 | 1,500,000 | 2,000,000 |
+  | Triangle — v3.0 | 1,000,000 | 2,000,000 |
+  | Quad (`quad: true`, v3.1 / v3.0) | 150,000 | 150,000 |
+texture: boolean, default `true`
+pbr: boolean, default `true`
+texture_seed: integer
+texture_quality: string, default `standard` — fast, standard, detailed, extreme
+texture_version: string — v3.5-20260815, S-v1.0-20261209, v3.0-20250812
+delight: boolean
+geometry_quality: string, default `standard` — standard, detailed
+auto_size: boolean, default `false`
+quad: boolean, default `false`
+smart_low_poly: boolean, default `false`
+generate_parts: boolean, default `false`
+compress: string — geometry, texture_quality
+export_orientation: string, default `+x` — +x, -x, -y, +y
+export_uv: boolean, default `true`

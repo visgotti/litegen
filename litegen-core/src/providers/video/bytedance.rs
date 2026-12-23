@@ -3,7 +3,7 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-use crate::capabilities::ModelSchema;
+use crate::capabilities::{ModelSchema, ParamSpec};
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::image::bytedance::ark_model_id;
@@ -17,7 +17,8 @@ use crate::types::*;
 ///
 /// Async, task-based (NOT OpenAI-compatible): `POST /api/v3/contents/generations/
 /// tasks` with a `content` array (the prompt as a text block, plus optional
-/// `image_url` blocks with a `first_frame`/`last_frame` role) and
+/// `image_url` blocks with a `first_frame`, `last_frame` or, on the 2.x
+/// models, `reference_image` role) and
 /// `resolution`/`ratio`/`duration`/`seed` as top-level body fields returns
 /// `{id}`; poll `GET /api/v3/contents/generations/tasks/{id}` until `status ==
 /// "succeeded"`, then read `content.video_url`. Bearer (Ark API key).
@@ -27,8 +28,10 @@ use crate::types::*;
 /// body fields are strictly validated. (The long `--resolution` / `--ratio` /
 /// `--duration` spellings this adapter used are no longer documented at all.)
 ///
-/// @see <https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api> — create video task
+/// @see <https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api> (2026-12-23) — create video task
 ///   Verbatim: "Conventional method (recommended): Pass parameters directly in the request body. This method uses strict validation"
+///   Verbatim: "Image-to-video (first frame), image-to-video (first and last frames), and omni reference-to-video
+///   (including reference images, videos, and audio) are mutually exclusive and cannot be combined."
 /// @see <https://docs.byteplus.com/en/docs/modelark/get-video-generation-task-api> — retrieve task
 ///   (status ∈ queued|running|succeeded|failed|cancelled, and `expired` once
 ///   `execution_expires_after` passes; result at content.video_url)
@@ -84,6 +87,25 @@ impl Default for ByteDanceVideoProvider {
     }
 }
 
+/// The `role` an image goes to Ark with, by litegen's: "Set `role` to
+/// `reference_image` for every reference image."
+/// @see <https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api> (2026-12-23)
+fn ark_role(role: &str) -> Option<&'static str> {
+    match role {
+        "first_frame" => Some("first_frame"),
+        "last_frame" => Some("last_frame"),
+        "reference" => Some("reference_image"),
+        _ => None,
+    }
+}
+
+/// Whether a frame image sets this row's shape (its `aspect_ratio` declares
+/// `frames_set_shape`): Seedance 2.5 and 2.6's `ratio` "only supports
+/// `adaptive`" with a first frame, so none is sent beside one.
+fn frames_set_shape(model: &ModelSchema) -> bool {
+    matches!(model.params.get("aspect_ratio"), Some(ParamSpec::AspectRatio(a)) if a.frames_set_shape.is_some())
+}
+
 #[async_trait]
 impl VideoProvider for ByteDanceVideoProvider {
     fn name(&self) -> &str {
@@ -104,6 +126,24 @@ impl VideoProvider for ByteDanceVideoProvider {
             .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
     }
 
+    /// The sets of images Ark can't take, refused before anything is quoted,
+    /// reserved or sent; `generate` asks it first. The rows say both rules
+    /// too (`needs_first_frame`, `not_with`), so this is their backstop:
+    /// first and last frames are "Provide two `image_url` objects.", and
+    /// frames and reference images "are mutually exclusive and cannot be
+    /// combined".
+    /// @see <https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api> (2026-12-23)
+    fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, _extras: &VideoExtras, roles: &[&str]) -> Result<(), ProviderError> {
+        let has = |role: &str| roles.contains(&role);
+        if has("last_frame") && !has("first_frame") {
+            return Err(ProviderError::InvalidRequest(format!("{} needs a first_frame to go with a last_frame", model.id)));
+        }
+        if has("reference") && (has("first_frame") || has("last_frame")) {
+            return Err(ProviderError::InvalidRequest(format!("{} takes first/last frames or reference images, not both", model.id)));
+        }
+        Ok(())
+    }
+
     async fn generate(
         &self,
         model: &ModelSchema,
@@ -115,15 +155,14 @@ impl VideoProvider for ByteDanceVideoProvider {
         let native = ark_model_id(&model.id, self.api_base());
         let url = format!("{}/contents/generations/tasks", self.api_base());
 
-        // "Image-to-video (first and last frames) … Two image_url objects must
-        // be provided, and the role field is required": a last frame alone is
-        // refused rather than sent.
-        // @see <https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api>
-        let has_role = |role: &str| materialized.refs.iter().any(|r| r.role == role);
-        if has_role("last_frame") && !has_role("first_frame") {
-            return Err(ProviderError::InvalidRequest(format!("{} needs a first_frame to go with a last_frame", model.id)));
+        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        self.preflight(model, base, extras, &roles)?;
+        let framed = roles.iter().any(|r| matches!(*r, "first_frame" | "last_frame"));
+        // "Text (optional) + image": no prompt, no text block.
+        let mut content: Vec<Value> = Vec::new();
+        if !base.prompt.trim().is_empty() {
+            content.push(json!({ "type": "text", "text": base.prompt }));
         }
-        let mut content: Vec<Value> = vec![json!({ "type": "text", "text": base.prompt })];
         for r in &materialized.refs {
             let u = match &r.form {
                 MaterializedRefForm::Url(u) => Some(u.clone()),
@@ -133,10 +172,12 @@ impl VideoProvider for ByteDanceVideoProvider {
             };
             if let Some(u) = u {
                 let mut block = json!({ "type": "image_url", "image_url": { "url": u } });
-                // First-and-last-frame i2v requires the role on BOTH images;
-                // a lone first frame may carry it too.
-                if r.role == "first_frame" || r.role == "last_frame" {
-                    block["role"] = Value::String(r.role.clone());
+                // First-and-last-frame i2v requires the role on BOTH images (a
+                // lone first frame may carry it too), and so does every
+                // reference image, which a prompt cites by its place here
+                // ("Image n").
+                if let Some(role) = ark_role(&r.role) {
+                    block["role"] = Value::String(role.to_string());
                 }
                 content.push(block);
             }
@@ -148,7 +189,7 @@ impl VideoProvider for ByteDanceVideoProvider {
         if let Some(res) = extras.resolution.as_deref().or(model.string_default("resolution")) {
             body["resolution"] = Value::String(res.to_string());
         }
-        if let Some(ar) = extras.aspect_ratio.as_deref() {
+        if let (false, Some(ar)) = (framed && frames_set_shape(model), extras.aspect_ratio.as_deref()) {
             body["ratio"] = Value::String(ar.to_string());
         }
         if extras.duration_seconds > 0.0 {
@@ -460,10 +501,122 @@ mod tests {
         assert_eq!(poll.status, GenerationStatus::Failed);
     }
 
+    // ─── Seedance 2.x: references, shape and prompt, 2026-12-23 ─────────────
+
+    fn images(roles: &[&str]) -> MaterializedRequest {
+        MaterializedRequest {
+            refs: roles
+                .iter()
+                .enumerate()
+                .map(|(i, role)| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(format!("https://cdn/{i}.png")), time_s: None })
+                .collect(),
+            cleanup: Cleanup::empty(),
+        }
+    }
+
+    async fn accepting() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/contents/generations/tasks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "cgt-1" })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn first_body(server: &MockServer) -> Value {
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap()
+    }
+
+    /// Reference images go as `image_url` blocks in the caller's order, each
+    /// with "Set `role` to `reference_image` for every reference image.", with
+    /// a ratio of their own ("Reference-to-video … Supports `adaptive` or a
+    /// specified aspect ratio"), up to 30 s and 4K on Seedance 2.6, a seed and
+    /// the audio switch as body fields, under the id BytePlus lists.
+    /// @see <https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api> (2026-12-23)
+    #[tokio::test]
+    async fn reference_images_go_as_reference_image_blocks_in_order() {
+        let server = accepting().await;
+        let id = "bytedance/dreamina-seedance-2-6-261215";
+        let mut base = make_base("the cat in Image 1 wears the hat in Image 2", id);
+        base.seed = Some(7);
+        let mut extras = make_extras();
+        extras.resolution = Some("4k".into());
+        extras.aspect_ratio = Some("21:9".into());
+        extras.duration_seconds = 30.0;
+        extras.audio = Some(false);
+        make_provider(&server.uri()).generate(&ref_schema(id), &base, &extras, &images(&["reference", "reference"])).await.unwrap();
+        assert_eq!(
+            first_body(&server).await,
+            json!({
+                "model": "dreamina-seedance-2-6-261215",
+                "content": [
+                    { "type": "text", "text": "the cat in Image 1 wears the hat in Image 2" },
+                    { "type": "image_url", "image_url": { "url": "https://cdn/0.png" }, "role": "reference_image" },
+                    { "type": "image_url", "image_url": { "url": "https://cdn/1.png" }, "role": "reference_image" },
+                ],
+                "resolution": "4k", "ratio": "21:9", "duration": 30, "seed": 7, "generate_audio": false,
+            })
+        );
+    }
+
+    /// With a first frame, Seedance 2.5 and 2.6's `ratio` "only supports
+    /// `adaptive`" (the vendor's default), so none is sent; the 2.0 series
+    /// "Supports `adaptive` or a specified aspect ratio" there, and gets it.
+    /// @see <https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api> (2026-12-23)
+    #[tokio::test]
+    async fn a_first_frame_sets_the_shape_on_seedance_2_5_and_2_6() {
+        for (id, ratio) in [
+            ("bytedance/dreamina-seedance-2-6-261215", Value::Null),
+            ("bytedance/dreamina-seedance-2-6-flash-261215", Value::Null),
+            ("bytedance/dreamina-seedance-2-5-260628", Value::Null),
+            ("bytedance/dreamina-seedance-2-5-flash-261115", Value::Null),
+            ("bytedance/dreamina-seedance-2-0-260128", json!("16:9")),
+            ("bytedance/dreamina-seedance-2-0-mini-260615", json!("16:9")),
+        ] {
+            let server = accepting().await;
+            make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &make_extras(), &images(&["first_frame"])).await.unwrap();
+            let body = first_body(&server).await;
+            assert_eq!(body["ratio"], ratio, "{id}: {body}");
+            assert_eq!(body["content"][1]["role"], "first_frame", "{id}: {body}");
+        }
+    }
+
+    /// Frames and reference images "are mutually exclusive and cannot be
+    /// combined": the mix is refused before any call, by the quote's preflight
+    /// and by the submit in the same words.
+    /// @see <https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api> (2026-12-23)
+    #[tokio::test]
+    async fn frames_and_references_together_are_refused_before_any_call() {
+        let server = accepting().await;
+        let id = "bytedance/dreamina-seedance-2-5-260628";
+        let p = make_provider(&server.uri());
+        let (schema, base, extras) = (ref_schema(id), make_base("x", id), make_extras());
+        for roles in [&["first_frame", "reference"][..], &["first_frame", "last_frame", "reference"]] {
+            let quoted = p.preflight(&schema, &base, &extras, roles).unwrap_err().to_string();
+            let sent = p.generate(&schema, &base, &extras, &images(roles)).await.unwrap_err();
+            assert!(matches!(&sent, ProviderError::InvalidRequest(why) if why.contains("frames or reference images")), "{sent:?}");
+            assert_eq!(sent.to_string(), quoted);
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    /// "Text (optional) + image": a frame alone is a request, sent with no
+    /// empty text block.
+    /// @see <https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api> (2026-12-23)
+    #[tokio::test]
+    async fn an_empty_prompt_sends_no_text_block() {
+        let server = accepting().await;
+        let id = "bytedance/doubao-seedance-1-0-pro-250528";
+        make_provider(&server.uri()).generate(&ref_schema(id), &make_base(" ", id), &make_extras(), &images(&["first_frame"])).await.unwrap();
+        let body = first_body(&server).await;
+        assert_eq!(body["content"], json!([{ "type": "image_url", "image_url": { "url": "https://cdn/0.png" }, "role": "first_frame" }]), "{body}");
+    }
+
     // ─── ByteDance/MiniMax/Vidu audit, 2026-10-30: W3, W13, W15 ─────────────
 
-    /// W3: "Two image_url objects must be provided" for first and last
-    /// frames — a last frame alone is refused, with nothing sent.
+    /// W3: "Provide two `image_url` objects." for first and last frames — a
+    /// last frame alone is refused, with nothing sent.
     #[tokio::test]
     async fn a_last_frame_without_a_first_is_refused_before_any_call() {
         let server = MockServer::start().await;

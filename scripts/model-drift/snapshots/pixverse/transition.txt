@@ -5,7 +5,10 @@ v5.6
 v5
 
 # request property descriptions
-
+first_frame_img: first frame image ID. Omit when using first_frame_img_url.
+last_frame_img: last frame image ID. Omit when using last_frame_img_url.
+first_frame_img_url: Direct URL instead of first_frame_img. Skip the upload step by providing publicly downloadable HTTP or HTTPS URLs. Use port 80 or 443. Each URL is limited to 2048 bytes. The same file and model restrictions apply.
+last_frame_img_url: Direct URL instead of last_frame_img. Skip the upload step by providing publicly downloadable HTTP or HTTPS URLs. Use port 80 or 443. Each URL is limited to 2048 bytes. The same file and model restrictions apply.
 
 {
   "POST /openapi/v2/video/transition/generate (application/json)": {
@@ -17,6 +20,26 @@ v5
           },
           {
             "type": "string"
+          },
+          {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ]
           }
         ],
         "properties": {
@@ -30,6 +53,11 @@ v5
             "minimum": 1,
             "type": "integer"
           },
+          "first_frame_img_url": {
+            "format": "uri",
+            "pattern": "^https?://",
+            "type": "string"
+          },
           "generate_audio_switch": {
             "type": "boolean"
           },
@@ -37,6 +65,11 @@ v5
             "format": "int64",
             "minimum": 1,
             "type": "integer"
+          },
+          "last_frame_img_url": {
+            "format": "uri",
+            "pattern": "^https?://",
+            "type": "string"
           },
           "model": {
             "enum": [
@@ -73,9 +106,7 @@ v5
           "model",
           "prompt",
           "duration",
-          "quality",
-          "first_frame_img",
-          "last_frame_img"
+          "quality"
         ],
         "type": "object"
       }

@@ -1,0 +1,111 @@
+## bria/fibo-edit-1.5/product-holding — active image-to-image
+{
+  "POST /bria/fibo-edit-1.5/product-holding (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "1:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "instruction": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "person_image_url": {
+        "type": "string"
+      },
+      "product_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 3,
+        "minItems": 1,
+        "type": "array"
+      },
+      "seed": {
+        "default": 5555,
+        "type": "integer"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "person_image_url",
+      "product_image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/flux-pro/v1/vto — active image-to-image
+{
+  "POST /fal-ai/flux-pro/v1/vto (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "garment_image_url": {
+        "type": "string"
+      },
+      "human_image_url": {
+        "type": "string"
+      },
+      "output_format": {
+        "default": "jpeg",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt",
+      "human_image_url",
+      "garment_image_url"
+    ],
+    "type": "object"
+  }
+}

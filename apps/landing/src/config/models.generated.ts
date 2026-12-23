@@ -295,7 +295,7 @@ export const MODELS: ModelEntry[] = [
     "id": "bedrock/stability.sd3-5-large-v1:0",
     "provider": "bedrock",
     "displayName": "Stable Diffusion 3.5 Large (Bedrock)",
-    "description": "Stability AI's SD3.5 Large on Amazon Bedrock (us-west-2) — text-to-image and image-to-image, 1 MP.",
+    "description": "DEPRECATED: 2027-05-09, AWS shuts it down (new Bedrock customers can no longer use it). Stability AI's SD3.5 Large on Amazon Bedrock (us-west-2) — text-to-image and image-to-image, 1 MP.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -315,6 +315,9 @@ export const MODELS: ModelEntry[] = [
       "textToImage",
       "imageToImage"
     ],
+    "lifecycle": {
+      "retiresAt": "2027-05-09"
+    },
     "sizes": [],
     "aspectRatios": [
       "1:1",
@@ -384,7 +387,7 @@ export const MODELS: ModelEntry[] = [
     "id": "bedrock/stability.stable-image-core-v1:1",
     "provider": "bedrock",
     "displayName": "Stable Image Core (Bedrock)",
-    "description": "Stability AI's Stable Image Core on Amazon Bedrock (us-west-2) — fast, affordable text-to-image.",
+    "description": "DEPRECATED: 2027-05-09, AWS shuts it down (new Bedrock customers can no longer use it). Stability AI's Stable Image Core on Amazon Bedrock (us-west-2) — fast, affordable text-to-image.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -403,6 +406,9 @@ export const MODELS: ModelEntry[] = [
     "modalities": [
       "textToImage"
     ],
+    "lifecycle": {
+      "retiresAt": "2027-05-09"
+    },
     "sizes": [],
     "aspectRatios": [
       "1:1",
@@ -458,7 +464,7 @@ export const MODELS: ModelEntry[] = [
     "id": "bedrock/stability.stable-image-ultra-v1:1",
     "provider": "bedrock",
     "displayName": "Stable Image Ultra (Bedrock)",
-    "description": "Stability AI's Stable Image Ultra on Amazon Bedrock (us-west-2) — photorealistic text-to-image and image-to-image.",
+    "description": "DEPRECATED: 2027-05-09, AWS shuts it down (new Bedrock customers can no longer use it). Stability AI's Stable Image Ultra on Amazon Bedrock (us-west-2) — photorealistic text-to-image and image-to-image.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -478,6 +484,9 @@ export const MODELS: ModelEntry[] = [
       "textToImage",
       "imageToImage"
     ],
+    "lifecycle": {
+      "retiresAt": "2027-05-09"
+    },
     "sizes": [],
     "aspectRatios": [
       "1:1",
@@ -680,6 +689,110 @@ export const MODELS: ModelEntry[] = [
             "kind": "usd",
             "value": 0.2
           }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.25
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.35
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.4
+          }
         }
       ]
     },
@@ -689,6 +802,189 @@ export const MODELS: ModelEntry[] = [
       "typography"
     ],
     "referenceUrl": "https://docs.bfl.ml/api-reference/models/generate-or-edit-an-image-with-flux2-%5Bflex%5D"
+  },
+  {
+    "id": "bfl/flux-2-klein-4b",
+    "provider": "bfl",
+    "displayName": "FLUX.2 [klein] 4B",
+    "description": "Black Forest Labs FLUX.2 klein 4B — the smallest and cheapest FLUX.2, for sub-second generation and editing.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 256,
+      "maxWidth": 2048,
+      "minHeight": 256,
+      "maxHeight": 2048,
+      "multipleOf": 32
+    },
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.014,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576,
+              "lte": 2.097152
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 2.097152,
+              "lte": 3.145728
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.016
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 3.145728,
+              "lte": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.017
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.001
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://docs.bfl.ml/api-reference/models/generate-or-edit-an-image-with-flux2-%5Bklein%5D-4b"
   },
   {
     "id": "bfl/flux-2-klein-9b",
@@ -810,6 +1106,58 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "usd",
             "value": 0.021
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.008
           }
         }
       ]
@@ -942,6 +1290,110 @@ export const MODELS: ModelEntry[] = [
             "kind": "usd",
             "value": 0.16
           }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.21
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.24
+          }
         }
       ]
     },
@@ -1073,6 +1525,110 @@ export const MODELS: ModelEntry[] = [
             "kind": "usd",
             "value": 0.075
           }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.075
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.105
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
         }
       ]
     },
@@ -1081,6 +1637,158 @@ export const MODELS: ModelEntry[] = [
       "image-to-image"
     ],
     "referenceUrl": "https://docs.bfl.ml/api-reference/models/generate-or-edit-an-image-with-flux2-%5Bpro%5D"
+  },
+  {
+    "id": "bfl/flux-3-extend-video",
+    "provider": "bfl",
+    "displayName": "FLUX 3 Extend Video",
+    "description": "Black Forest Labs FLUX 3 (preview) continues a clip of up to 15 s from its final frames, with sound — 5 to 15 s of new footage at 720p to 4K, and a cheap draft mode.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "9:21"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue, at most 50 MB and 15 seconds."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 15,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "hd",
+          "fhd",
+          "qhd",
+          "uhd"
+        ],
+        "default": "hd"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.05,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.21
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "fhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.27
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "qhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.31
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "uhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.45
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.draft",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend",
+      "preview"
+    ],
+    "referenceUrl": "https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3"
   },
   {
     "id": "bfl/flux-3-image",
@@ -1599,6 +2307,992 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.bfl.ml/api-reference/utility/generate-an-image-with-flux-3-klein"
   },
   {
+    "id": "bfl/flux-3-video",
+    "provider": "bfl",
+    "displayName": "FLUX 3 Video",
+    "description": "Black Forest Labs FLUX 3 Video (preview) — text-to-video, or images pinned to the first, last or any second of the clip, with sound, 5 to 20 s, 720p to 4K, and a cheap draft mode.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "9:21"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "keyframe",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 20
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "hd",
+          "fhd",
+          "qhd",
+          "uhd"
+        ],
+        "default": "hd"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.75,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "fhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.24
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "qhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "uhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.41
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.draft",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.06
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "keyframes",
+      "preview"
+    ],
+    "referenceUrl": "https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3"
+  },
+  {
+    "id": "bfl/flux-3.1-image",
+    "provider": "bfl",
+    "displayName": "FLUX 3.1 Image",
+    "description": "Black Forest Labs FLUX 3.1 Image — generation and editing up to 4K with a painted mask, up to ten references, placed objects and text, and a fast mode.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 177,
+      "maxWidth": 11600,
+      "minHeight": 177,
+      "maxHeight": 11600,
+      "minPixels": 250000,
+      "maxPixels": 16822272,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "3:2",
+      "7:5",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "5:7",
+      "2:3",
+      "9:16",
+      "1:2",
+      "9:21"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "quality",
+          "fast"
+        ],
+        "default": "quality"
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "layout",
+        "kind": "layout",
+        "enum": [
+          "object",
+          "text"
+        ],
+        "label": "Layout",
+        "description": "Objects and lines of text to place, as fractions of the canvas.",
+        "maxItems": 32
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.042
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lt": 1.5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 1.5,
+              "lt": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.042
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 3,
+              "lt": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 6,
+              "lt": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 10,
+              "lt": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.203
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lt": 1.5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 1.5,
+              "lt": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 3,
+              "lt": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 6,
+              "lt": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.066
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 10,
+              "lt": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.089
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting",
+      "premium"
+    ],
+    "referenceUrl": "https://docs.bfl.ml/api-reference/utility/generate-an-image-with-flux-3-1"
+  },
+  {
+    "id": "bfl/flux-3.1-video",
+    "provider": "bfl",
+    "displayName": "FLUX 3.1 Video",
+    "description": "Black Forest Labs FLUX 3.1 Video — text, first-frame or reference-to-video with sound, 5 to 20 s, 720p to 4K, in quality and fast modes.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "9:21"
+    ],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 8,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 20
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "hd",
+          "fhd",
+          "qhd",
+          "uhd"
+        ],
+        "default": "hd"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "fhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.22
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "qhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "uhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.41
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "fhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.23
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "qhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "uhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.44
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.mode",
+              "is": "eq",
+              "value": "fast"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.mode",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "fhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.mode",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "qhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.26
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.mode",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "uhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.39
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.mode",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.mode",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "fhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.21
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.mode",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "qhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.mode",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "uhd"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.42
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3-1"
+  },
+  {
     "id": "bfl/flux-dev",
     "provider": "bfl",
     "displayName": "FLUX.1 [dev]",
@@ -1841,6 +3535,100 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.bfl.ml/api-reference/models/edit-or-create-an-image-with-flux1-kontext-%5Bpro%5D"
   },
   {
+    "id": "bfl/flux-pro-1.0-fill",
+    "provider": "bfl",
+    "displayName": "FLUX.1 Fill [pro]",
+    "description": "Black Forest Labs FLUX.1 Fill pro — repaints the masked part of an image from a prompt.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      },
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 50,
+        "min": 15,
+        "max": 50
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 60,
+        "min": 1.5,
+        "max": 100
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.05,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://docs.bfl.ml/api-reference/models/inpaint-an-image-with-flux1-fill-%5Bpro%5D-using-an-input-image-and-mask"
+  },
+  {
     "id": "bfl/flux-pro-1.1",
     "provider": "bfl",
     "displayName": "FLUX 1.1 [pro]",
@@ -2034,8 +3822,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 3000
+      "required": true
     },
     "params": [
       {
@@ -2105,8 +3892,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 3000
+      "required": true
     },
     "params": [
       {
@@ -2266,6 +4052,248 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/image-generation-api"
   },
   {
+    "id": "bytedance/dola-seedream-5-5-261028",
+    "provider": "bytedance",
+    "displayName": "Seedream 5.5",
+    "description": "ByteDance Seedream 5.5 text-to-image + up to 10-reference edit, up to 4K, with native transparency.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 240,
+      "maxWidth": 11520,
+      "minHeight": 240,
+      "maxHeight": 11520,
+      "minPixels": 921600,
+      "maxPixels": 8294400,
+      "maxAspect": 16
+    },
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.035,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 2.60112384
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.62422016
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.079
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.016
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.032
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.056
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.064
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.08
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/image-generation-api"
+  },
+  {
     "id": "bytedance/doubao-seedance-1-0-pro-250528",
     "provider": "bytedance",
     "displayName": "Seedance 1.0 Pro",
@@ -2315,8 +4343,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 3000
+      "required": false
     },
     "params": [
       {
@@ -2398,10 +4425,10 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api"
   },
   {
-    "id": "bytedance/dreamina-seedance-2-0-mini-260615",
+    "id": "bytedance/dreamina-seedance-2-0-260128",
     "provider": "bytedance",
-    "displayName": "Seedance 2.0 Mini",
-    "description": "ByteDance Dreamina Seedance 2.0 mini text/image-to-video (first/last frame), with generated audio.",
+    "displayName": "Seedance 2.0",
+    "description": "ByteDance Dreamina Seedance 2.0 text-to-video, first/last-frame image-to-video or up to 9 reference images, up to 4K, with generated audio.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -2430,7 +4457,7 @@ export const MODELS: ModelEntry[] = [
       "3:4",
       "21:9"
     ],
-    "maxRefImages": 2,
+    "maxRefImages": 9,
     "refRoles": [
       {
         "name": "first_frame",
@@ -2444,11 +4471,20 @@ export const MODELS: ModelEntry[] = [
         "min": 0,
         "max": 1,
         "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 3000
+      "required": false
     },
     "params": [
       {
@@ -2462,6 +4498,290 @@ export const MODELS: ModelEntry[] = [
         "default": 5,
         "min": 4,
         "max": 15
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.756,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1512
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.070308
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.37422
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.7776
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api"
+  },
+  {
+    "id": "bytedance/dreamina-seedance-2-0-fast-260128",
+    "provider": "bytedance",
+    "displayName": "Seedance 2.0 Fast",
+    "description": "ByteDance Dreamina Seedance 2.0 fast text-to-video, first/last-frame image-to-video or up to 9 reference images, with generated audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 15
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6048,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12096
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0562464
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api"
+  },
+  {
+    "id": "bytedance/dreamina-seedance-2-0-mini-260615",
+    "provider": "bytedance",
+    "displayName": "Seedance 2.0 Mini",
+    "description": "ByteDance Dreamina Seedance 2.0 mini text-to-video, first/last-frame image-to-video or up to 9 reference images, with generated audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 15
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
       },
       {
         "name": "resolution",
@@ -2502,6 +4822,595 @@ export const MODELS: ModelEntry[] = [
     "tags": [
       "text-to-video",
       "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api"
+  },
+  {
+    "id": "bytedance/dreamina-seedance-2-5-260628",
+    "provider": "bytedance",
+    "displayName": "Seedance 2.5",
+    "description": "ByteDance Dreamina Seedance 2.5 text-to-video, first/last-frame image-to-video or up to 30 reference images; 4-30 s, 480p to 4K, with generated audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 30,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 30,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.1556,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.23112
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.10280025
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.56862
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.91368
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api"
+  },
+  {
+    "id": "bytedance/dreamina-seedance-2-5-flash-261115",
+    "provider": "bytedance",
+    "displayName": "Seedance 2.5 Flash",
+    "description": "ByteDance Dreamina Seedance 2.5 flash text-to-video, first/last-frame image-to-video or up to 10 reference images; 4-30 s, 480p or 720p, with generated audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.756,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1512
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0672525
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api"
+  },
+  {
+    "id": "bytedance/dreamina-seedance-2-6-261215",
+    "provider": "bytedance",
+    "displayName": "Seedance 2.6",
+    "description": "ByteDance Dreamina Seedance 2.6 text-to-video, first/last-frame image-to-video or up to 30 reference images; 4-30 s, 720p to 4K, with generated audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 30,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 30,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.2636,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.25272
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.62208
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 1.01088
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api"
+  },
+  {
+    "id": "bytedance/dreamina-seedance-2-6-flash-261215",
+    "provider": "bytedance",
+    "displayName": "Seedance 2.6 Flash",
+    "description": "ByteDance Dreamina Seedance 2.6 flash text-to-video, first/last-frame image-to-video or up to 10 reference images; 4-30 s, 480p to 1080p, with generated audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.5076,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.10152
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.049959
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.20412
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
       "fast"
     ],
     "referenceUrl": "https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api"
@@ -2549,8 +5458,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 3000
+      "required": false
     },
     "params": [
       {
@@ -2677,8 +5585,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 3000
+      "required": true
     },
     "params": [],
     "pricing": {
@@ -2737,8 +5644,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 3000
+      "required": true
     },
     "params": [],
     "pricing": {
@@ -2797,8 +5703,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 3000
+      "required": true
     },
     "params": [
       {
@@ -2882,6 +5787,853 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/birefnet/v2/api"
   },
   {
+    "id": "fal/bria-eraser",
+    "provider": "fal",
+    "displayName": "Bria Eraser (Fal)",
+    "description": "Bria Eraser on Fal — removes what a mask covers, with its shadow or reflection, and fills in the scene behind it.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to erase, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/fibo-edit-1.5/eraser/api"
+  },
+  {
+    "id": "fal/bria-expand",
+    "provider": "fal",
+    "displayName": "Bria Expand (Fal)",
+    "description": "Bria Expand on Fal — grows an image to a canvas of up to 25 megapixels and fills the new space, optionally from a prompt.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "expand",
+        "kind": "expand",
+        "label": "Expand",
+        "description": "Pixels to add to each side; the whole canvas stays under 25 megapixels.",
+        "required": true
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "outpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/fibo-edit-1.5/expand/api"
+  },
+  {
+    "id": "fal/bria-extract-object",
+    "provider": "fal",
+    "displayName": "Bria Extract Object (Fal)",
+    "description": "Bria Extract Object on Fal — cuts the object the prompt names out of an image, onto a transparent background.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.02,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "background-removal"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/extract-object/api"
+  },
+  {
+    "id": "fal/bria-fibo-2",
+    "provider": "fal",
+    "displayName": "Bria FIBO 2 (Fal)",
+    "description": "Bria FIBO 2.0 on Fal, trained on licensed data only — images at 1K or 2K from a prompt, in a built-in style or guided by a reference image.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "1:2",
+      "1:3",
+      "1:4",
+      "1:5",
+      "2:1",
+      "2:3",
+      "3:1",
+      "3:2",
+      "3:4",
+      "4:1",
+      "4:3",
+      "4:5",
+      "5:1",
+      "5:4",
+      "9:16",
+      "9:21",
+      "10:16",
+      "16:9",
+      "16:10",
+      "21:9"
+    ],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "redux",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "style",
+        "kind": "string",
+        "enum": [
+          "Kodak Film",
+          "Hard Flash",
+          "Hazy Dreamy",
+          "Rough Realism"
+        ]
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "styled"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/fibo-2/generate/api"
+  },
+  {
+    "id": "fal/bria-fibo-2-edit",
+    "provider": "fal",
+    "displayName": "Bria FIBO 2 Edit (Fal)",
+    "description": "Bria FIBO 2.0 Edit on Fal, trained on licensed data only — edits up to four images from an instruction, or the masked part of one.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "1:2",
+      "1:3",
+      "1:4",
+      "1:5",
+      "2:1",
+      "2:3",
+      "3:1",
+      "3:2",
+      "3:4",
+      "4:1",
+      "4:3",
+      "4:5",
+      "5:1",
+      "5:4",
+      "9:16",
+      "9:21",
+      "10:16",
+      "16:9",
+      "16:10",
+      "21:9"
+    ],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 4
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/fibo-2/edit/api"
+  },
+  {
+    "id": "fal/bria-fibo-edit-1.5",
+    "provider": "fal",
+    "displayName": "Bria FIBO Edit 1.5 (Fal)",
+    "description": "Bria FIBO Edit 1.5 on Fal, trained on licensed data only — edits and combines up to four images from an instruction, or repaints the masked part of one.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9"
+    ],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 4
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/fibo-edit-1.5/edit/api"
+  },
+  {
+    "id": "fal/bria-fibo-gen-1.5",
+    "provider": "fal",
+    "displayName": "Bria FIBO Gen 1.5 (Fal)",
+    "description": "Bria FIBO Gen 1.5 on Fal, trained on licensed data only — text-to-image at 1K or 2K, strong in photorealism and typography.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/fibo-gen-1.5/text-to-image/api"
+  },
+  {
+    "id": "fal/bria-genfill-v2",
+    "provider": "fal",
+    "displayName": "Bria GenFill v2 (Fal)",
+    "description": "Bria GenFill on Fal — adds an object described by a prompt inside the masked part of an image.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 30,
+        "min": 20,
+        "max": 50
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to fill, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/genfill/v2/api"
+  },
+  {
+    "id": "fal/bria-guided-remove-background",
+    "provider": "fal",
+    "displayName": "Bria Guided Remove Background (Fal)",
+    "description": "Bria Guided Remove Background on Fal — a transparent cutout of what the prompt says to keep, drop or single out.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "background-removal"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/guided-remove-background/api"
+  },
+  {
+    "id": "fal/bria-increase-resolution",
+    "provider": "fal",
+    "displayName": "Bria Increase Resolution (Fal)",
+    "description": "Bria Increase Resolution on Fal — upscales an image 2x or 4x without altering its content.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/increase-resolution/api"
+  },
+  {
+    "id": "fal/bria-product-holding",
+    "provider": "fal",
+    "displayName": "Bria Product Holding (Fal)",
+    "description": "Bria Product Holding on Fal — puts a product, shown in one to three reference images, in the hands of the person in the init image.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9"
+    ],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": true,
+        "min": 1,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "product"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/fibo-edit-1.5/product-holding/api"
+  },
+  {
+    "id": "fal/bria-replace-background",
+    "provider": "fal",
+    "displayName": "Bria Replace Background (Fal)",
+    "description": "Bria Replace Background on Fal — puts the init image's subject in a new scene drawn from the prompt, with matching light and perspective.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "background_swap",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "background-swap"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/replace-background/api"
+  },
+  {
     "id": "fal/bria-rmbg-2",
     "provider": "fal",
     "displayName": "Bria RMBG 2.0 (Fal)",
@@ -2929,6 +6681,192 @@ export const MODELS: ModelEntry[] = [
       "background-removal"
     ],
     "referenceUrl": "https://fal.ai/models/fal-ai/bria/background/remove/api"
+  },
+  {
+    "id": "fal/bria-rmbg-3",
+    "provider": "fal",
+    "displayName": "Bria RMBG 3.0 (Fal)",
+    "description": "Bria's RMBG 3.0 on Fal: one image in, the same image with its background made transparent out, with clean edges on groups, motion blur and mesh.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": true,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "backgroundRemoval"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.018,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "background-removal"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/rmbg-3/api"
+  },
+  {
+    "id": "fal/bria-upscale-exact",
+    "provider": "fal",
+    "displayName": "Bria Upscale Exact (Fal)",
+    "description": "Bria Upscale Exact on Fal — upscales an image to about 4K, keeping its content, faces, text and colors.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ]
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.08,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/upscale/image/exact/api"
+  },
+  {
+    "id": "fal/bria-virtual-try-on",
+    "provider": "fal",
+    "displayName": "Bria Virtual Try-On (Fal)",
+    "description": "Bria Virtual Try-On on Fal — dresses the person in the init image in one to three garments or accessories sent as reference images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9"
+    ],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": true,
+        "min": 1,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "try-on"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/fibo-edit-1.5/virtual-try-on/api"
   },
   {
     "id": "fal/flux-2",
@@ -4124,7 +8062,8 @@ export const MODELS: ModelEntry[] = [
         "kind": "string",
         "enum": [
           "jpeg",
-          "png"
+          "png",
+          "webp"
         ],
         "default": "jpeg"
       },
@@ -4746,10 +8685,207 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/flux-2/turbo/api"
   },
   {
+    "id": "fal/flux-3-extend-video",
+    "provider": "fal",
+    "displayName": "FLUX 3 Extend Video (fal)",
+    "description": "FLUX 3 on fal continues a clip of up to 15 s from its final frames, with audio — 5 to 20 s of new footage at 720p or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue, under 50 MB and under 15 seconds."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 20,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.05,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.41
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.53
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend"
+    ],
+    "referenceUrl": "https://fal.ai/models/blackforestlabs/flux-3/extend-video/api"
+  },
+  {
+    "id": "fal/flux-3-extend-video-draft",
+    "provider": "fal",
+    "displayName": "FLUX 3 Extend Video Draft (fal)",
+    "description": "Fast 720p drafts of FLUX 3 continuing a clip, with audio, on fal — 5 to 20 s of new footage.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue, at most 50 MiB."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 20,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/blackforestlabs/flux-3/extend-video/draft/api"
+  },
+  {
     "id": "fal/flux-3-image",
     "provider": "fal",
     "displayName": "FLUX 3 Image (fal)",
-    "description": "Black Forest Labs FLUX 3 Image on fal — text-to-image, or edits from up to 10 images, at 1K.",
+    "description": "Black Forest Labs FLUX 3 Image on fal — text-to-image with layout boxes, or edits from up to 10 images, from 768 px square to 2K.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -4803,9 +8939,23 @@ export const MODELS: ModelEntry[] = [
         "name": "resolution",
         "kind": "string",
         "enum": [
-          "1K"
+          "0.75K",
+          "1K",
+          "1.5K",
+          "2K"
         ],
         "default": "1K"
+      },
+      {
+        "name": "layout",
+        "kind": "layout",
+        "enum": [
+          "object",
+          "text"
+        ],
+        "label": "Layout",
+        "description": "Objects and lines of text to place, as fractions of the canvas.",
+        "maxItems": 32
       },
       {
         "name": "output_format",
@@ -4820,7 +8970,47 @@ export const MODELS: ModelEntry[] = [
     "pricing": {
       "baseCostUsd": 0.048,
       "unit": "image",
-      "rules": []
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "0.75K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.041
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        }
+      ]
     },
     "tags": [
       "text-to-image",
@@ -4890,6 +9080,17 @@ export const MODELS: ModelEntry[] = [
           "webp"
         ],
         "default": "png"
+      },
+      {
+        "name": "layout",
+        "kind": "layout",
+        "enum": [
+          "object",
+          "text"
+        ],
+        "label": "Layout",
+        "description": "Objects and lines of text to place, as fractions of the canvas.",
+        "maxItems": 32
       }
     ],
     "pricing": {
@@ -4997,7 +9198,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/flux-3-image-klein-base",
     "provider": "fal",
     "displayName": "FLUX 3 Image Klein Base (fal)",
-    "description": "Black Forest Labs FLUX 3 Klein base (undistilled) on fal — text-to-image, or edits from up to 10 images, up to 4.2 megapixels.",
+    "description": "Black Forest Labs FLUX 3 Klein base (undistilled) on fal — text-to-image, or edits from up to 10 images, 256 to 4096 px.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -5024,7 +9225,7 @@ export const MODELS: ModelEntry[] = [
       "minHeight": 256,
       "maxHeight": 4096,
       "multipleOf": 16,
-      "maxPixels": 4194304
+      "maxPixels": 16777216
     },
     "aspectRatios": [],
     "maxRefImages": 10,
@@ -5055,6 +9256,17 @@ export const MODELS: ModelEntry[] = [
           "webp"
         ],
         "default": "png"
+      },
+      {
+        "name": "layout",
+        "kind": "layout",
+        "enum": [
+          "object",
+          "text"
+        ],
+        "label": "Layout",
+        "description": "Objects and lines of text to place, as fractions of the canvas.",
+        "maxItems": 32
       },
       {
         "name": "guidance_scale",
@@ -5088,12 +9300,83 @@ export const MODELS: ModelEntry[] = [
             {
               "fact": "megapixels",
               "is": "range",
-              "gt": 1.048576
+              "lte": 0.589824
             }
           ],
           "effect": {
             "kind": "usd",
-            "value": 0.0546
+            "value": 0.0311
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.589824,
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.035
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576,
+              "lte": 2.359296
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0428
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 2.359296,
+              "lte": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0544
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.14
           }
         }
       ]
@@ -5108,7 +9391,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/flux-3-max-video",
     "provider": "fal",
     "displayName": "FLUX 3 Max Video (fal)",
-    "description": "FLUX 3 Max video with native audio on fal — from text, start and end frames, or up to 10 keyframes; 5 to 20 s at 720p or 1080p.",
+    "description": "FLUX 3 Max video with native audio on fal — from text, start and end frames, or up to 10 keyframes; 5 to 20 s, 720p to 4K.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -5181,7 +9464,9 @@ export const MODELS: ModelEntry[] = [
         "kind": "string",
         "enum": [
           "720p",
-          "1080p"
+          "1080p",
+          "2K",
+          "4K"
         ],
         "default": "720p"
       },
@@ -5214,6 +9499,32 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "perSecond",
             "value": 0.29
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.8
           }
         }
       ]
@@ -5461,6 +9772,650 @@ export const MODELS: ModelEntry[] = [
       "fast"
     ],
     "referenceUrl": "https://fal.ai/models/blackforestlabs/flux-3/text-to-video/draft/api"
+  },
+  {
+    "id": "fal/flux-3.1-image",
+    "provider": "fal",
+    "displayName": "FLUX 3.1 Image (fal)",
+    "description": "Black Forest Labs FLUX 3.1 Image on fal — text-to-image with layout boxes, or edits from up to 10 images, at 1K, 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "3:2",
+      "7:5",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "5:7",
+      "2:3",
+      "9:16",
+      "1:2"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "layout",
+        "kind": "layout",
+        "enum": [
+          "object",
+          "text"
+        ],
+        "label": "Layout",
+        "description": "Objects and lines of text to place, as fractions of the canvas.",
+        "maxItems": 32
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.28
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://fal.ai/models/blackforestlabs/flux-3.1/text-to-image/api"
+  },
+  {
+    "id": "fal/flux-3.1-image-fast",
+    "provider": "fal",
+    "displayName": "FLUX 3.1 Image Fast (fal)",
+    "description": "The fast, lower-priced mode of FLUX 3.1 Image on fal — text-to-image with layout boxes, or edits from up to 10 images, at 1K, 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "3:2",
+      "7:5",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "5:7",
+      "2:3",
+      "9:16",
+      "1:2"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "layout",
+        "kind": "layout",
+        "enum": [
+          "object",
+          "text"
+        ],
+        "label": "Layout",
+        "description": "Objects and lines of text to place, as fractions of the canvas.",
+        "maxItems": 32
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.015,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/blackforestlabs/flux-3.1/fast/text-to-image/api"
+  },
+  {
+    "id": "fal/flux-3.1-video",
+    "provider": "fal",
+    "displayName": "FLUX 3.1 Video (fal)",
+    "description": "Black Forest Labs FLUX 3.1 video with sound on fal — from text, a first frame, or up to 8 reference images; 5 to 20 s, 720p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "9:21"
+    ],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 8,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 20
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "1440p",
+          "2160p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.22
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1440p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2160p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.41
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.23
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1440p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2160p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.44
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/blackforestlabs/flux-3.1/text-to-video/api"
+  },
+  {
+    "id": "fal/flux-3.1-video-fast",
+    "provider": "fal",
+    "displayName": "FLUX 3.1 Video Fast (fal)",
+    "description": "The fast, lower-priced mode of FLUX 3.1 video on fal, with sound — from text, a first frame, or up to 8 reference images; 5 to 20 s, 720p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "9:21"
+    ],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 8,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 20
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "1440p",
+          "2160p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.5,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1440p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.26
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2160p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.39
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.21
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1440p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2160p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.42
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/blackforestlabs/flux-3.1/fast/text-to-video/api"
   },
   {
     "id": "fal/flux-dev",
@@ -6181,6 +11136,77 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/flux-pro/v1/fill/api"
   },
   {
+    "id": "fal/flux-pro-vto",
+    "provider": "fal",
+    "displayName": "FLUX Virtual Try-On [pro] (Fal)",
+    "description": "Black Forest Labs' FLUX virtual try-on on Fal — dresses the person in the init image in the garment sent as a reference image.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0475,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "try-on"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/flux-pro/v1/vto/api"
+  },
+  {
     "id": "fal/flux-schnell",
     "provider": "fal",
     "displayName": "Flux Schnell (Fal)",
@@ -6267,6 +11293,168 @@ export const MODELS: ModelEntry[] = [
       "fast"
     ],
     "referenceUrl": "https://fal.ai/models/fal-ai/flux/schnell/api"
+  },
+  {
+    "id": "fal/hi3d-v3",
+    "provider": "fal",
+    "displayName": "Hi3D 3.0 (Fal)",
+    "description": "Hitem3D's Hi3D 3.0 via Fal: a high-resolution PBR-textured mesh from one image, or from a front view with a back, left or right one, in the container you pick.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "stl",
+          "fbx",
+          "usdz",
+          "3mf"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats"
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Sends `enable_texture`. Off makes the mesh alone, for $0.30 less."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. Off costs $0.10 less."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 2000000,
+        "min": 100000,
+        "max": 3000000,
+        "label": "Target polycount",
+        "description": "Sends `face_count`. Hi3D recommends 2,000,000 for its default resolution."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.1,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.resolution",
+              "is": "eq",
+              "value": "2048master"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 9.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": -0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": -0.3
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "hi3d",
+      "multiview"
+    ],
+    "referenceUrl": "https://fal.ai/models/hitem3d/hi3d/v3.0/image-to-3d/api"
   },
   {
     "id": "fal/hunyuan3d-v2",
@@ -6363,7 +11551,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/hunyuan3d-v3.1-pro",
     "provider": "fal",
     "displayName": "Hunyuan3D 3.1 Pro (Fal)",
-    "description": "Tencent Hunyuan3D 3.1 Pro via Fal, from one image or from up to eight views of one subject (front required; back, left, right, top, bottom, front-left and front-right optional). GLB out; litegen derives the other containers.",
+    "description": "DEPRECATED: 2027-02-08, fal shuts it down; migrate to fal/hunyuan3d-v3.6. Tencent Hunyuan3D 3.1 Pro via Fal, from one image or from up to eight views of one subject (front required; back, left, right, top, bottom, front-left and front-right optional). GLB out; litegen derives the other containers.",
     "mediaType": "model3d",
     "output": "model3d",
     "task": "generate",
@@ -6383,6 +11571,10 @@ export const MODELS: ModelEntry[] = [
       "imageTo3d",
       "multiviewTo3d"
     ],
+    "lifecycle": {
+      "retiresAt": "2027-02-08",
+      "replacedBy": "fal/hunyuan3d-v3.6"
+    },
     "sizes": [],
     "aspectRatios": [],
     "maxRefImages": 8,
@@ -6532,6 +11724,484 @@ export const MODELS: ModelEntry[] = [
       "multiview"
     ],
     "referenceUrl": "https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/api"
+  },
+  {
+    "id": "fal/hunyuan3d-v3.6",
+    "provider": "fal",
+    "displayName": "Hunyuan3D 3.6 (Fal)",
+    "description": "Tencent Hunyuan3D 3.6 via Fal, from a prompt, from one image, or from a front view with up to seven more. PBR maps and textures up to 8K, meshes up to 2,000,000 faces. GLB out; litegen derives the other containers.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Hunyuan3D emits glb; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Sends generate_type: Normal (textured) or Geometry (an untextured mesh, for less)."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 2000000,
+        "min": 1000,
+        "max": 2000000,
+        "label": "Target polycount",
+        "description": "Sends `face_count`. No extra charge."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 4096,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "Each texture map's size in pixels (`texture_resolution` 2k, 4k or 8k). No extra charge."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.8
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            },
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "added_views",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "added_views",
+              "is": "sent"
+            },
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.8
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "hunyuan",
+      "multiview"
+    ],
+    "referenceUrl": "https://fal.ai/models/hunyuan-3d/v3.6/image-to-3d/api"
+  },
+  {
+    "id": "fal/hyper3d-lowpoly",
+    "provider": "fal",
+    "displayName": "Hyper3D Low-Poly (Fal)",
+    "description": "Deemos's low-poly generator via Fal: a mesh of 200 to 10,000 faces from a prompt or up to five images, each view named for it, in the container you pick.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "usdz",
+          "fbx",
+          "obj",
+          "stl"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats"
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off sends `material: None`, geometry with no textures."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Off sends `material: Shaded`, textures with the light baked in."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "quad",
+          "triangle"
+        ],
+        "default": "quad",
+        "label": "Topology",
+        "description": "Sends `mesh_mode` Quad or Raw. A glb holds each quad as two triangles."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 4000,
+        "min": 200,
+        "max": 10000,
+        "label": "Target polycount",
+        "description": "Sends `face_count`, the faces of the chosen topology."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096
+        ],
+        "label": "Texture resolution",
+        "description": "Each texture's size in pixels (`resolution` Basic or High); the extras uhd_texture and texture_mode extreme-high make larger ones."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "hyper3d",
+      "multiview",
+      "low-poly"
+    ],
+    "referenceUrl": "https://fal.ai/models/hyper3d/lowpoly/image-to-3d/api"
+  },
+  {
+    "id": "fal/hyper3d-rig",
+    "provider": "fal",
+    "displayName": "Hyper3D Auto Rig (Fal)",
+    "description": "Deemos's auto-rigger via Fal: a skeleton for a person, a four-legged animal, a bird, a dragon or a kaiju, picked from a render of the model unless you name one. The model must face +Z. litegen sends no animation.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "rig",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The model to rig, facing +Z, sent to fal inline (at most 100 MB).",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "skeleton",
+        "kind": "string",
+        "enum": [
+          "humanoid",
+          "quadruped",
+          "avian"
+        ],
+        "label": "Skeleton",
+        "description": "The skeleton to rig with (`bone_template` human, quadruped or bird). Omitted, Hyper3D picks one, a dragon or a kaiju too."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "fbx",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Hyper3D exports the one container it is asked for; litegen derives the rest."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "rig",
+      "hyper3d",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://fal.ai/models/hyper3d/rigging/api"
   },
   {
     "id": "fal/hyper3d-rodin",
@@ -6690,6 +12360,490 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/hyper3d/rodin/api"
   },
   {
+    "id": "fal/hyper3d-rodin-v2.5",
+    "provider": "fal",
+    "displayName": "Hyper3D Rodin Gen-2.5 (Fal)",
+    "description": "Deemos Rodin Gen-2.5 via Fal, from a prompt or from up to five images of one object (the first makes the material), with a prompt to guide it. Delivers the container you pick, of meshes up to two million triangles.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "usdz",
+          "fbx",
+          "obj",
+          "stl"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats"
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off sends `material: None`, geometry with no textures."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Off sends `material: Shaded`, textures with the light baked in."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 65535
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "rodin",
+      "multiview"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/api"
+  },
+  {
+    "id": "fal/hyper3d-rodin-v2.5-fast",
+    "provider": "fal",
+    "displayName": "Hyper3D Rodin Gen-2.5 Fast (Fal)",
+    "description": "Rodin Gen-2.5's fast mode via Fal, a quarter of its price: meshes of at most 20,000 faces unless the Minimum tier picks its own 50,000, from a prompt or up to five images of one object.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "usdz",
+          "fbx",
+          "obj",
+          "stl"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats"
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off sends `material: None`, geometry with no textures."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Off sends `material: Shaded`, textures with the light baked in."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 65535
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "rodin",
+      "multiview"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/fast/api"
+  },
+  {
+    "id": "fal/idol-max",
+    "provider": "fal",
+    "displayName": "Idol Max (Fal)",
+    "description": "Sperid Labs' Idol Max via Fal: a game-ready mesh of 30,000 triangles with a base colour and a normal map, from one image.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Idol emits glb; litegen derives the other containers."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Adds roughness and metallic maps (`enable_pbr`), for $0.10 and up to two minutes more."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "idol",
+      "low-poly"
+    ],
+    "referenceUrl": "https://fal.ai/models/speridlabs/idol/max/api"
+  },
+  {
+    "id": "fal/idol-max-turbo",
+    "provider": "fal",
+    "displayName": "Idol Max Turbo (Fal)",
+    "description": "Idol Max's faster half-price mode via Fal: the same game-ready mesh of 30,000 triangles from one image, its base colour projected instead of repainted.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Idol emits glb; litegen derives the other containers."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Adds roughness and metallic maps (`enable_pbr`), for $0.10 and up to two minutes more."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "idol",
+      "low-poly"
+    ],
+    "referenceUrl": "https://fal.ai/models/speridlabs/idol/max/turbo/api"
+  },
+  {
     "id": "fal/ltx-2.3",
     "provider": "fal",
     "displayName": "LTX-2.3 (Fal)",
@@ -6825,6 +12979,375 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/ltx-2.3/text-to-video/api"
   },
   {
+    "id": "fal/ltx-2.5-fast",
+    "provider": "fal",
+    "displayName": "LTX-2.5 Fast (Fal)",
+    "description": "Lightricks LTX-2.5 Fast on Fal — video with native audio from text, a first frame, or first and last frames; 6 to 20 s, 720p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 6,
+        "min": 6,
+        "max": 20,
+        "values": [
+          6,
+          8,
+          10,
+          12,
+          14,
+          16,
+          18,
+          20
+        ]
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "1440p",
+          "2160p"
+        ],
+        "default": "1080p"
+      },
+      {
+        "name": "fps",
+        "kind": "int",
+        "default": 25,
+        "min": 24,
+        "max": 50,
+        "values": [
+          24,
+          25,
+          48,
+          50
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.78,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1440p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.19
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2160p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.3
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/lightricks/ltx-2.5/text-to-video/fast/api"
+  },
+  {
+    "id": "fal/ltx-2.5-pro",
+    "provider": "fal",
+    "displayName": "LTX-2.5 Pro (Fal)",
+    "description": "Lightricks LTX-2.5 Pro on Fal — video with native audio from text, a first frame, or first and last frames; 6, 8 or 10 s at 720p or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16"
+    ],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 6,
+        "min": 6,
+        "max": 10,
+        "values": [
+          6,
+          8,
+          10
+        ]
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      },
+      {
+        "name": "fps",
+        "kind": "int",
+        "default": 25,
+        "min": 24,
+        "max": 50,
+        "values": [
+          24,
+          25,
+          50
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.02,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.17
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video"
+    ],
+    "referenceUrl": "https://fal.ai/models/lightricks/ltx-2.5/text-to-video/pro/api"
+  },
+  {
+    "id": "fal/meshy-n1-retexture",
+    "provider": "fal",
+    "displayName": "Meshy N1 Retexture (Fal)",
+    "description": "Paints a mesh with Meshy N1 via Fal from one to four style images, the front view first: a clean 2K base colour with few seams, no PBR maps and no prompt. The mesh comes back centred and two units across; `height_m` sets its size.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": true,
+        "min": 1,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "keep_uvs",
+        "kind": "bool",
+        "default": true,
+        "label": "Keep UVs",
+        "description": "Paint the source's own UV layout (`enable_original_uv`) rather than a new one."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "meshy",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://fal.ai/models/meshy/n1/retexture/api"
+  },
+  {
     "id": "fal/meshy-rig",
     "provider": "fal",
     "displayName": "Meshy Auto Rig (Fal)",
@@ -6927,6 +13450,1099 @@ export const MODELS: ModelEntry[] = [
       "3d-operation"
     ],
     "referenceUrl": "https://fal.ai/models/fal-ai/meshy/rigging/api"
+  },
+  {
+    "id": "fal/meshy-t2",
+    "provider": "fal",
+    "displayName": "Meshy T2 (Fal)",
+    "description": "Meshy T2 via Fal, its fastest low-poly model: a triangle mesh with separate parts from a prompt or one image, 4,000 faces unless you set a count. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 600
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.20."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 4000,
+        "min": 100,
+        "max": 15000,
+        "label": "Target polycount",
+        "description": "The triangle count to make the mesh at."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "low-poly"
+    ],
+    "referenceUrl": "https://fal.ai/models/meshy/t2/image-to-3d/api"
+  },
+  {
+    "id": "fal/meshy-t2.5",
+    "provider": "fal",
+    "displayName": "Meshy T2.5 (Fal)",
+    "description": "Meshy T2.5 via Fal: a clean low-poly triangle mesh from a prompt or one image, at the face count you set; Meshy's pick for a character to rig. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 600
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.20."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 15000,
+        "min": 100,
+        "max": 30000,
+        "label": "Target polycount",
+        "description": "The triangle count to make the mesh at."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "low-poly"
+    ],
+    "referenceUrl": "https://fal.ai/models/meshy/t2.5/image-to-3d/api"
+  },
+  {
+    "id": "fal/meshy-t3-preview",
+    "provider": "fal",
+    "displayName": "Meshy T3 Preview (Fal)",
+    "description": "Meshy T3 Preview via Fal: a clean low-poly mesh of mostly quads, from a prompt or one image, at the face count you set. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.40."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "quad",
+          "triangle"
+        ],
+        "default": "quad",
+        "label": "Topology",
+        "description": "A glb holds each quad as two triangles; Meshy's own fbx keeps quads."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "min": 100,
+        "max": 15000,
+        "label": "Target polycount",
+        "description": "Faces of the chosen topology. Left out, Meshy makes 7,500 quads or 15,000 triangles."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.20 more."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.8,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "low-poly"
+    ],
+    "referenceUrl": "https://fal.ai/models/meshy/t3-preview/image-to-3d/api"
+  },
+  {
+    "id": "fal/meshy-v6-lite-retexture",
+    "provider": "fal",
+    "displayName": "Meshy 6 Lite Retexture (Fal)",
+    "description": "Paints a mesh with Meshy 6 Lite via Fal, from a prompt or a style image (one or the other), at 2K with PBR maps. The mesh comes back centred and two units across; `height_m` sets its size.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR maps",
+        "description": "Metallic, roughness and normal maps besides the base colour. No extra charge."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels; this model makes 2K only."
+      },
+      {
+        "name": "keep_uvs",
+        "kind": "bool",
+        "default": true,
+        "label": "Keep UVs",
+        "description": "Paint the source's own UV layout (`enable_original_uv`) rather than a new one."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "meshy",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://fal.ai/models/meshy/v6-lite/retexture/api"
+  },
+  {
+    "id": "fal/meshy-v7-retexture",
+    "provider": "fal",
+    "displayName": "Meshy 7 Retexture (Fal)",
+    "description": "Paints a mesh with Meshy 7 via Fal, from a prompt or a style image (one or the other), with PBR maps and textures up to 8K. The mesh comes back centred and two units across; `height_m` sets its size.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint, sent to fal inline (at most 60 MB). Anything litegen reads is converted to glb.",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 60000000
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR maps",
+        "description": "Metallic, roughness and normal maps besides the base colour. No extra charge."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.15 more."
+      },
+      {
+        "name": "keep_uvs",
+        "kind": "bool",
+        "default": true,
+        "label": "Keep UVs",
+        "description": "Paint the source's own UV layout (`enable_original_uv`) rather than a new one."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.45
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "meshy",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://fal.ai/models/meshy/v7/retexture/api"
+  },
+  {
+    "id": "fal/meshy-v7.1",
+    "provider": "fal",
+    "displayName": "Meshy 7.1 (Fal)",
+    "description": "Meshy 7.1 via Fal, from a prompt, one image, or up to four views (the front one required), remeshed to `target_polycount`. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 600
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.80."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "triangle",
+          "quad"
+        ],
+        "default": "triangle",
+        "label": "Topology",
+        "description": "The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads."
+      },
+      {
+        "name": "symmetry",
+        "kind": "string",
+        "enum": [
+          "off",
+          "auto",
+          "on"
+        ],
+        "default": "auto",
+        "label": "Symmetry",
+        "description": "Sends `symmetry_mode`."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 30000,
+        "min": 100,
+        "max": 300000,
+        "label": "Target polycount",
+        "description": "The face count Meshy remeshes to."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.2,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.8
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "multiview"
+    ],
+    "referenceUrl": "https://fal.ai/models/meshy/v7.1/image-to-3d/api"
+  },
+  {
+    "id": "fal/meshy-v7.5",
+    "provider": "fal",
+    "displayName": "Meshy 7.5 (Fal)",
+    "description": "Meshy 7.5 via Fal, from a prompt, one image, or up to four views (the front one required). litegen always has Meshy remesh to `target_polycount`: unremeshed, a 7.5 mesh runs to millions of triangles, more than litegen reads. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.80."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "triangle",
+          "quad"
+        ],
+        "default": "triangle",
+        "label": "Topology",
+        "description": "The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 300000,
+        "min": 100,
+        "max": 300000,
+        "label": "Target polycount",
+        "description": "The face count Meshy remeshes to. litegen's default is the most it makes; Meshy's own is 30,000."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.20 more."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.2,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.8
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_resolution",
+              "is": "eq",
+              "value": "2k"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "multiview"
+    ],
+    "referenceUrl": "https://fal.ai/models/meshy/v7.5/image-to-3d/api"
+  },
+  {
+    "id": "fal/recraft-remove-background",
+    "provider": "fal",
+    "displayName": "Recraft Remove Background (Fal)",
+    "description": "Recraft's background removal on Fal: one photo, illustration or SVG in, the same picture with its background made transparent out.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": true,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "backgroundRemoval"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp"
+        ],
+        "default": "webp"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.01,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "background-removal"
+    ],
+    "referenceUrl": "https://fal.ai/models/recraft/remove-background/api"
   },
   {
     "id": "fal/recraft-upscale-creative",
@@ -7032,7 +14648,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/recraft-v2",
     "provider": "fal",
     "displayName": "Recraft V2 (Fal)",
-    "description": "Recraft V2 on Fal — affordable raster or vector-style images.",
+    "description": "DEPRECATED: 2026-12-31, fal removes Recraft V2; use fal/recraft-v4.1. Affordable raster or vector-style images.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -7051,6 +14667,11 @@ export const MODELS: ModelEntry[] = [
     "modalities": [
       "textToImage"
     ],
+    "lifecycle": {
+      "deprecatedAt": "2026-12-23",
+      "retiresAt": "2026-12-31",
+      "replacedBy": "fal/recraft-v4.1"
+    },
     "sizes": [],
     "aspectRatios": [],
     "maxRefImages": 0,
@@ -7941,6 +15562,72 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/recraft/v4.1/flash/text-to-image/api"
   },
   {
+    "id": "fal/recraft-v4.1-flash-v2",
+    "provider": "fal",
+    "displayName": "Recraft V4.1 Flash V2 (Fal)",
+    "description": "Recraft V4.1 Flash V2 on Fal — fast, low-cost raster images, from photography to illustration.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [
+      "1024x1024",
+      "1536x768",
+      "768x1536",
+      "1280x832",
+      "832x1280",
+      "1216x896",
+      "896x1216",
+      "1152x896",
+      "896x1152",
+      "832x1344",
+      "1280x896",
+      "896x1280",
+      "1344x768",
+      "768x1344"
+    ],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (fal's colors).",
+        "maxColors": 10
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.007,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/recraft/v4.1/flash/v2/text-to-image/api"
+  },
+  {
     "id": "fal/recraft-v4.1-pro",
     "provider": "fal",
     "displayName": "Recraft V4.1 Pro (Fal)",
@@ -8318,6 +16005,56 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/recraft/vectorize/api"
   },
   {
+    "id": "fal/recraft-vectorize-pro",
+    "provider": "fal",
+    "displayName": "Recraft Vectorize Pro (Fal)",
+    "description": "Recraft on Fal — turns a raster image into an editable SVG with sharp corners, straight lines and smooth curves.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://fal.ai/models/recraft/vectorize/pro/api"
+  },
+  {
     "id": "fal/sam-3",
     "provider": "fal",
     "displayName": "SAM 3 (Fal)",
@@ -8512,6 +16249,276 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/fast-sdxl/api"
   },
   {
+    "id": "fal/seed3d-v3",
+    "provider": "fal",
+    "displayName": "Seed3D 3.0 (Fal)",
+    "description": "ByteDance Seed3D 3.0 via Fal: a PBR-textured mesh of about 300,000 to 2.5 million faces from one image, or from a front view with up to five more.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 6,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "usdz",
+          "3mf"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Seed3D's fbx comes as a zip, so litegen makes one from the glb."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.288 less."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.504,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.456
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.696
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.792
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_quality",
+              "is": "eq",
+              "value": "ultra"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 2.472
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": -0.288
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "seed3d",
+      "multiview"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seed3d/v3/api"
+  },
+  {
+    "id": "fal/seed3d-v3-texture",
+    "provider": "fal",
+    "displayName": "Seed3D 3.0 Texture (Fal)",
+    "description": "Paints a mesh with ByteDance Seed3D 3.0 via Fal from one style image of its front: 4K PBR maps, the geometry left as it is.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint, sent to fal inline (under 100 MB). Anything litegen reads is converted to glb.",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 4096,
+        "values": [
+          4096
+        ],
+        "label": "Texture resolution",
+        "description": "Each map's size in pixels; litegen offers 4K only."
+      },
+      {
+        "name": "keep_uvs",
+        "kind": "bool",
+        "default": false,
+        "label": "Keep UVs",
+        "description": "Paint the source's own UV layout (`preserve_uv`) rather than a new one."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "usdz",
+          "3mf"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Seed3D's fbx comes as a zip, so litegen makes one from the glb."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.288,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "seed3d",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://fal.ai/models/bytedance/seed3d/v3/texture/api"
+  },
+  {
     "id": "fal/trellis",
     "provider": "fal",
     "displayName": "TRELLIS (Fal)",
@@ -8580,6 +16587,371 @@ export const MODELS: ModelEntry[] = [
       "trellis"
     ],
     "referenceUrl": "https://fal.ai/models/fal-ai/trellis/api"
+  },
+  {
+    "id": "fal/trellis-2",
+    "provider": "fal",
+    "displayName": "TRELLIS.2 (Fal)",
+    "description": "Microsoft TRELLIS.2 via Fal: a PBR-textured mesh of about 500,000 triangles from one image. GLB out; litegen derives the other containers.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "TRELLIS.2 emits glb; litegen derives the other containers."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          1024,
+          2048,
+          4096
+        ],
+        "label": "Texture resolution",
+        "description": "Each baked texture's size in pixels (`texture_size`)."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.resolution",
+              "is": "eq",
+              "value": 512
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.25
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.resolution",
+              "is": "eq",
+              "value": 1536
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.35
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "trellis"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/trellis-2/api"
+  },
+  {
+    "id": "fal/trellis-2-retexture",
+    "provider": "fal",
+    "displayName": "TRELLIS.2 Retexture (Fal)",
+    "description": "Paints a mesh with Microsoft TRELLIS.2 via Fal from one style image: PBR maps on a new UV layout. The mesh comes back centred and one unit across; `height_m` sets its size.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          1024,
+          2048,
+          4096
+        ],
+        "label": "Texture resolution",
+        "description": "Each baked texture's size in pixels (`texture_size`)."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "TRELLIS.2 emits glb; litegen derives the other containers."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.24,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.resolution",
+              "is": "eq",
+              "value": 512
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "trellis",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/trellis-2/retexture/api"
+  },
+  {
+    "id": "fal/tripo-h3.1",
+    "provider": "fal",
+    "displayName": "Tripo H3.1 (Fal)",
+    "description": "Tripo H3.1 via Fal, from a prompt (its cheapest mode) or one image; its multiview endpoint is fal/tripo-h3.1-multiview.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb here; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "With `pbr` off too, Tripo makes the mesh alone, for $0.10 less."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `pbr`; PBR also turns textures on."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "min": 1000,
+        "max": 2000000,
+        "label": "Target polycount",
+        "description": "Sends `face_limit`. Left out, Tripo picks the count."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo"
+    ],
+    "referenceUrl": "https://fal.ai/models/tripo3d/h3.1/image-to-3d/api"
   },
   {
     "id": "fal/tripo-h3.1-multiview",
@@ -8686,6 +17058,19 @@ export const MODELS: ModelEntry[] = [
         {
           "when": [
             {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
               "fact": "texture",
               "is": "eq",
               "value": false
@@ -8700,6 +17085,19 @@ export const MODELS: ModelEntry[] = [
             "kind": "usd",
             "value": 0.2
           }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2
+          }
         }
       ]
     },
@@ -8710,6 +17108,423 @@ export const MODELS: ModelEntry[] = [
       "multiview"
     ],
     "referenceUrl": "https://fal.ai/models/tripo3d/h3.1/multiview-to-3d/api"
+  },
+  {
+    "id": "fal/tripo-h3.5",
+    "provider": "fal",
+    "displayName": "Tripo H3.5 (Fal)",
+    "description": "Tripo H3.5 via Fal, from a prompt, one image, or two to four views of one subject read by position: front, left, back, right (view-right needs view-back). litegen always sends a face limit: left to itself H3.5 makes about five million faces, more than litegen reads.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb here; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "With `pbr` off too, Tripo makes the mesh alone, for $0.30."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `pbr`; PBR also turns textures on."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 2000000,
+        "min": 1000,
+        "max": 2000000,
+        "label": "Target polycount",
+        "description": "Sends `face_limit`, the most faces the mesh may have."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.5
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "extreme"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo",
+      "multiview"
+    ],
+    "referenceUrl": "https://fal.ai/models/tripo3d/h3.5/image-to-3d/api"
+  },
+  {
+    "id": "fal/tripo-p1",
+    "provider": "fal",
+    "displayName": "Tripo P1 (Fal)",
+    "description": "Tripo P1 via Fal, a low-poly mesh of at most 20,000 faces from one image. fal publishes no price for its text endpoint, so tripo/p1 is the route for prompts.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb here; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.40."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "min": 48,
+        "max": 20000,
+        "label": "Target polycount",
+        "description": "Sends `face_limit`. Left out, Tripo picks the count."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.5,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo",
+      "low-poly"
+    ],
+    "referenceUrl": "https://fal.ai/models/tripo3d/p1/image-to-3d/api"
+  },
+  {
+    "id": "fal/tripo-p2",
+    "provider": "fal",
+    "displayName": "Tripo P2 (Fal)",
+    "description": "Tripo P2 via Fal: a clean low-poly mesh of at most 50,000 faces from a prompt or one image, with PBR textures.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb here; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "With `pbr` off too, Tripo makes the mesh alone, for $1.00."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `pbr`; PBR also turns textures on."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "min": 48,
+        "max": 50000,
+        "label": "Target polycount",
+        "description": "Sends `face_limit`, the most faces the mesh may have. Left out, Tripo picks the count."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.1,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "extreme"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo",
+      "low-poly"
+    ],
+    "referenceUrl": "https://fal.ai/models/tripo3d/p2/image-to-3d/api"
   },
   {
     "id": "fal/video",
@@ -8933,7 +17748,7 @@ export const MODELS: ModelEntry[] = [
     "id": "google/gemini-3.1-flash-image",
     "provider": "google",
     "displayName": "Gemini 3.1 Flash Image (Nano Banana 2)",
-    "description": "Nano Banana 2 (GA 2026-05-28). Deprecated 2026-10-06, no shutdown date announced; Google's successor is gemini-nano-banana-2.1.",
+    "description": "Nano Banana 2 (GA 2026-05-28). Deprecated 2026-10-06, no shutdown date announced; Google's successor is gemini-nano-banana-3.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -8955,7 +17770,7 @@ export const MODELS: ModelEntry[] = [
     ],
     "lifecycle": {
       "deprecatedAt": "2026-10-06",
-      "replacedBy": "google/gemini-nano-banana-2.1"
+      "replacedBy": "google/gemini-nano-banana-3"
     },
     "sizes": [],
     "aspectRatios": [
@@ -9122,7 +17937,7 @@ export const MODELS: ModelEntry[] = [
     "id": "google/gemini-nano-banana-2.1",
     "provider": "google",
     "displayName": "Gemini Nano Banana 2.1",
-    "description": "Google's successor to Nano Banana 2 (gemini-3.1-flash-image), GA 2026-10-06.",
+    "description": "Google's update to Nano Banana 2 (gemini-3.1-flash-image), GA 2026-10-06.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -9223,15 +18038,140 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://aistudio.google.com/docs/image-generation?generate-content=true"
   },
   {
-    "id": "hunyuan/hunyuan-image",
-    "provider": "hunyuan",
-    "displayName": "Hunyuan Image",
-    "description": "Tencent Hunyuan text-to-image (async SubmitHunyuanImageJob).",
+    "id": "google/gemini-nano-banana-3",
+    "provider": "google",
+    "displayName": "Gemini Nano Banana 3",
+    "description": "Google's image generation and editing model. Text-to-image and editing with up to 14 images, transparent backgrounds, and edits kept inside a mask.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
     "capabilities": {
       "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9",
+      "21:9",
+      "1:4",
+      "4:1",
+      "1:8",
+      "8:1"
+    ],
+    "maxRefImages": 14,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 14
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0336,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0504
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.113
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://aistudio.google.com/docs/image-generation?generate-content=true"
+  },
+  {
+    "id": "google/gemini-nano-banana-3-upscale",
+    "provider": "google",
+    "displayName": "Gemini Nano Banana 3 Upscale",
+    "description": "Upscales an image to 2K with Gemini Nano Banana 3, keeping its composition and shape.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
       "imageToImage": true,
       "inpainting": false,
       "textToVideo": false,
@@ -9243,56 +18183,43 @@ export const MODELS: ModelEntry[] = [
       "nativePixelArt": false
     },
     "modalities": [
-      "textToImage",
       "imageToImage"
     ],
-    "sizes": [
-      "768x768",
-      "768x1024",
-      "1024x768",
-      "1024x1024",
-      "720x1280",
-      "1280x720",
-      "768x1280",
-      "1280x768"
-    ],
+    "sizes": [],
     "aspectRatios": [],
     "maxRefImages": 1,
     "refRoles": [
       {
         "name": "init",
-        "required": false,
-        "min": 0,
+        "required": true,
+        "min": 1,
         "max": 1
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 1024
+      "required": false,
+      "maxLength": 0
     },
     "params": [
       {
-        "name": "negative_prompt",
+        "name": "resolution",
         "kind": "string",
-        "maxLength": 1024
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 1,
-        "max": 2147483647
+        "enum": [
+          "2K"
+        ],
+        "default": "2K"
       }
     ],
     "pricing": {
-      "baseCostUsd": 0.0745,
+      "baseCostUsd": 0.05208,
       "unit": "image",
       "rules": []
     },
     "tags": [
-      "text-to-image",
-      "image-to-image"
+      "image-to-image",
+      "upscale"
     ],
-    "referenceUrl": "https://cloud.tencent.com/document/product/1729/105969"
+    "referenceUrl": "https://aistudio.google.com/docs/image-generation?generate-content=true#direct-upsampling"
   },
   {
     "id": "hunyuan/hunyuan-video",
@@ -9318,6 +18245,10 @@ export const MODELS: ModelEntry[] = [
       "textToVideo",
       "imageToVideo"
     ],
+    "lifecycle": {
+      "deprecatedAt": "2026-06-10",
+      "replacedBy": "tokenhub/hy-video-v1.5"
+    },
     "sizes": [],
     "aspectRatios": [],
     "maxRefImages": 1,
@@ -9384,6 +18315,10 @@ export const MODELS: ModelEntry[] = [
     "modalities": [
       "imageToVideo"
     ],
+    "lifecycle": {
+      "deprecatedAt": "2026-06-10",
+      "replacedBy": "tokenhub/hy-video-v1.5"
+    },
     "sizes": [],
     "aspectRatios": [],
     "maxRefImages": 1,
@@ -9453,6 +18388,242 @@ export const MODELS: ModelEntry[] = [
       "image-to-video"
     ],
     "referenceUrl": "https://cloud.tencent.com/document/api/1616/124465"
+  },
+  {
+    "id": "ideogram/ideogram-3-replace-background",
+    "provider": "ideogram",
+    "displayName": "Ideogram 3.0 Replace Background",
+    "description": "Ideogram 3.0's Replace Background — keeps the subject it finds and draws a new background from the prompt.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "background_swap",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 4000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "turbo",
+          "default",
+          "quality"
+        ],
+        "default": "default",
+        "label": "Rendering speed",
+        "description": "Turbo is fastest and cheapest (Ideogram's rendering_speed)."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "turbo"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "quality"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.09
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image",
+      "background-swap"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/replace-background/ideogram-3"
+  },
+  {
+    "id": "ideogram/ideogram-3-transparent",
+    "provider": "ideogram",
+    "displayName": "Ideogram 3.0 Transparent",
+    "description": "Ideogram 3.0 on a transparent background — text-to-image, with an optional 2x or 4x enlargement in the same call.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "4:5",
+      "5:4",
+      "16:10",
+      "10:16",
+      "3:1",
+      "1:3",
+      "2:1",
+      "1:2"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "turbo",
+          "default",
+          "quality"
+        ],
+        "default": "default",
+        "label": "Rendering speed",
+        "description": "Turbo is fastest and cheapest (Ideogram's rendering_speed)."
+      },
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 10000
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent"
+        ],
+        "default": "transparent",
+        "label": "Background",
+        "description": "Always transparent on this model."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.07,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "turbo"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "quality"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.upscale_factor",
+              "is": "eq",
+              "value": "x2"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.upscale_factor",
+              "is": "eq",
+              "value": "x4"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.16
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "transparent"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-3-transparent"
   },
   {
     "id": "ideogram/ideogram-4-5",
@@ -9796,6 +18967,1199 @@ export const MODELS: ModelEntry[] = [
       "region-edit"
     ],
     "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/precise-edit/ideogram-4-5"
+  },
+  {
+    "id": "ideogram/ideogram-4-5-remix",
+    "provider": "ideogram",
+    "displayName": "Ideogram 4.5 Remix",
+    "description": "Ideogram 4.5 Remix — transforms an image from a prompt, as close to it or as far as `strength` says, with up to four reference images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [
+      "2048x2048",
+      "1440x2880",
+      "2880x1440",
+      "1664x2496",
+      "2496x1664",
+      "1792x2240",
+      "2240x1792",
+      "1440x2560",
+      "2560x1440",
+      "1600x2560",
+      "2560x1600",
+      "1728x2304",
+      "2304x1728",
+      "1152x2944",
+      "2944x1152",
+      "1248x3328",
+      "3328x1248",
+      "1280x3072",
+      "3072x1280",
+      "1024x3072",
+      "3072x1024",
+      "1024x1024",
+      "896x1120",
+      "1120x896",
+      "864x1152",
+      "1152x864",
+      "832x1248",
+      "1248x832",
+      "800x1280",
+      "1280x800",
+      "512x1536",
+      "1536x512"
+    ],
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "high"
+      },
+      {
+        "name": "strength",
+        "kind": "float",
+        "min": 0,
+        "max": 1,
+        "label": "Strength",
+        "description": "How far the result may move from the image: 0 stays closest. Sent as Ideogram's image_weight, 100 down to 1; left out, Ideogram picks one from the prompt."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.22
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/remix/ideogram-4-5"
+  },
+  {
+    "id": "ideogram/ideogram-4-6",
+    "provider": "ideogram",
+    "displayName": "Ideogram 4.6",
+    "description": "Ideogram 4.6, Ideogram's newest model — text-to-image and editing with up to five source images and an optional mask, at 1K to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 256,
+      "maxWidth": 8192,
+      "minHeight": 256,
+      "maxHeight": 8192,
+      "multipleOf": 32,
+      "maxPixels": 16777216,
+      "maxAspect": 6
+    },
+    "aspectRatios": [],
+    "maxRefImages": 6,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "very_low",
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "medium",
+        "label": "Quality",
+        "description": "Rendering quality, which sets Ideogram's price with the output size; very_low renders up to 2K."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K",
+        "label": "Resolution",
+        "description": "The output tier, in a shape Ideogram picks from the prompt or the source images; an exact size replaces it."
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "very_low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.22
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-6"
+  },
+  {
+    "id": "ideogram/ideogram-4-6-precise-edit",
+    "provider": "ideogram",
+    "displayName": "Ideogram 4.6 Precise Edit",
+    "description": "Edits part of an image with Ideogram 4.6, keeping its size: a region becomes Ideogram's own box (`context_window`, at least 256 px a side within 1:6–6:1 — litegen enlarges a smaller one and sends the exact area as the mask), and a mask goes in Ideogram's black-edits convention. Pixels the edit did not meaningfully change come back exactly.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "very_low",
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "medium",
+        "label": "Quality",
+        "description": "Sets Ideogram's price; high renders several candidates and keeps the best."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, as Ideogram's context_window."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "very_low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.22
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting",
+      "region-edit"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/precise-edit/ideogram-4-6"
+  },
+  {
+    "id": "ideogram/ideogram-4-6-remix",
+    "provider": "ideogram",
+    "displayName": "Ideogram 4.6 Remix",
+    "description": "Ideogram 4.6 Remix — transforms an image from a prompt, as close to it or as far as `strength` says, with up to four reference images; 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 256,
+      "maxWidth": 8192,
+      "minHeight": 256,
+      "maxHeight": 8192,
+      "multipleOf": 32,
+      "maxPixels": 16777216,
+      "maxAspect": 6
+    },
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "high"
+      },
+      {
+        "name": "strength",
+        "kind": "float",
+        "min": 0,
+        "max": 1,
+        "label": "Strength",
+        "description": "How far the result may move from the image: 0 stays closest. Sent as Ideogram's image_weight, 100 down to 1; left out, Ideogram picks one from the prompt."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K",
+        "label": "Resolution",
+        "description": "The output tier, in the image's own shape; an exact size replaces it."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.22
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "medium"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            },
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 4.194304
+            },
+            {
+              "fact": "references.reference",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/remix/ideogram-4-6"
+  },
+  {
+    "id": "ideogram/ideogram-4-transparent",
+    "provider": "ideogram",
+    "displayName": "Ideogram 4.0 Transparent",
+    "description": "Ideogram 4.0 on a transparent background — text-to-image for stickers, icons and print designs, at 1K to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:4",
+      "1:3",
+      "1:2",
+      "9:16",
+      "10:16",
+      "2:3",
+      "3:4",
+      "4:5",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:10",
+      "16:9",
+      "2:1",
+      "3:1",
+      "4:1"
+    ],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "turbo",
+          "default",
+          "quality"
+        ],
+        "default": "default",
+        "label": "Rendering speed",
+        "description": "Turbo is fastest and cheapest (Ideogram's rendering_speed)."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent"
+        ],
+        "default": "transparent",
+        "label": "Background",
+        "description": "Always transparent on this model."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "turbo"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "quality"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.22
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "turbo"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.19
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "quality"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.26
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "transparent"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-transparent"
   },
   {
     "id": "ideogram/ideogram-v3",
@@ -10577,6 +20941,193 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://developer.ideogram.ai/v1/api-reference/generate-images/generate-v4"
   },
   {
+    "id": "ideogram/ideogram-vector-1",
+    "provider": "ideogram",
+    "displayName": "Ideogram Vector 1",
+    "description": "Ideogram Vector 1 — SVG artwork from a prompt, with up to five image references.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:4",
+      "1:3",
+      "1:2",
+      "9:16",
+      "10:16",
+      "2:3",
+      "3:4",
+      "4:5",
+      "1:1",
+      "5:4",
+      "4:3",
+      "3:2",
+      "16:10",
+      "16:9",
+      "2:1",
+      "3:1",
+      "4:1"
+    ],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 9500
+    },
+    "params": [
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "medium"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.16,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.32
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/vectors/generate-svg"
+  },
+  {
+    "id": "ideogram/ideogram-vector-1-vectorize",
+    "provider": "ideogram",
+    "displayName": "Ideogram Vectorizer",
+    "description": "Ideogram's Vectorizer — turns a raster image into an SVG.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/vectors/image-to-svg"
+  },
+  {
     "id": "ideogram/kling-3-standard",
     "provider": "ideogram",
     "displayName": "Kling 3.0 Standard (Ideogram)",
@@ -10683,7 +21234,115 @@ export const MODELS: ModelEntry[] = [
       "text-to-video",
       "image-to-video"
     ],
-    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/video/generate/kling-3-standard-text-to-video"
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/video/generate/kling-3-standard"
+  },
+  {
+    "id": "ideogram/kling-4",
+    "provider": "ideogram",
+    "displayName": "Kling 4.0 (Ideogram)",
+    "description": "Kling 4.0 through Ideogram — text-to-video, first/last-frame image-to-video, and up to 10 reference images beside them; 3–30 s, 720p or 1080p, always with sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 11000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 10,
+        "min": 3,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.35,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.235
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.157
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/video/generate/kling-4"
   },
   {
     "id": "ideogram/minimax-h3",
@@ -10885,7 +21544,7 @@ export const MODELS: ModelEntry[] = [
       "image-to-video",
       "reference-to-video"
     ],
-    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/video/generate/minimax-h3-text-to-video"
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/video/generate/minimax-h3"
   },
   {
     "id": "ideogram/nano-banana-2",
@@ -10996,6 +21655,116 @@ export const MODELS: ModelEntry[] = [
       "image-to-image"
     ],
     "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/generate/nano-banana-2"
+  },
+  {
+    "id": "ideogram/nano-banana-2-1",
+    "provider": "ideogram",
+    "displayName": "Nano Banana 2.1 (Ideogram)",
+    "description": "Google's Nano Banana 2.1 (Gemini) through Ideogram — text-to-image and edits from up to 10 images, 1K to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "16:9",
+      "9:16",
+      "21:9",
+      "4:1",
+      "1:4",
+      "8:1",
+      "1:8"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 8000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0336,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0504
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0756
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/generate/nano-banana-2-1"
   },
   {
     "id": "ideogram/nano-banana-pro",
@@ -11321,6 +22090,55 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/generate/p-image-ideogram"
   },
   {
+    "id": "ideogram/remove-background",
+    "provider": "ideogram",
+    "displayName": "Ideogram Remove Background",
+    "description": "Ideogram's Remove Background — one image in, the subject on a transparent background out.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": true,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "backgroundRemoval"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.01,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "background-removal"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/remove-background/ideogram-1"
+  },
+  {
     "id": "ideogram/seedance-2",
     "provider": "ideogram",
     "displayName": "Seedance 2.0 (Ideogram)",
@@ -11437,7 +22255,7 @@ export const MODELS: ModelEntry[] = [
       "image-to-video",
       "reference-to-video"
     ],
-    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/video/generate/seedance-2-text-to-video"
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/video/generate/seedance-2"
   },
   {
     "id": "ideogram/seedance-2-5",
@@ -11578,7 +22396,350 @@ export const MODELS: ModelEntry[] = [
       "image-to-video",
       "reference-to-video"
     ],
-    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/video/generate/seedance-2-5-text-to-video"
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/video/generate/seedance-2-5"
+  },
+  {
+    "id": "ideogram/seedream-5-5",
+    "provider": "ideogram",
+    "displayName": "Seedream 5.5 (Ideogram)",
+    "description": "ByteDance's Seedream 5.5 through Ideogram — text-to-image and edits from up to 10 images, 1K to 2K, with an optional transparent background.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 256,
+      "maxWidth": 16383,
+      "minHeight": 256,
+      "maxHeight": 16383,
+      "minPixels": 921600,
+      "maxPixels": 4620000,
+      "maxAspect": 16
+    },
+    "aspectRatios": [
+      "1:1",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "16:9",
+      "9:16",
+      "2:1",
+      "1:2",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 3000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.035,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 2.61
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.016
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.032
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.056
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.064
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.072
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.08
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/generate/seedream-5-5"
+  },
+  {
+    "id": "kling/kling-image-o1",
+    "provider": "kling",
+    "displayName": "Kling Image O1",
+    "description": "Kling Image O1 text-to-image or up to 10 reference images, 1K or 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.028,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://kling.ai/document-api/api/image/o1/image-generation"
   },
   {
     "id": "kling/kling-v2-1",
@@ -11741,7 +22902,422 @@ export const MODELS: ModelEntry[] = [
       "text-to-image",
       "image-to-image"
     ],
-    "referenceUrl": "https://kling.ai/document-api/api/image/3-0-omni/image-generation"
+    "referenceUrl": "https://kling.ai/document-api/api/image/2-1/image-generation"
+  },
+  {
+    "id": "kling/kling-v3-omni",
+    "provider": "kling",
+    "displayName": "Kling Image v3 Omni",
+    "description": "Kling Image 3.0 Omni text-to-image or up to 10 reference images, up to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.028,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.056
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://kling.ai/document-api/api/image/3-0-omni/image-omni"
+  },
+  {
+    "id": "kling/kling-v4",
+    "provider": "kling",
+    "displayName": "Kling Image v4",
+    "description": "Kling Image 4.0 text-to-image or up to 10 reference images, at 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 21000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.063,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.094
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.018
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.021
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.027
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://kling.ai/document-api/api/image/4-0/image-generation"
+  },
+  {
+    "id": "kling/video-kling-o1",
+    "provider": "kling",
+    "displayName": "Kling Video O1",
+    "description": "Kling O1 text-to-video, first/last-frame image-to-video or up to 7 reference images, 3-10 s, 720p or 1080p, without sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 10
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.42,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.084
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.112
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://kling.ai/document-api/api/video/o1/video-omni"
   },
   {
     "id": "kling/video-kling-v2-5-turbo",
@@ -12046,7 +23622,7 @@ export const MODELS: ModelEntry[] = [
     ],
     "promptLimits": {
       "required": true,
-      "maxLength": 2500
+      "maxLength": 3072
     },
     "params": [
       {
@@ -12147,6 +23723,171 @@ export const MODELS: ModelEntry[] = [
       "image-to-video"
     ],
     "referenceUrl": "https://kling.ai/document-api/api/video/3-0-omni/text-to-video"
+  },
+  {
+    "id": "kling/video-kling-v3-omni",
+    "provider": "kling",
+    "displayName": "Kling Video v3 Omni",
+    "description": "Kling 3.0 Omni text-to-video, first/last-frame image-to-video and up to 7 reference images, with native audio, multi-shot and up to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 3072
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.42,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.084
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.112
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.112
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.42
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://kling.ai/document-api/api/video/3-0-omni/video-omni"
   },
   {
     "id": "kling/video-kling-v3-turbo",
@@ -12252,7 +23993,7 @@ export const MODELS: ModelEntry[] = [
     "id": "kling/video-kling-v4",
     "provider": "kling",
     "displayName": "Kling Video v4",
-    "description": "Kling 4.0 text/image-to-video (first and last frame), 3-30 s, up to 1080p.",
+    "description": "Kling 4.0 text-to-video, first/last-frame image-to-video and up to 10 reference images, 3-30 s, up to 4K, with optional HDR.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -12286,10 +24027,10 @@ export const MODELS: ModelEntry[] = [
         "first_frame",
         "last_frame"
       ],
-      "unlessReference": false,
+      "unlessReference": true,
       "defaultRole": "first_frame"
     },
-    "maxRefImages": 2,
+    "maxRefImages": 10,
     "refRoles": [
       {
         "name": "first_frame",
@@ -12303,6 +24044,12 @@ export const MODELS: ModelEntry[] = [
         "min": 0,
         "max": 1,
         "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
       }
     ],
     "promptLimits": {
@@ -12322,7 +24069,8 @@ export const MODELS: ModelEntry[] = [
         "kind": "string",
         "enum": [
           "720p",
-          "1080p"
+          "1080p",
+          "4k"
         ],
         "default": "1080p"
       }
@@ -12350,14 +24098,275 @@ export const MODELS: ModelEntry[] = [
             "kind": "perSecond",
             "value": 0.157
           }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.549
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "extra.dynamic_range",
+              "is": "eq",
+              "value": "hdr"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.282
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "extra.dynamic_range",
+              "is": "eq",
+              "value": "hdr"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.627
+          }
         }
       ]
     },
     "tags": [
       "text-to-video",
-      "image-to-video"
+      "image-to-video",
+      "reference-to-video",
+      "premium"
     ],
     "referenceUrl": "https://kling.ai/document-api/api/video/4-0/text-to-video"
+  },
+  {
+    "id": "kling/video-kling-v4-5-preview",
+    "provider": "kling",
+    "displayName": "Kling Video v4.5 Preview",
+    "description": "Kling 4.5 Preview text-to-video and first/last-frame image-to-video, 3-45 s, at 480p or 1080p, with native audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 22000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 30,
+        "min": 3,
+        "max": 45
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "1080p"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 7.38,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.246
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.066
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "premium",
+      "preview"
+    ],
+    "referenceUrl": "https://kling.ai/document-api/api/video/4-5-preview/text-to-video"
+  },
+  {
+    "id": "kling/video-kling-v4-flash",
+    "provider": "kling",
+    "displayName": "Kling Video v4 Flash",
+    "description": "Kling 4.0 Flash text-to-video, first-frame image-to-video and up to 10 reference images, 3-20 s at 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": true,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 11000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 10,
+        "min": 3,
+        "max": 20
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.94,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.094
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://kling.ai/document-api/api/video/4-0-flash/text-to-video"
   },
   {
     "id": "leonardo/diffusion-xl",
@@ -16053,7 +28062,1405 @@ export const MODELS: ModelEntry[] = [
       "animation",
       "3d-operation"
     ],
-    "referenceUrl": "https://docs.meshy.ai/en/api/animation"
+    "referenceUrl": "https://docs.meshy.ai/api/v2/animation"
+  },
+  {
+    "id": "meshy/meshy-6-lite",
+    "provider": "meshy",
+    "displayName": "Meshy 6 Lite",
+    "description": "Meshy's cheapest standard model, for drafts: a mesh of 30,000 faces unless you set a count, from a prompt, one image, or up to four views (the front one required). A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.10."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "triangle",
+          "quad"
+        ],
+        "default": "triangle",
+        "label": "Topology",
+        "description": "The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 30000,
+        "min": 100,
+        "max": 300000,
+        "label": "Target polycount",
+        "description": "The face count Meshy remeshes to."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.10 more."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "multiview"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/image-to-3d"
+  },
+  {
+    "id": "meshy/meshy-6-lite-retexture",
+    "provider": "meshy",
+    "displayName": "Meshy 6 Lite Retexture",
+    "description": "Paints a mesh with Meshy 6 Lite from a prompt, or from a style image instead, at 2K with PBR maps. The mesh keeps its size and comes back centred.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint: Meshy's own by its task id, anything else sent inline as a glb (at most 100 MB).",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR maps",
+        "description": "Metallic, roughness and normal maps besides the base colour. No extra charge."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels; this model makes 2K only."
+      },
+      {
+        "name": "keep_uvs",
+        "kind": "bool",
+        "label": "Keep UVs",
+        "description": "On paints the source's own UV layout, off makes a new one (`uv_mode`). Left out, Meshy keeps a layout it can use."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "meshy",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/retexture"
+  },
+  {
+    "id": "meshy/meshy-7-retexture",
+    "provider": "meshy",
+    "displayName": "Meshy 7 Retexture",
+    "description": "Paints a mesh with Meshy 7 from a prompt, or from one to four style images (the front view first) instead: PBR maps, and a base colour up to 8K. The mesh keeps its size and comes back centred.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint: Meshy's own by its task id, anything else sent inline as a glb (at most 60 MB).",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 60000000
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR maps",
+        "description": "Metallic, roughness and normal maps besides the base colour. No extra charge."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.10 more."
+      },
+      {
+        "name": "keep_uvs",
+        "kind": "bool",
+        "label": "Keep UVs",
+        "description": "On paints the source's own UV layout, off makes a new one (`uv_mode`). Left out, Meshy keeps a layout it can use."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "meshy",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/retexture"
+  },
+  {
+    "id": "meshy/meshy-7.1",
+    "provider": "meshy",
+    "displayName": "Meshy 7.1",
+    "description": "Meshy 7.1, from a prompt, one image, or up to four views (the front one required), remeshed to `target_polycount`. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.40."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "triangle",
+          "quad"
+        ],
+        "default": "triangle",
+        "label": "Topology",
+        "description": "The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 300000,
+        "min": 100,
+        "max": 300000,
+        "label": "Target polycount",
+        "description": "The face count Meshy remeshes to. litegen's default is the most it makes; Meshy's own is 30,000."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.10 more."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.7
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_resolution",
+              "is": "eq",
+              "value": "2k"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "multiview"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/image-to-3d"
+  },
+  {
+    "id": "meshy/meshy-7.5",
+    "provider": "meshy",
+    "displayName": "Meshy 7.5",
+    "description": "Meshy's most detailed model, from a prompt, one image, or up to four views (the front one required). litegen always has it remeshed to `target_polycount`: left alone, the mesh runs to millions of triangles, more than litegen reads. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.40."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "triangle",
+          "quad"
+        ],
+        "default": "triangle",
+        "label": "Topology",
+        "description": "The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 300000,
+        "min": 100,
+        "max": 300000,
+        "label": "Target polycount",
+        "description": "The face count Meshy remeshes to. litegen's default is the most it makes; Meshy's own is 30,000."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.10 more."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.6,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.7
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_resolution",
+              "is": "eq",
+              "value": "2k"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "multiview"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/image-to-3d"
+  },
+  {
+    "id": "meshy/meshy-n1-retexture",
+    "provider": "meshy",
+    "displayName": "Meshy N1 Retexture",
+    "description": "Paints a mesh with Meshy N1 from one to four style images, the front view first: a clean 2K base colour with few seams, no PBR maps and no prompt. The mesh keeps its size and comes back centred.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": true,
+        "min": 1,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint: Meshy's own by its task id, anything else sent inline as a glb (at most 100 MB).",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "keep_uvs",
+        "kind": "bool",
+        "label": "Keep UVs",
+        "description": "On paints the source's own UV layout, off makes a new one (`uv_mode`). Left out, Meshy keeps a layout it can use."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "meshy",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/retexture"
+  },
+  {
+    "id": "meshy/meshy-t2",
+    "provider": "meshy",
+    "displayName": "Meshy T2",
+    "description": "Meshy's fastest low-poly model: a triangle mesh with separate parts from a prompt or one image, 4,000 faces unless you set a count. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.10."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 4000,
+        "min": 100,
+        "max": 15000,
+        "label": "Target polycount",
+        "description": "The triangle count to make the mesh at."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.10 more."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "low-poly"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/image-to-3d"
+  },
+  {
+    "id": "meshy/meshy-t2.5",
+    "provider": "meshy",
+    "displayName": "Meshy T2.5",
+    "description": "A clean low-poly triangle mesh from a prompt or one image, at the face count you set: Meshy's pick for a character to rig. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.10."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 15000,
+        "min": 100,
+        "max": 30000,
+        "label": "Target polycount",
+        "description": "The triangle count to make the mesh at."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.10 more."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "low-poly"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/image-to-3d"
+  },
+  {
+    "id": "meshy/meshy-t3-preview",
+    "provider": "meshy",
+    "displayName": "Meshy T3 Preview",
+    "description": "A clean low-poly mesh of mostly quads, from a prompt or one image, at the face count you set. A prompt beside an image guides the texture.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 800
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Off makes the mesh alone, for $0.20."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. No extra charge."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "quad",
+          "triangle"
+        ],
+        "default": "quad",
+        "label": "Topology",
+        "description": "A glb holds each quad as two triangles; Meshy's own fbx keeps quads."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "min": 100,
+        "max": 15000,
+        "label": "Target polycount",
+        "description": "Faces of the chosen topology. Left out, Meshy makes 7,500 quads or 15,000 triangles."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "The base colour map's size in pixels. 8192 costs $0.10 more."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.5
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "meshy",
+      "low-poly"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/image-to-3d"
   },
   {
     "id": "meshy/rig",
@@ -16114,7 +29521,7 @@ export const MODELS: ModelEntry[] = [
         "kind": "float",
         "default": 1.7,
         "label": "Height (m)",
-        "description": "The character's height in metres (Meshy's height_meters)."
+        "description": "The character's height in metres (Meshy's height_meters). Left out, a humanoid is made 1.7 m tall and a quadruped keeps its own size."
       },
       {
         "name": "joint_naming",
@@ -16156,7 +29563,202 @@ export const MODELS: ModelEntry[] = [
       "rig",
       "3d-operation"
     ],
-    "referenceUrl": "https://docs.meshy.ai/en/api/rigging"
+    "referenceUrl": "https://docs.meshy.ai/api/v2/rigging"
+  },
+  {
+    "id": "minimax/I2V-01",
+    "provider": "minimax",
+    "displayName": "MiniMax I2V-01",
+    "description": "MiniMax I2V-01 image-to-video (legacy), 6s at 720P from a first frame.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 6,
+        "min": 6,
+        "max": 6
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720P"
+        ],
+        "default": "720P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.43,
+      "unit": "video",
+      "rules": []
+    },
+    "tags": [
+      "image-to-video"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-i2v"
+  },
+  {
+    "id": "minimax/I2V-01-Director",
+    "provider": "minimax",
+    "displayName": "MiniMax I2V-01 Director",
+    "description": "MiniMax I2V-01 Director image-to-video (legacy) with [camera command] control, 6s at 720P from a first frame.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 6,
+        "min": 6,
+        "max": 6
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720P"
+        ],
+        "default": "720P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.43,
+      "unit": "video",
+      "rules": []
+    },
+    "tags": [
+      "image-to-video"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-i2v"
+  },
+  {
+    "id": "minimax/I2V-01-live",
+    "provider": "minimax",
+    "displayName": "MiniMax I2V-01 Live",
+    "description": "MiniMax I2V-01 Live image-to-video (legacy), 6s at 720P from a first frame.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 6,
+        "min": 6,
+        "max": 6
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720P"
+        ],
+        "default": "720P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.43,
+      "unit": "video",
+      "rules": []
+    },
+    "tags": [
+      "image-to-video"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-i2v"
   },
   {
     "id": "minimax/image-01",
@@ -16233,10 +29835,76 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://platform.minimax.io/docs/api-reference/image-generation-t2i"
   },
   {
+    "id": "minimax/image-01-live",
+    "provider": "minimax",
+    "displayName": "MiniMax image-01-live",
+    "description": "MiniMax image-01-live text-to-image with subject reference, in hand-drawn and cartoon styles.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "4:3",
+      "3:2",
+      "2:3",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "subject",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 1500
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0035,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/image-generation-t2i"
+  },
+  {
     "id": "minimax/MiniMax-H3",
     "provider": "minimax",
     "displayName": "MiniMax H3",
-    "description": "MiniMax H3 text-to-video, image-to-video (first/last frame) and reference-to-video, up to 2K.",
+    "description": "MiniMax H3 text-to-video, image-to-video (first/last frame) and reference-to-video, up to 2K, with audio.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -16304,6 +29972,11 @@ export const MODELS: ModelEntry[] = [
     },
     "params": [
       {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
         "name": "duration_seconds",
         "kind": "int",
         "default": 5,
@@ -16314,6 +29987,7 @@ export const MODELS: ModelEntry[] = [
         "name": "resolution",
         "kind": "string",
         "enum": [
+          "480P",
           "768P",
           "2K"
         ],
@@ -16329,6 +30003,19 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "perSecond",
             "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.038
           }
         },
         {
@@ -16477,6 +30164,11 @@ export const MODELS: ModelEntry[] = [
     },
     "params": [
       {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
         "name": "duration_seconds",
         "kind": "int",
         "default": 5,
@@ -16579,6 +30271,695 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-v2-create"
   },
   {
+    "id": "minimax/MiniMax-H3-Image",
+    "provider": "minimax",
+    "displayName": "MiniMax H3 Image",
+    "description": "MiniMax H3 Image — text-to-image and editing with up to 16 reference images, 1K to 4K or an exact size.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 468,
+      "maxWidth": 7745,
+      "minHeight": 468,
+      "maxHeight": 7745,
+      "minPixels": 655360,
+      "maxPixels": 20000000,
+      "maxAspect": 3
+    },
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "5:4",
+      "4:5",
+      "2:1",
+      "1:2",
+      "21:9",
+      "9:21",
+      "3:1",
+      "1:3"
+    ],
+    "maxRefImages": 16,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "4K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06879,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07312
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07914
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02333
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02658
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04177
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02179
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02654
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03563
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 4.205568
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02333
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 4.205568
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02658
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 4.205568
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04177
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02179
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.02654
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03563
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/image-generation-h3-generations"
+  },
+  {
+    "id": "minimax/MiniMax-H3-Image-Highspeed",
+    "provider": "minimax",
+    "displayName": "MiniMax H3 Image Highspeed",
+    "description": "MiniMax H3 Image Highspeed — H3 Image's faster tier; text-to-image and editing with up to 16 reference images, 1K to 4K or an exact size.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 468,
+      "maxWidth": 7745,
+      "minHeight": 468,
+      "maxHeight": 7745,
+      "minPixels": 655360,
+      "maxPixels": 20000000,
+      "maxAspect": 3
+    },
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "5:4",
+      "4:5",
+      "2:1",
+      "1:2",
+      "21:9",
+      "9:21",
+      "3:1",
+      "1:3"
+    ],
+    "maxRefImages": 16,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "4K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.13001,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13673
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15407
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03622
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04576
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06069
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03529
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04525
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06037
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 4.205568
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03622
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 4.205568
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04576
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 4.205568
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06069
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03529
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04525
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06037
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/image-generation-h3-generations"
+  },
+  {
     "id": "minimax/MiniMax-H3-Lite",
     "provider": "minimax",
     "displayName": "MiniMax H3 Lite",
@@ -16649,6 +31030,11 @@ export const MODELS: ModelEntry[] = [
       "maxLength": 7000
     },
     "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
       {
         "name": "duration_seconds",
         "kind": "int",
@@ -16755,7 +31141,7 @@ export const MODELS: ModelEntry[] = [
     "id": "minimax/MiniMax-H3-Max",
     "provider": "minimax",
     "displayName": "MiniMax H3 Max",
-    "description": "MiniMax H3 Max, the fast H3 variant — text-to-video, image-to-video (first/last frame) and reference-to-video.",
+    "description": "MiniMax H3 Max, the fast H3 variant — text-to-video, image-to-video (first/last frame) and reference-to-video, up to 1080P, with audio.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -16819,9 +31205,14 @@ export const MODELS: ModelEntry[] = [
     ],
     "promptLimits": {
       "required": true,
-      "maxLength": 7000
+      "maxLength": 50000
     },
     "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
       {
         "name": "duration_seconds",
         "kind": "int",
@@ -16834,7 +31225,8 @@ export const MODELS: ModelEntry[] = [
         "kind": "string",
         "enum": [
           "480P",
-          "768P"
+          "768P",
+          "1080P"
         ],
         "default": "768P"
       }
@@ -16861,6 +31253,19 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "perSecond",
             "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.16
           }
         },
         {
@@ -16965,6 +31370,697 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-v2-create"
   },
   {
+    "id": "minimax/MiniMax-H3-Max-Turbo",
+    "provider": "minimax",
+    "displayName": "MiniMax H3 Max Turbo",
+    "description": "MiniMax H3 Max Turbo — the faster, lower-cost H3 Max; text-to-video, image-to-video (first/last frame) and reference-to-video, up to 1080P, with audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 7000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "768P",
+          "1080P"
+        ],
+        "default": "768P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.025
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "range",
+              "gte": 1
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "range",
+              "gte": 1
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.24
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.36
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.42
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-v2-create"
+  },
+  {
+    "id": "minimax/MiniMax-H3-MG",
+    "provider": "minimax",
+    "displayName": "MiniMax H3 MG",
+    "description": "MiniMax H3 hosted by MachGen — text-to-video, image-to-video (first/last frame) and reference-to-video at 768P or 2K, with audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 7000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "768P",
+          "2K"
+        ],
+        "default": "768P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "range",
+              "gte": 1
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.reference",
+              "is": "range",
+              "gte": 1
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-v2-create"
+  },
+  {
+    "id": "minimax/MiniMax-H3-NC",
+    "provider": "minimax",
+    "displayName": "MiniMax H3 NC",
+    "description": "MiniMax H3 Fast by Nunchux AI, for previews and quick iteration — text-to-video, image-to-video (first/last frame) and reference-to-video, with audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 7000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "768P"
+        ],
+        "default": "768P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.15,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.022
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "768P"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "768P"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "768P"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "768P"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.011
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.022
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.033
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.044
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-v2-create"
+  },
+  {
     "id": "minimax/MiniMax-Hailuo-02",
     "provider": "minimax",
     "displayName": "MiniMax Hailuo 02",
@@ -17006,7 +32102,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
+      "required": false,
       "maxLength": 2000
     },
     "params": [
@@ -17027,7 +32123,8 @@ export const MODELS: ModelEntry[] = [
         "enum": [
           "768P",
           "1080P"
-        ]
+        ],
+        "default": "768P"
       }
     ],
     "pricing": {
@@ -17104,7 +32201,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
+      "required": false,
       "maxLength": 2000
     },
     "params": [
@@ -17125,7 +32222,8 @@ export const MODELS: ModelEntry[] = [
         "enum": [
           "768P",
           "1080P"
-        ]
+        ],
+        "default": "768P"
       }
     ],
     "pricing": {
@@ -17201,7 +32299,7 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
+      "required": false,
       "maxLength": 2000
     },
     "params": [
@@ -17263,6 +32361,180 @@ export const MODELS: ModelEntry[] = [
       "fast"
     ],
     "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-i2v"
+  },
+  {
+    "id": "minimax/S2V-01",
+    "provider": "minimax",
+    "displayName": "MiniMax S2V-01",
+    "description": "MiniMax S2V-01 subject-reference video (legacy), 6s at 720P with the person in the reference image.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "subject",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 6,
+        "min": 6,
+        "max": 6
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.65,
+      "unit": "video",
+      "rules": []
+    },
+    "tags": [
+      "image-to-video",
+      "subject-reference"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-s2v"
+  },
+  {
+    "id": "minimax/T2V-01",
+    "provider": "minimax",
+    "displayName": "MiniMax T2V-01",
+    "description": "MiniMax T2V-01 text-to-video (legacy), 6s at 720P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 6,
+        "min": 6,
+        "max": 6
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720P"
+        ],
+        "default": "720P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.43,
+      "unit": "video",
+      "rules": []
+    },
+    "tags": [
+      "text-to-video"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-t2v"
+  },
+  {
+    "id": "minimax/T2V-01-Director",
+    "provider": "minimax",
+    "displayName": "MiniMax T2V-01 Director",
+    "description": "MiniMax T2V-01 Director text-to-video (legacy) with [camera command] control, 6s at 720P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "float",
+        "default": 6,
+        "min": 6,
+        "max": 6
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720P"
+        ],
+        "default": "720P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.43,
+      "unit": "video",
+      "rules": []
+    },
+    "tags": [
+      "text-to-video"
+    ],
+    "referenceUrl": "https://platform.minimax.io/docs/api-reference/video-generation-t2v"
   },
   {
     "id": "openai/gpt-image-2",
@@ -17374,14 +32646,51 @@ export const MODELS: ModelEntry[] = [
         {
           "when": [
             {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.01728
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03456
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.053
+          }
+        },
+        {
+          "when": [
+            {
               "fact": "quality",
               "is": "eq",
               "value": "low"
             }
           ],
           "effect": {
-            "kind": "usd",
-            "value": 0.006
+            "kind": "multiply",
+            "value": 0.11320754717
           }
         },
         {
@@ -17393,15 +32702,106 @@ export const MODELS: ModelEntry[] = [
             }
           ],
           "effect": {
-            "kind": "usd",
-            "value": 0.211
+            "kind": "multiply",
+            "value": 3.98113207547
           }
         },
         {
-          "when": [],
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
           "effect": {
-            "kind": "multiplyPerMegapixelAbove",
-            "value": 1.048576
+            "kind": "usd",
+            "value": 0.0412
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0412
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0047
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0047
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1646
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "high"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1646
           }
         }
       ]
@@ -17521,6 +32921,69 @@ export const MODELS: ModelEntry[] = [
         {
           "when": [
             {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.00432
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.00864
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0132
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0103
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0103
+          }
+        },
+        {
+          "when": [
+            {
               "fact": "quality",
               "is": "eq",
               "value": "low"
@@ -17571,10 +33034,75 @@ export const MODELS: ModelEntry[] = [
           }
         },
         {
-          "when": [],
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
           "effect": {
-            "kind": "multiplyPerMegapixelAbove",
-            "value": 1.048576
+            "kind": "usd",
+            "value": 0.0047
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0047
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0738
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0738
           }
         }
       ]
@@ -17695,6 +33223,69 @@ export const MODELS: ModelEntry[] = [
         {
           "when": [
             {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.00432
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.00864
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0132
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0103
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0103
+          }
+        },
+        {
+          "when": [
+            {
               "fact": "quality",
               "is": "eq",
               "value": "low"
@@ -17745,10 +33336,75 @@ export const MODELS: ModelEntry[] = [
           }
         },
         {
-          "when": [],
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
           "effect": {
-            "kind": "multiplyPerMegapixelAbove",
-            "value": 1.048576
+            "kind": "usd",
+            "value": 0.0047
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0047
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0738
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0738
           }
         }
       ]
@@ -17765,7 +33421,7 @@ export const MODELS: ModelEntry[] = [
     "id": "openai/gpt-image-2.6-flare",
     "provider": "openai",
     "displayName": "GPT Image 2.6 Flare",
-    "description": "OpenAI GPT Image 2.6 Flare, image generation and editing for fast iteration. Text-to-image plus prompt-driven editing with up to 16 input images via the images/edits endpoint. Arbitrary resolutions (both dimensions divisible by 16, aspect ratio between 1:3 and 3:1); quality up to `xhigh` and `max`, and a `complexity` setting.",
+    "description": "OpenAI GPT Image 2.6 Flare, image generation and editing for fast iteration. Text-to-image plus prompt-driven editing with up to 16 input images via the images/edits endpoint. Arbitrary resolutions (both dimensions divisible by 16, aspect ratio between 1:3 and 3:1); quality up to `xhigh` and `max`, transparent backgrounds, and a `complexity` setting.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -17828,6 +33484,14 @@ export const MODELS: ModelEntry[] = [
         "default": "png"
       },
       {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
         "name": "quality",
         "kind": "string",
         "enum": [
@@ -17848,6 +33512,69 @@ export const MODELS: ModelEntry[] = [
         {
           "when": [
             {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.014256
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.028512
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0435
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.034
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.034
+          }
+        },
+        {
+          "when": [
+            {
               "fact": "quality",
               "is": "eq",
               "value": "low"
@@ -17855,7 +33582,7 @@ export const MODELS: ModelEntry[] = [
           ],
           "effect": {
             "kind": "multiply",
-            "value": 0.567978
+            "value": 0.568668
           }
         },
         {
@@ -17898,10 +33625,75 @@ export const MODELS: ModelEntry[] = [
           }
         },
         {
-          "when": [],
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
           "effect": {
-            "kind": "multiplyPerMegapixelAbove",
-            "value": 1.048576
+            "kind": "usd",
+            "value": 0.0199
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0199
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0738
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0738
           }
         }
       ]
@@ -17917,7 +33709,7 @@ export const MODELS: ModelEntry[] = [
     "id": "openai/gpt-image-2.6-sunburst",
     "provider": "openai",
     "displayName": "GPT Image 2.6 Sunburst",
-    "description": "OpenAI GPT Image 2.6 Sunburst, image generation and editing for detailed visual work. Text-to-image plus prompt-driven editing with up to 16 input images via the images/edits endpoint. Arbitrary resolutions (both dimensions divisible by 16, aspect ratio between 1:3 and 3:1); quality up to `xhigh` and `max`, and a `complexity` setting.",
+    "description": "OpenAI GPT Image 2.6 Sunburst, image generation and editing for detailed visual work. Text-to-image plus prompt-driven editing with up to 16 input images via the images/edits endpoint. Arbitrary resolutions (both dimensions divisible by 16, aspect ratio between 1:3 and 3:1); quality up to `xhigh` and `max`, transparent backgrounds, and a `complexity` setting.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -17980,6 +33772,14 @@ export const MODELS: ModelEntry[] = [
         "default": "png"
       },
       {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
         "name": "quality",
         "kind": "string",
         "enum": [
@@ -18000,6 +33800,69 @@ export const MODELS: ModelEntry[] = [
         {
           "when": [
             {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "perMegapixel",
+            "value": 0.014256
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.028512
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0435
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.034
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.034
+          }
+        },
+        {
+          "when": [
+            {
               "fact": "quality",
               "is": "eq",
               "value": "low"
@@ -18007,7 +33870,7 @@ export const MODELS: ModelEntry[] = [
           ],
           "effect": {
             "kind": "multiply",
-            "value": 0.567978
+            "value": 0.568668
           }
         },
         {
@@ -18050,10 +33913,75 @@ export const MODELS: ModelEntry[] = [
           }
         },
         {
-          "when": [],
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
           "effect": {
-            "kind": "multiplyPerMegapixelAbove",
-            "value": 1.048576
+            "kind": "usd",
+            "value": 0.0199
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "low"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0199
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1536x1024"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0738
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "eq",
+              "value": "1024x1536"
+            },
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "xhigh"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0738
           }
         }
       ]
@@ -18066,10 +33994,462 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://developers.openai.com/api/reference/resources/images/methods/generate"
   },
   {
-    "id": "pixellab/pixflux",
+    "id": "pixellab/bitforge",
     "provider": "pixellab",
-    "displayName": "PixelLab Pixflux",
-    "description": "PixelLab's pixflux: native pixel art from text at 16–400 px a side, never upscaled, in a forced palette when one is sent.",
+    "displayName": "PixelLab Bitforge",
+    "description": "PixelLab's Bitforge: native pixel art at 16–200 px a side in the style of a reference image, in a forced palette, or drawn over an init image.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": true
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "pixelArt"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 16,
+      "maxWidth": 200,
+      "minHeight": 16,
+      "maxHeight": 200
+    },
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      },
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "The colours to draw in, as #rrggbb (PixelLab's color_image).",
+        "maxColors": 256,
+        "forced": true
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 8,
+        "min": 1,
+        "max": 20
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.00716,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 0.001024
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0071
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.004096,
+              "lte": 0.016384
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.00797
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.016384
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.01122
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "background",
+              "is": "eq",
+              "value": "transparent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.00738
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "background",
+              "is": "eq",
+              "value": "transparent"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 0.001024
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.00734
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "background",
+              "is": "eq",
+              "value": "transparent"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.004096,
+              "lte": 0.016384
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.00821
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "background",
+              "is": "eq",
+              "value": "transparent"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.016384
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.01285
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "pixel-art",
+      "styled"
+    ],
+    "referenceUrl": "https://api.pixellab.ai/v2/redoc#operation/generate_image_bitforge_create_image_bitforge_post"
+  },
+  {
+    "id": "pixellab/image-to-pixelart",
+    "provider": "pixellab",
+    "displayName": "PixelLab Image to Pixel Art",
+    "description": "PixelLab's converter — redraws a picture as pixel art of up to 256 px a side, a quarter of the picture's size unless one is asked for.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": true
+    },
+    "modalities": [
+      "imageToImage",
+      "pixelArt"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 16,
+      "maxWidth": 256,
+      "minHeight": 16,
+      "maxHeight": 256
+    },
+    "sizeLabel": "Output size",
+    "sizeDescription": "The pixel art's size; keep the picture's shape.",
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 8,
+        "min": 1,
+        "max": 20
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.01164,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 0.004096
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.004096,
+              "lte": 0.016384
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.00666
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image",
+      "pixel-art"
+    ],
+    "referenceUrl": "https://api.pixellab.ai/v2/redoc#operation/image_to_pixelart_image_to_pixelart_post"
+  },
+  {
+    "id": "pixellab/inpaint",
+    "provider": "pixellab",
+    "displayName": "PixelLab Inpaint",
+    "description": "PixelLab's inpainting for pixel art — redraws what the mask covers in an image of 16–200 px a side.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string"
+      },
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "The colours to draw in, as #rrggbb (PixelLab's color_image).",
+        "maxColors": 256,
+        "forced": true
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 3,
+        "min": 1,
+        "max": 10
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to redraw, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.01122,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "background",
+              "is": "eq",
+              "value": "transparent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.01285
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting",
+      "pixel-art"
+    ],
+    "referenceUrl": "https://api.pixellab.ai/v2/redoc#operation/generate_inpainting_inpaint_post"
+  },
+  {
+    "id": "pixellab/pixen",
+    "provider": "pixellab",
+    "displayName": "PixelLab Pixen",
+    "description": "PixelLab's Pixen: native pixel art from text up to 512x512 px in area, 16–768 px a side, with an optional transparent background.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -18092,13 +34472,159 @@ export const MODELS: ModelEntry[] = [
     "sizes": [],
     "sizeRange": {
       "minWidth": 16,
-      "maxWidth": 400,
+      "maxWidth": 768,
       "minHeight": 16,
-      "maxHeight": 400
+      "maxHeight": 768,
+      "multipleOf": 4,
+      "maxPixels": 262144
     },
     "aspectRatios": [],
     "maxRefImages": 0,
     "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.00718,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 0.001024
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.007
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.004096,
+              "lte": 0.016384
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.00793
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.016384,
+              "lte": 0.065536
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0089
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.065536
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0169
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "pixel-art"
+    ],
+    "referenceUrl": "https://api.pixellab.ai/v2/redoc#operation/generate_image_pixen_create_image_pixen_post"
+  },
+  {
+    "id": "pixellab/pixflux",
+    "provider": "pixellab",
+    "displayName": "PixelLab Pixflux",
+    "description": "PixelLab's pixflux: native pixel art from text at 16–400 px a side, never upscaled, in a forced palette when one is sent, or drawn over an init image.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": true
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "pixelArt"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 16,
+      "maxWidth": 400,
+      "minHeight": 16,
+      "maxHeight": 400,
+      "minPixels": 1024
+    },
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
     "promptLimits": {
       "required": true,
       "maxLength": 2000
@@ -18135,21 +34661,150 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "pricing": {
-      "baseCostUsd": 0.013,
+      "baseCostUsd": 0.00793,
       "unit": "image",
-      "rules": []
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.016384,
+              "lte": 0.1024
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0101
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.1024
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0132
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "background",
+              "is": "eq",
+              "value": "transparent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.00047
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "background",
+              "is": "eq",
+              "value": "transparent"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 0.004096
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.00008
+          }
+        }
+      ]
     },
     "tags": [
       "text-to-image",
+      "image-to-image",
       "pixel-art"
     ],
     "referenceUrl": "https://api.pixellab.ai/v2/redoc#operation/generate_image_pixflux_create_image_pixflux_post"
   },
   {
+    "id": "pixellab/remove-background",
+    "provider": "pixellab",
+    "displayName": "PixelLab Remove Background",
+    "description": "PixelLab's background removal for pixel art up to 400x400 px.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": true,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "backgroundRemoval"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.00593,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "background-removal",
+      "pixel-art"
+    ],
+    "referenceUrl": "https://api.pixellab.ai/v2/redoc#operation/remove_background_endpoint_remove_background_post"
+  },
+  {
     "id": "pixverse/c1",
     "provider": "pixverse",
     "displayName": "PixVerse C1",
-    "description": "PixVerse C1 cinematic text/image-to-video + first/last-frame transition, 1-15s, optional native audio.",
+    "description": "PixVerse C1 cinematic text/image-to-video, first/last-frame transition and up to seven reference images, 1-15s, optional native audio.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -18188,7 +34843,7 @@ export const MODELS: ModelEntry[] = [
       "unlessReference": false,
       "defaultRole": "first_frame"
     },
-    "maxRefImages": 2,
+    "maxRefImages": 7,
     "refRoles": [
       {
         "name": "first_frame",
@@ -18202,6 +34857,16 @@ export const MODELS: ModelEntry[] = [
         "min": 0,
         "max": 1,
         "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
       }
     ],
     "promptLimits": {
@@ -18729,7 +35394,7 @@ export const MODELS: ModelEntry[] = [
     "id": "pixverse/v5-multi-transition",
     "provider": "pixverse",
     "displayName": "PixVerse v5 Multi-Transition",
-    "description": "Keyframe-to-video on PixVerse v5. Two to 31 `keyframe` images, the first at 0 s and each at a whole second, become one clip that passes through each in turn and ends on the last; the prompt describes every segment.",
+    "description": "Keyframe-to-video on PixVerse v5. Two to seven `keyframe` images, the first at 0 s and each at a whole second, become one clip that passes through each in turn and ends on the last; the prompt describes every transition. Two images sit at most 8 s apart, three or more at most 5 s.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -18750,13 +35415,13 @@ export const MODELS: ModelEntry[] = [
     ],
     "sizes": [],
     "aspectRatios": [],
-    "maxRefImages": 31,
+    "maxRefImages": 7,
     "refRoles": [
       {
         "name": "keyframe",
         "required": true,
         "min": 2,
-        "max": 31
+        "max": 7
       }
     ],
     "promptLimits": {
@@ -20258,10 +36923,490 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.platform.pixverse.ai/multi-transition-video-43051215e0.md"
   },
   {
+    "id": "pixverse/v5.5",
+    "provider": "pixverse",
+    "displayName": "PixVerse V5.5",
+    "description": "PixVerse V5.5 text/image-to-video and up to seven reference images, 5, 8 or 10s, single- or multi-shot, optional native audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2048
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 10,
+        "values": [
+          5,
+          8,
+          10
+        ]
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "540p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.44
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2666667
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            },
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.5333333
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            },
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.5866667
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.5333333
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1.0666667
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0444444
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.generate_multi_clip_switch",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1333333
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.platform.pixverse.ai/text-to-video-13016634e0"
+  },
+  {
+    "id": "pixverse/v5.6",
+    "provider": "pixverse",
+    "displayName": "PixVerse V5.6",
+    "description": "PixVerse V5.6 text/image-to-video, first/last-frame transition and up to seven reference images, 5, 8 or 10s, optional native audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2048
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 10,
+        "values": [
+          5,
+          8,
+          10
+        ]
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "540p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1555556,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3111111
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3422222
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            },
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            },
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.44
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3333333
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6666667
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.platform.pixverse.ai/text-to-video-13016634e0"
+  },
+  {
     "id": "pixverse/v6",
     "provider": "pixverse",
     "displayName": "PixVerse V6",
-    "description": "PixVerse V6 text/image-to-video + first/last-frame transition, 1-15s, optional native audio.",
+    "description": "PixVerse V6 text/image-to-video, first/last-frame transition and up to seven reference images, 1-15s, optional native audio.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -20300,7 +37445,7 @@ export const MODELS: ModelEntry[] = [
       "unlessReference": false,
       "defaultRole": "first_frame"
     },
-    "maxRefImages": 2,
+    "maxRefImages": 7,
     "refRoles": [
       {
         "name": "first_frame",
@@ -20314,6 +37459,16 @@ export const MODELS: ModelEntry[] = [
         "min": 0,
         "max": 1,
         "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
       }
     ],
     "promptLimits": {
@@ -20688,6 +37843,521 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.platform.pixverse.ai/text-to-video-13016634e0"
   },
   {
+    "id": "pixverse/v7",
+    "provider": "pixverse",
+    "displayName": "PixVerse V7",
+    "description": "PixVerse V7 text/image-to-video and up to 30 reference images, 3-60s at up to 2K, with optional native audio at no extra cost.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "2:3",
+      "3:2",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 30,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 30,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 60
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "2k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.35555556,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07111111
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03555556
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14222222
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.26666667
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "premium"
+    ],
+    "referenceUrl": "https://docs.platform.pixverse.ai/text-to-video-13016634e0"
+  },
+  {
+    "id": "recraft/enhance-details",
+    "provider": "recraft",
+    "displayName": "Recraft Enhance Details",
+    "description": "Recraft V4.1 Pro's Enhance Details — sharpens an image's textures and fine detail, close to the source or with more invention.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.21,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/enhance-details"
+  },
+  {
+    "id": "recraft/erase-region",
+    "provider": "recraft",
+    "displayName": "Recraft Erase Region",
+    "description": "Recraft's Erase Region — removes what a mask covers and fills in behind it.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to erase, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.002,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/erase-region"
+  },
+  {
+    "id": "recraft/generate-background",
+    "provider": "recraft",
+    "displayName": "Recraft Generate Background",
+    "description": "Recraft V3's Generate Background — draws a new background from the prompt in the area a mask marks.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 1000
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 1000
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to redraw, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting",
+      "background-swap"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/background#generate-background"
+  },
+  {
+    "id": "recraft/inpaint",
+    "provider": "recraft",
+    "displayName": "Recraft Inpaint",
+    "description": "Recraft V3 inpainting — redraws what the mask covers from the prompt and keeps the rest.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 1000
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 1000
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to redraw, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/inpainting"
+  },
+  {
+    "id": "recraft/outpaint",
+    "provider": "recraft",
+    "displayName": "Recraft Outpaint",
+    "description": "Recraft V3 outpainting — grows an image on any side and draws the new area from the prompt.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 1000
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 1000
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "expand",
+        "kind": "expand",
+        "label": "Expand",
+        "description": "Pixels to add to each side (Recraft's expand_left, expand_top, expand_right, expand_bottom).",
+        "maxPx": 4096,
+        "required": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "outpainting"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/outpainting"
+  },
+  {
     "id": "recraft/recraftv2",
     "provider": "recraft",
     "displayName": "Recraft V2",
@@ -20903,13 +38573,13 @@ export const MODELS: ModelEntry[] = [
     "id": "recraft/recraftv3",
     "provider": "recraft",
     "displayName": "Recraft V3",
-    "description": "Recraft V3 raster image generation.",
+    "description": "Recraft V3 raster image generation, from text or from an image and a prompt.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
     "capabilities": {
       "textToImage": true,
-      "imageToImage": false,
+      "imageToImage": true,
       "inpainting": false,
       "textToVideo": false,
       "imageToVideo": false,
@@ -20920,7 +38590,8 @@ export const MODELS: ModelEntry[] = [
       "nativePixelArt": false
     },
     "modalities": [
-      "textToImage"
+      "textToImage",
+      "imageToImage"
     ],
     "sizes": [
       "1024x1024",
@@ -20956,8 +38627,15 @@ export const MODELS: ModelEntry[] = [
     ],
     "aspectRatioLabel": "Aspect ratio",
     "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
-    "maxRefImages": 0,
-    "refRoles": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
     "promptLimits": {
       "required": true,
       "maxLength": 1000
@@ -20980,6 +38658,13 @@ export const MODELS: ModelEntry[] = [
         "name": "negative_prompt",
         "kind": "string",
         "maxLength": 1000
+      },
+      {
+        "name": "strength",
+        "kind": "float",
+        "default": 0.5,
+        "min": 0,
+        "max": 1
       },
       {
         "name": "style",
@@ -21010,7 +38695,8 @@ export const MODELS: ModelEntry[] = [
       "rules": []
     },
     "tags": [
-      "text-to-image"
+      "text-to-image",
+      "image-to-image"
     ],
     "referenceUrl": "https://www.recraft.ai/docs/api-reference/endpoints#generate-image"
   },
@@ -21018,13 +38704,13 @@ export const MODELS: ModelEntry[] = [
     "id": "recraft/recraftv3_vector",
     "provider": "recraft",
     "displayName": "Recraft V3 Vector",
-    "description": "Recraft V3 vector (SVG) image generation.",
+    "description": "Recraft V3 vector (SVG) image generation, from text or from an image and a prompt.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
     "capabilities": {
       "textToImage": true,
-      "imageToImage": false,
+      "imageToImage": true,
       "inpainting": false,
       "textToVideo": false,
       "imageToVideo": false,
@@ -21035,7 +38721,8 @@ export const MODELS: ModelEntry[] = [
       "nativePixelArt": false
     },
     "modalities": [
-      "textToImage"
+      "textToImage",
+      "imageToImage"
     ],
     "sizes": [],
     "aspectRatios": [
@@ -21056,8 +38743,15 @@ export const MODELS: ModelEntry[] = [
     ],
     "aspectRatioLabel": "Aspect ratio",
     "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
-    "maxRefImages": 0,
-    "refRoles": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
     "promptLimits": {
       "required": true,
       "maxLength": 1000
@@ -21080,6 +38774,13 @@ export const MODELS: ModelEntry[] = [
         "name": "negative_prompt",
         "kind": "string",
         "maxLength": 1000
+      },
+      {
+        "name": "strength",
+        "kind": "float",
+        "default": 0.5,
+        "min": 0,
+        "max": 1
       },
       {
         "name": "style",
@@ -21108,9 +38809,98 @@ export const MODELS: ModelEntry[] = [
     },
     "tags": [
       "text-to-image",
+      "image-to-image",
       "vector"
     ],
     "referenceUrl": "https://www.recraft.ai/docs/api-reference/endpoints#generate-image"
+  },
+  {
+    "id": "recraft/recraftv4",
+    "provider": "recraft",
+    "displayName": "Recraft V4",
+    "description": "Recraft V4 raster image generation.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [
+      "1024x1024",
+      "1536x768",
+      "768x1536",
+      "1280x832",
+      "832x1280",
+      "1216x896",
+      "896x1216",
+      "1152x896",
+      "896x1152",
+      "832x1344",
+      "1280x896",
+      "896x1280",
+      "1344x768",
+      "768x1344"
+    ],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4"
   },
   {
     "id": "recraft/recraftv4_1",
@@ -21199,99 +38989,6 @@ export const MODELS: ModelEntry[] = [
       "text-to-image"
     ],
     "referenceUrl": "https://www.recraft.ai/docs/api-reference/endpoints#generate-image"
-  },
-  {
-    "id": "recraft/recraftv4_1_flash",
-    "provider": "recraft",
-    "displayName": "Recraft V4.1 Flash",
-    "description": "DEPRECATED: Recraft replaced V4.1 Flash with V4.1 Flash V2 (November 2026); migrate to recraft/recraftv4_1_flash_v2. Recraft V4.1 Flash — fast, low-cost raster image generation (no styles).",
-    "mediaType": "image",
-    "output": "image",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": true,
-      "imageToImage": false,
-      "inpainting": false,
-      "textToVideo": false,
-      "imageToVideo": false,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "textToImage"
-    ],
-    "lifecycle": {
-      "deprecatedAt": "2026-11-16",
-      "replacedBy": "recraft/recraftv4_1_flash_v2"
-    },
-    "sizes": [
-      "1024x1024",
-      "1536x768",
-      "768x1536",
-      "1280x832",
-      "832x1280",
-      "1216x896",
-      "896x1216",
-      "1152x896",
-      "896x1152",
-      "832x1344",
-      "1280x896",
-      "896x1280",
-      "1344x768",
-      "768x1344"
-    ],
-    "aspectRatios": [
-      "1:1",
-      "2:1",
-      "1:2",
-      "3:2",
-      "2:3",
-      "4:3",
-      "3:4",
-      "5:4",
-      "4:5",
-      "6:10",
-      "14:10",
-      "10:14",
-      "16:9",
-      "9:16"
-    ],
-    "aspectRatioLabel": "Aspect ratio",
-    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
-    "maxRefImages": 0,
-    "refRoles": [],
-    "promptLimits": {
-      "required": true,
-      "maxLength": 10000
-    },
-    "params": [
-      {
-        "name": "palette",
-        "kind": "palette",
-        "label": "Palette",
-        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
-        "maxColors": 10
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.007,
-      "unit": "image",
-      "rules": []
-    },
-    "tags": [
-      "text-to-image",
-      "fast"
-    ],
-    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4-1-flash"
   },
   {
     "id": "recraft/recraftv4_1_flash_v2",
@@ -21545,6 +39242,330 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://www.recraft.ai/docs/api-reference/endpoints#generate-image"
   },
   {
+    "id": "recraft/recraftv4_1_utility",
+    "provider": "recraft",
+    "displayName": "Recraft V4.1 Utility",
+    "description": "Recraft V4.1 Utility raster image generation — predictable, flat-lit product and mockup images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [
+      "1024x1024",
+      "1536x768",
+      "768x1536",
+      "1280x832",
+      "832x1280",
+      "1216x896",
+      "896x1216",
+      "1152x896",
+      "896x1152",
+      "832x1344",
+      "1280x896",
+      "896x1280",
+      "1344x768",
+      "768x1344"
+    ],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.035,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4-1"
+  },
+  {
+    "id": "recraft/recraftv4_1_utility_pro",
+    "provider": "recraft",
+    "displayName": "Recraft V4.1 Utility Pro",
+    "description": "Recraft V4.1 Utility Pro raster image generation at 2K — predictable, flat-lit product and mockup images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [
+      "2048x2048",
+      "3072x1536",
+      "1536x3072",
+      "2560x1664",
+      "1664x2560",
+      "2432x1792",
+      "1792x2432",
+      "2304x1792",
+      "1792x2304",
+      "1664x2688",
+      "2560x1792",
+      "1792x2560",
+      "2688x1536",
+      "1536x2688"
+    ],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.21,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4-1"
+  },
+  {
+    "id": "recraft/recraftv4_1_utility_pro_vector",
+    "provider": "recraft",
+    "displayName": "Recraft V4.1 Utility Pro Vector",
+    "description": "Recraft V4.1 Utility Pro vector (SVG) image generation — predictable, simple compositions.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4-1"
+  },
+  {
+    "id": "recraft/recraftv4_1_utility_vector",
+    "provider": "recraft",
+    "displayName": "Recraft V4.1 Utility Vector",
+    "description": "Recraft V4.1 Utility vector (SVG) image generation — predictable, simple compositions.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.08,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4-1"
+  },
+  {
     "id": "recraft/recraftv4_1_vector",
     "provider": "recraft",
     "displayName": "Recraft V4.1 Vector",
@@ -21617,6 +39638,736 @@ export const MODELS: ModelEntry[] = [
       "vector"
     ],
     "referenceUrl": "https://www.recraft.ai/docs/api-reference/endpoints#generate-image"
+  },
+  {
+    "id": "recraft/recraftv4_pro",
+    "provider": "recraft",
+    "displayName": "Recraft V4 Pro",
+    "description": "Recraft V4 Pro raster image generation at 2K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [
+      "2048x2048",
+      "3072x1536",
+      "1536x3072",
+      "2560x1664",
+      "1664x2560",
+      "2432x1792",
+      "1792x2432",
+      "2304x1792",
+      "1792x2304",
+      "1664x2688",
+      "2560x1792",
+      "1792x2560",
+      "2688x1536",
+      "1536x2688"
+    ],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.25,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4"
+  },
+  {
+    "id": "recraft/recraftv4_pro_vector",
+    "provider": "recraft",
+    "displayName": "Recraft V4 Pro Vector",
+    "description": "Recraft V4 Pro vector (SVG) image generation.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4"
+  },
+  {
+    "id": "recraft/recraftv4_styles",
+    "provider": "recraft",
+    "displayName": "Recraft V4 Styles",
+    "description": "Recraft V4 Styles raster image generation in the style of 1–10 reference images, or of a style_id.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [
+      "1024x1024",
+      "1536x768",
+      "768x1536",
+      "1280x832",
+      "832x1280",
+      "1216x896",
+      "896x1216",
+      "1152x896",
+      "896x1152",
+      "832x1344",
+      "1280x896",
+      "896x1280",
+      "1344x768",
+      "768x1344"
+    ],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.035,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.005
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "styled"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4-styles"
+  },
+  {
+    "id": "recraft/recraftv4_styles_pro",
+    "provider": "recraft",
+    "displayName": "Recraft V4 Styles Pro",
+    "description": "Recraft V4 Styles Pro raster image generation at 2K in the style of 1–10 reference images, or of a style_id.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [
+      "2048x2048",
+      "3072x1536",
+      "1536x3072",
+      "2560x1664",
+      "1664x2560",
+      "2432x1792",
+      "1792x2432",
+      "2304x1792",
+      "1792x2304",
+      "1664x2688",
+      "2560x1792",
+      "1792x2560",
+      "2688x1536",
+      "1536x2688"
+    ],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.005
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "styled"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4-styles"
+  },
+  {
+    "id": "recraft/recraftv4_styles_pro_vector",
+    "provider": "recraft",
+    "displayName": "Recraft V4 Styles Pro Vector",
+    "description": "Recraft V4 Styles Pro vector (SVG) image generation in the style of 1–10 reference images, or of a style_id.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.12,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.005
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "styled",
+      "vector"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4-styles"
+  },
+  {
+    "id": "recraft/recraftv4_styles_vector",
+    "provider": "recraft",
+    "displayName": "Recraft V4 Styles Vector",
+    "description": "Recraft V4 Styles vector (SVG) image generation in the style of 1–10 reference images, or of a style_id.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.05,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.005
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "styled",
+      "vector"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4-styles"
+  },
+  {
+    "id": "recraft/recraftv4_vector",
+    "provider": "recraft",
+    "displayName": "Recraft V4 Vector",
+    "description": "Recraft V4 vector (SVG) image generation.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "Sent as Recraft's size in w:h form; an exact size wins.",
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 10000
+    },
+    "params": [
+      {
+        "name": "palette",
+        "kind": "palette",
+        "label": "Palette",
+        "description": "Colours to prefer, as #rrggbb (Recraft's controls.colors).",
+        "maxColors": 10
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.08,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/models/recraft-v4"
+  },
+  {
+    "id": "recraft/remix",
+    "provider": "recraft",
+    "displayName": "Recraft Remix",
+    "description": "Recraft's Remix — a variation of an image, without a prompt, in the aspect ratio you choose.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:1",
+      "1:2",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "6:10",
+      "14:10",
+      "10:14",
+      "16:9",
+      "9:16"
+    ],
+    "aspectRatioLabel": "Aspect ratio",
+    "aspectRatioDescription": "The variation's shape (Recraft's size, which it requires).",
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/remix"
   },
   {
     "id": "recraft/remove-background",
@@ -21743,6 +40494,226 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/background"
   },
   {
+    "id": "recraft/upscale-creative",
+    "provider": "recraft",
+    "displayName": "Recraft Creative Upscale",
+    "description": "Recraft's Creative Upscale — enlarges an image, adding detail.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.25,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/upscale#creative-upscale"
+  },
+  {
+    "id": "recraft/upscale-crisp",
+    "provider": "recraft",
+    "displayName": "Recraft Crisp Upscale",
+    "description": "Recraft's Crisp Upscale — enlarges an image, keeping its detail crisp.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.004,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/upscale"
+  },
+  {
+    "id": "recraft/vectorize",
+    "provider": "recraft",
+    "displayName": "Recraft Vectorize",
+    "description": "Recraft's vectorizer — turns a raster image into an editable SVG.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.01,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/vectorize"
+  },
+  {
+    "id": "recraft/vectorize-pro",
+    "provider": "recraft",
+    "displayName": "Recraft Vectorizer Pro",
+    "description": "Recraft's Vectorizer Pro — turns a raster image into a cleaner SVG, with smooth curves, straight lines and sharp corners.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://www.recraft.ai/docs/api-reference/tools/vectorize"
+  },
+  {
     "id": "replicate/flux-1.1-pro",
     "provider": "replicate",
     "displayName": "Flux 1.1 Pro",
@@ -21811,6 +40782,1391 @@ export const MODELS: ModelEntry[] = [
       "premium"
     ],
     "referenceUrl": "https://replicate.com/black-forest-labs/flux-1.1-pro/api/schema"
+  },
+  {
+    "id": "replicate/flux-1.1-pro-ultra",
+    "provider": "replicate",
+    "displayName": "FLUX1.1 [pro] ultra (Replicate)",
+    "description": "Black Forest Labs FLUX1.1 pro ultra on Replicate — images up to 4 megapixels, with an optional image prompt and a raw mode.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "3:2",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "2:3",
+      "9:16",
+      "9:21"
+    ],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "redux",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-1.1-pro-ultra/api/schema"
+  },
+  {
+    "id": "replicate/flux-2-dev",
+    "provider": "replicate",
+    "displayName": "FLUX.2 [dev] (Replicate)",
+    "description": "Black Forest Labs FLUX.2 dev, the open-weights FLUX.2, on Replicate — text-to-image, or edits from up to 5 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "3:2",
+      "2:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "3:4",
+      "4:3"
+    ],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "webp"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.012,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.go_fast",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.014
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.036
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.048
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "extra.go_fast",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            },
+            {
+              "fact": "extra.go_fast",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            },
+            {
+              "fact": "extra.go_fast",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            },
+            {
+              "fact": "extra.go_fast",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            },
+            {
+              "fact": "extra.go_fast",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-2-dev/api/schema"
+  },
+  {
+    "id": "replicate/flux-2-flex",
+    "provider": "replicate",
+    "displayName": "FLUX.2 [flex] (Replicate)",
+    "description": "Black Forest Labs FLUX.2 flex on Replicate — adjustable steps and guidance, from text or up to 10 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "3:2",
+      "2:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "3:4",
+      "4:3"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "webp"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      },
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 30,
+        "min": 1,
+        "max": 50
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 4.5,
+        "min": 1.5,
+        "max": 10
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.24
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.24
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.36
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.42
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.48
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.54
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.6
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "typography"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-2-flex/api/schema"
+  },
+  {
+    "id": "replicate/flux-2-klein-4b",
+    "provider": "replicate",
+    "displayName": "FLUX.2 [klein] 4B (Replicate)",
+    "description": "Black Forest Labs FLUX.2 klein 4B on Replicate — the fastest and cheapest FLUX.2, from text or up to 5 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.001,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.001
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.005
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-2-klein-4b/api/schema"
+  },
+  {
+    "id": "replicate/flux-2-klein-9b",
+    "provider": "replicate",
+    "displayName": "FLUX.2 [klein] 9B (Replicate)",
+    "description": "Black Forest Labs FLUX.2 klein 9B on Replicate — a 4-step distilled FLUX.2, from text or up to 5 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.015,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.002
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.004
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.008
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "fast"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-2-klein-9b/api/schema"
+  },
+  {
+    "id": "replicate/flux-2-max",
+    "provider": "replicate",
+    "displayName": "FLUX.2 [max] (Replicate)",
+    "description": "Black Forest Labs FLUX.2 max on Replicate — the highest-fidelity FLUX.2, from text or up to 8 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "3:2",
+      "2:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "3:4",
+      "4:3"
+    ],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 8
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "webp"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.07,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.21
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.24
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "premium"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-2-max/api/schema"
+  },
+  {
+    "id": "replicate/flux-2-pro",
+    "provider": "replicate",
+    "displayName": "FLUX.2 [pro] (Replicate)",
+    "description": "Black Forest Labs FLUX.2 pro on Replicate — text-to-image, or edits from up to 8 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "3:2",
+      "2:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "3:4",
+      "4:3"
+    ],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 8
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "webp"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.075
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.075
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.105
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-2-pro/api/schema"
   },
   {
     "id": "replicate/flux-3-image",
@@ -21955,6 +42311,620 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://replicate.com/black-forest-labs/flux-3-image/api/schema"
   },
   {
+    "id": "replicate/flux-3-video",
+    "provider": "replicate",
+    "displayName": "FLUX 3 Video (Replicate)",
+    "description": "Black Forest Labs FLUX 3 on Replicate (preview) — text-to-video, a first and last frame, or an evenly spaced storyboard of up to 10 images, with sound, 5 to 20 s at 720p or 1080p, and a cheap draft mode.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "keyframe",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 5,
+        "max": 20
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.85,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.17
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.29
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.draft",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.06
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "keyframes",
+      "preview"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-3/api/schema"
+  },
+  {
+    "id": "replicate/flux-3.1-image",
+    "provider": "replicate",
+    "displayName": "FLUX 3.1 Image (Replicate)",
+    "description": "Black Forest Labs FLUX 3.1 Image on Replicate — generation and editing up to 4K with a painted mask, up to ten references, placed objects and text, and a fast mode.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 177,
+      "maxWidth": 11600,
+      "minHeight": 177,
+      "maxHeight": 11600,
+      "minPixels": 250000,
+      "maxPixels": 16822272,
+      "maxAspect": 8
+    },
+    "aspectRatios": [
+      "21:9",
+      "2:1",
+      "16:9",
+      "3:2",
+      "7:5",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "5:7",
+      "2:3",
+      "9:16",
+      "1:2",
+      "9:21"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "quality",
+        "kind": "string",
+        "enum": [
+          "quality",
+          "fast"
+        ],
+        "default": "quality"
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "layout",
+        "kind": "layout",
+        "enum": [
+          "object",
+          "text"
+        ],
+        "label": "Layout",
+        "description": "Objects and lines of text to place, as fractions of the canvas.",
+        "maxItems": 32
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.042
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lt": 1.5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 1.5,
+              "lt": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.042
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 3,
+              "lt": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 6,
+              "lt": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 10,
+              "lt": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.203
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lt": 1.5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 1.5,
+              "lt": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 3,
+              "lt": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 6,
+              "lt": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.066
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 10,
+              "lt": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.089
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "quality",
+              "is": "eq",
+              "value": "fast"
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gte": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting",
+      "premium"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-3.1-image/api/schema"
+  },
+  {
     "id": "replicate/flux-dev",
     "provider": "replicate",
     "displayName": "Flux Dev",
@@ -22054,6 +43024,260 @@ export const MODELS: ModelEntry[] = [
       "image-to-image"
     ],
     "referenceUrl": "https://replicate.com/black-forest-labs/flux-dev/api/schema"
+  },
+  {
+    "id": "replicate/flux-fill-pro",
+    "provider": "replicate",
+    "displayName": "FLUX.1 Fill [pro] (Replicate)",
+    "description": "Black Forest Labs FLUX.1 Fill pro on Replicate — repaints the masked part of an image from a prompt.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "jpeg"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      },
+      {
+        "name": "steps",
+        "kind": "int",
+        "default": 50,
+        "min": 15,
+        "max": 50
+      },
+      {
+        "name": "guidance_scale",
+        "kind": "float",
+        "default": 60,
+        "min": 1.5,
+        "max": 100
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.05,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-fill-pro/api/schema"
+  },
+  {
+    "id": "replicate/flux-kontext-max",
+    "provider": "replicate",
+    "displayName": "FLUX.1 Kontext [max] (Replicate)",
+    "description": "Black Forest Labs FLUX.1 Kontext max on Replicate — Kontext's best prompt following and typography.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "4:5",
+      "5:4",
+      "21:9",
+      "9:21",
+      "2:1",
+      "1:2"
+    ],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.08,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "editing"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-kontext-max/api/schema"
+  },
+  {
+    "id": "replicate/flux-kontext-pro",
+    "provider": "replicate",
+    "displayName": "FLUX.1 Kontext [pro] (Replicate)",
+    "description": "Black Forest Labs FLUX.1 Kontext pro on Replicate — edits an image from an instruction, or generates from text.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "4:5",
+      "5:4",
+      "21:9",
+      "9:21",
+      "2:1",
+      "1:2"
+    ],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967294
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "editing"
+    ],
+    "referenceUrl": "https://replicate.com/black-forest-labs/flux-kontext-pro/api/schema"
   },
   {
     "id": "replicate/flux-pro",
@@ -22298,291 +43522,6 @@ export const MODELS: ModelEntry[] = [
       "text-to-image"
     ],
     "referenceUrl": "https://replicate.com/stability-ai/stable-diffusion-3/api/schema"
-  },
-  {
-    "id": "replicate/sd3.5-large",
-    "provider": "replicate",
-    "displayName": "Stable Diffusion 3.5 Large (Replicate)",
-    "description": "Stability AI SD 3.5 Large on Replicate — text-to-image and image-to-image.",
-    "mediaType": "image",
-    "output": "image",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": true,
-      "imageToImage": true,
-      "inpainting": false,
-      "textToVideo": false,
-      "imageToVideo": false,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "textToImage",
-      "imageToImage"
-    ],
-    "sizes": [],
-    "aspectRatios": [
-      "16:9",
-      "1:1",
-      "21:9",
-      "2:3",
-      "3:2",
-      "4:5",
-      "5:4",
-      "9:16",
-      "9:21"
-    ],
-    "maxRefImages": 1,
-    "refRoles": [
-      {
-        "name": "init",
-        "required": false,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "promptLimits": {
-      "required": true
-    },
-    "params": [
-      {
-        "name": "output_format",
-        "kind": "string",
-        "enum": [
-          "webp",
-          "jpeg",
-          "png"
-        ],
-        "default": "webp"
-      },
-      {
-        "name": "negative_prompt",
-        "kind": "string"
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "guidance_scale",
-        "kind": "float",
-        "default": 5,
-        "min": 1,
-        "max": 10
-      },
-      {
-        "name": "strength",
-        "kind": "float",
-        "default": 0.85,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.065,
-      "unit": "image",
-      "rules": []
-    },
-    "tags": [
-      "text-to-image",
-      "image-to-image"
-    ],
-    "referenceUrl": "https://replicate.com/stability-ai/stable-diffusion-3.5-large/api/schema"
-  },
-  {
-    "id": "replicate/sd3.5-large-turbo",
-    "provider": "replicate",
-    "displayName": "Stable Diffusion 3.5 Large Turbo (Replicate)",
-    "description": "Stability AI SD 3.5 Large Turbo on Replicate — fast text-to-image and image-to-image.",
-    "mediaType": "image",
-    "output": "image",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": true,
-      "imageToImage": true,
-      "inpainting": false,
-      "textToVideo": false,
-      "imageToVideo": false,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "textToImage",
-      "imageToImage"
-    ],
-    "sizes": [],
-    "aspectRatios": [
-      "16:9",
-      "1:1",
-      "21:9",
-      "2:3",
-      "3:2",
-      "4:5",
-      "5:4",
-      "9:16",
-      "9:21"
-    ],
-    "maxRefImages": 1,
-    "refRoles": [
-      {
-        "name": "init",
-        "required": false,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "promptLimits": {
-      "required": true
-    },
-    "params": [
-      {
-        "name": "output_format",
-        "kind": "string",
-        "enum": [
-          "webp",
-          "jpeg",
-          "png"
-        ],
-        "default": "webp"
-      },
-      {
-        "name": "negative_prompt",
-        "kind": "string"
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "guidance_scale",
-        "kind": "float",
-        "default": 1,
-        "min": 1,
-        "max": 10
-      },
-      {
-        "name": "strength",
-        "kind": "float",
-        "default": 0.85,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.04,
-      "unit": "image",
-      "rules": []
-    },
-    "tags": [
-      "text-to-image",
-      "image-to-image"
-    ],
-    "referenceUrl": "https://replicate.com/stability-ai/stable-diffusion-3.5-large-turbo/api/schema"
-  },
-  {
-    "id": "replicate/sd3.5-medium",
-    "provider": "replicate",
-    "displayName": "Stable Diffusion 3.5 Medium (Replicate)",
-    "description": "Stability AI SD 3.5 Medium on Replicate — text-to-image and image-to-image.",
-    "mediaType": "image",
-    "output": "image",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": true,
-      "imageToImage": true,
-      "inpainting": false,
-      "textToVideo": false,
-      "imageToVideo": false,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "textToImage",
-      "imageToImage"
-    ],
-    "sizes": [],
-    "aspectRatios": [
-      "16:9",
-      "1:1",
-      "21:9",
-      "2:3",
-      "3:2",
-      "4:5",
-      "5:4",
-      "9:16",
-      "9:21"
-    ],
-    "maxRefImages": 1,
-    "refRoles": [
-      {
-        "name": "init",
-        "required": false,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "promptLimits": {
-      "required": true
-    },
-    "params": [
-      {
-        "name": "output_format",
-        "kind": "string",
-        "enum": [
-          "webp",
-          "jpeg",
-          "png"
-        ],
-        "default": "webp"
-      },
-      {
-        "name": "negative_prompt",
-        "kind": "string"
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "guidance_scale",
-        "kind": "float",
-        "default": 5,
-        "min": 1,
-        "max": 10
-      },
-      {
-        "name": "strength",
-        "kind": "float",
-        "default": 0.85,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.035,
-      "unit": "image",
-      "rules": []
-    },
-    "tags": [
-      "text-to-image",
-      "image-to-image"
-    ],
-    "referenceUrl": "https://replicate.com/stability-ai/stable-diffusion-3.5-medium/api/schema"
   },
   {
     "id": "replicate/sdxl",
@@ -31619,6 +52558,16 @@ export const MODELS: ModelEntry[] = [
           "transparent",
           "opaque"
         ]
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "png"
       }
     ],
     "pricing": {
@@ -33926,6 +54875,16 @@ export const MODELS: ModelEntry[] = [
           "transparent",
           "opaque"
         ]
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "png"
       }
     ],
     "pricing": {
@@ -37015,7 +57974,7 @@ export const MODELS: ModelEntry[] = [
     "id": "runway/happyhorse_1_0",
     "provider": "runway",
     "displayName": "HappyHorse 1.0 (Runway)",
-    "description": "HappyHorse 1.0 through Runway's API — text-to-video, image-to-video (first frame); 3–15 s, 720p to 1080p.",
+    "description": "Alibaba's HappyHorse 1.0 through Runway's API — text-to-video, image-to-video (first frame); 3–15 s, 720p to 1080p.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -37113,6 +58072,492 @@ export const MODELS: ModelEntry[] = [
       "image-to-video"
     ],
     "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
+  },
+  {
+    "id": "runway/happywan",
+    "provider": "runway",
+    "displayName": "HappyWan (Runway)",
+    "description": "Alibaba's HappyWan through Runway's API — text-to-video, image-to-video (first and last frame), up to 50 reference images; 2–45 s, 480p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "maxRefImages": 52,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45
+      },
+      {
+        "name": "audio",
+        "kind": "bool"
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
+  },
+  {
+    "id": "runway/happywan_prime",
+    "provider": "runway",
+    "displayName": "HappyWan Prime (Runway)",
+    "description": "Alibaba's HappyWan Prime through Runway's API — text-to-video, image-to-video (first and last frame), up to 50 reference images; 2–45 s, 480p to 4k, with HDR output at 4k.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "maxRefImages": 52,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45
+      },
+      {
+        "name": "audio",
+        "kind": "bool"
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.4,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.068
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.51
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "extra.dynamicRange",
+              "is": "eq",
+              "value": "hdr"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.59
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
+  },
+  {
+    "id": "runway/hunyuan_3d_3_1_pro",
+    "provider": "runway",
+    "displayName": "Hunyuan 3D 3.1 Pro (Runway)",
+    "description": "Tencent's Hunyuan 3D 3.1 Pro through Runway's API — a mesh from a prompt, one image, or up to eight views of one subject, textured or geometry only.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Runway delivers glb; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Sends `generateType`: Normal (textured) or Geometry (untextured)."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enablePbr`; only on a textured mesh. Runway adds $0.15."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 500000,
+        "min": 40000,
+        "max": 1500000,
+        "label": "Target polycount",
+        "description": "Sends `faceCount`. Runway adds $0.15 for any count but 500,000."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.38,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "added_views",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "target_polycount",
+              "is": "range",
+              "lt": 500000
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "target_polycount",
+              "is": "range",
+              "gt": 500000
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "hunyuan",
+      "multiview"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_mesh/post"
   },
   {
     "id": "runway/ideogram_4_0",
@@ -37502,10 +58947,60 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post"
   },
   {
+    "id": "runway/ideogram_vectorize",
+    "provider": "runway",
+    "displayName": "Ideogram Vectorize (Runway)",
+    "description": "Ideogram Vector through Runway's API — traces one image into an SVG.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.11,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image",
+      "vector"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_vector/post"
+  },
+  {
     "id": "runway/kling_4",
     "provider": "runway",
     "displayName": "Kling 4.0 (Runway)",
-    "description": "Kling 4.0 through Runway's API — text-to-video, image-to-video (first and last frame), up to 10 reference images; 3–30 s, 720p to 1080p.",
+    "description": "Kling 4.0 through Runway's API — text-to-video, image-to-video (first and last frame), up to 10 reference images; 3–30 s, 720p to 4k, with HDR output at 1080p and 4k.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -37579,7 +59074,8 @@ export const MODELS: ModelEntry[] = [
         "kind": "string",
         "enum": [
           "720p",
-          "1080p"
+          "1080p",
+          "4k"
         ],
         "default": "1080p"
       }
@@ -37607,6 +59103,55 @@ export const MODELS: ModelEntry[] = [
             "kind": "perSecond",
             "value": 0.157
           }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.549
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "extra.hdr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.282
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "extra.hdr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.627
+          }
         }
       ]
     },
@@ -37614,6 +59159,117 @@ export const MODELS: ModelEntry[] = [
       "text-to-video",
       "image-to-video",
       "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
+  },
+  {
+    "id": "runway/kling_4_5",
+    "provider": "runway",
+    "displayName": "Kling 4.5 (Runway)",
+    "description": "Kling 4.5 through Runway's API — text-to-video, image-to-video (first and last frame), with sound; 3–45 s, a 480p draft or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 2,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 52000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 45
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "1080p"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.23,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.246
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.066
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video"
     ],
     "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
   },
@@ -38085,7 +59741,7 @@ export const MODELS: ModelEntry[] = [
     "id": "runway/klingO3_4k",
     "provider": "runway",
     "displayName": "Kling O3 4K (Runway)",
-    "description": "Kling O3 4K through Runway's API — text-to-video, image-to-video (first and last frame), up to 7 reference images; 3–15 s, 4k.",
+    "description": "Kling O3 4K through Runway's API — text-to-video, image-to-video (first and last frame), up to 6 reference images beside its first frame; 3–15 s, 4k.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -38111,7 +59767,7 @@ export const MODELS: ModelEntry[] = [
       "9:16",
       "16:9"
     ],
-    "maxRefImages": 9,
+    "maxRefImages": 7,
     "refRoles": [
       {
         "name": "first_frame",
@@ -38130,7 +59786,7 @@ export const MODELS: ModelEntry[] = [
         "name": "reference",
         "required": false,
         "min": 0,
-        "max": 7,
+        "max": 6,
         "needsFirstFrame": true
       }
     ],
@@ -38177,7 +59833,7 @@ export const MODELS: ModelEntry[] = [
     "id": "runway/klingO3_pro",
     "provider": "runway",
     "displayName": "Kling O3 Pro (Runway)",
-    "description": "Kling O3 Pro through Runway's API — text-to-video, image-to-video (first and last frame), up to 7 reference images; 3–15 s, 1080p.",
+    "description": "Kling O3 Pro through Runway's API — text-to-video, image-to-video (first and last frame), up to 6 reference images beside its first frame; 3–15 s, 1080p.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -38203,7 +59859,7 @@ export const MODELS: ModelEntry[] = [
       "9:16",
       "16:9"
     ],
-    "maxRefImages": 9,
+    "maxRefImages": 7,
     "refRoles": [
       {
         "name": "first_frame",
@@ -38222,7 +59878,7 @@ export const MODELS: ModelEntry[] = [
         "name": "reference",
         "required": false,
         "min": 0,
-        "max": 7,
+        "max": 6,
         "needsFirstFrame": true
       }
     ],
@@ -38269,7 +59925,7 @@ export const MODELS: ModelEntry[] = [
     "id": "runway/klingO3_standard",
     "provider": "runway",
     "displayName": "Kling O3 Standard (Runway)",
-    "description": "Kling O3 Standard through Runway's API — text-to-video, image-to-video (first and last frame), up to 7 reference images; 3–15 s, 720p.",
+    "description": "Kling O3 Standard through Runway's API — text-to-video, image-to-video (first and last frame), up to 6 reference images beside its first frame; 3–15 s, 720p.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -38295,7 +59951,7 @@ export const MODELS: ModelEntry[] = [
       "9:16",
       "16:9"
     ],
-    "maxRefImages": 9,
+    "maxRefImages": 7,
     "refRoles": [
       {
         "name": "first_frame",
@@ -38314,7 +59970,7 @@ export const MODELS: ModelEntry[] = [
         "name": "reference",
         "required": false,
         "min": 0,
-        "max": 7,
+        "max": 6,
         "needsFirstFrame": true
       }
     ],
@@ -38358,10 +60014,1798 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
   },
   {
+    "id": "runway/krea_image_3",
+    "provider": "runway",
+    "displayName": "Krea Image 3 (Runway)",
+    "description": "Krea Image 3 through Runway's API — art-directed 2K images from text, and edits from up to 7 images.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 7
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "negative_prompt",
+        "kind": "string",
+        "maxLength": 1024
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post"
+  },
+  {
+    "id": "runway/minimax_h3_image",
+    "provider": "runway",
+    "displayName": "MiniMax H3 Image (Runway)",
+    "description": "MiniMax H3 Image through Runway's API — text-to-image and edits from up to 16 images, 1K to 4K, with a faster Highspeed mode.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9",
+      "21:9",
+      "9:21",
+      "2:1",
+      "1:2",
+      "3:1",
+      "1:3"
+    ],
+    "maxRefImages": 16,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 16
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 4
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 7
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 9
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 11
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 12
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 13
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 15
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 16
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 7
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 9
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 11
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 12
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 15
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 16
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 4
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 9
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 12
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 13
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.17
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 15
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 7
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 9
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 12
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 13
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 15
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.17
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 16
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 7
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.11
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 9
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.13
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 11
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 13
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 14
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 15
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.17
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 16
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.16
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 4
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.17
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 5
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.18
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 6
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.19
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 8
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 9
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.21
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 10
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.22
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 11
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.23
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 12
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.24
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 13
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.25
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 15
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.26
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.highspeed",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 16
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.27
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post"
+  },
+  {
     "id": "runway/muse_image",
     "provider": "runway",
     "displayName": "Muse Image (Runway)",
-    "description": "Muse Image through Runway's API — text-to-image and edits from up to 10 images.",
+    "description": "Meta's Muse Image through Runway's API — text-to-image and edits from up to 10 images.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -38427,6 +61871,153 @@ export const MODELS: ModelEntry[] = [
       "image-to-image"
     ],
     "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post"
+  },
+  {
+    "id": "runway/muse_image_2",
+    "provider": "runway",
+    "displayName": "Muse Image 2 (Runway)",
+    "description": "Meta's Muse Image 2 through Runway's API — text-to-image and edits from up to 10 images, which a prompt names @ref0, @ref1 and so on.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9",
+      "21:9",
+      "9:21"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "webp",
+          "jpeg"
+        ],
+        "default": "png"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.01,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post"
+  },
+  {
+    "id": "runway/muse_video_2",
+    "provider": "runway",
+    "displayName": "Muse Video 2 (Runway)",
+    "description": "Meta's Muse Video 2 through Runway's API — text-to-video with up to 20 reference images, which a prompt names @Image1, @Image2 and so on, always with sound; 4–30 s, 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "maxRefImages": 20,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 20
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 10,
+        "min": 4,
+        "max": 30
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.8,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_video/post"
   },
   {
     "id": "runway/nano_banana_2.1",
@@ -38533,6 +62124,360 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post"
   },
   {
+    "id": "runway/nano_banana_3",
+    "provider": "runway",
+    "displayName": "Nano Banana 3 (Runway)",
+    "description": "Google's Nano Banana 3 through Runway's API — text-to-image and edits from up to 14 images, 1K to 4K, with mask edits and transparent backgrounds.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": true,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage",
+      "inpainting"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9",
+      "21:9",
+      "1:4",
+      "4:1",
+      "1:8",
+      "8:1"
+    ],
+    "maxRefImages": 15,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 14
+      },
+      {
+        "name": "mask",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 45000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      },
+      {
+        "name": "region",
+        "kind": "region",
+        "label": "Region",
+        "description": "The rectangle to edit, sent drawn as the mask."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "inpainting"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post"
+  },
+  {
+    "id": "runway/nano_banana_3_upscale",
+    "provider": "runway",
+    "displayName": "Nano Banana 3 Upscale (Runway)",
+    "description": "Google's Nano Banana 3 Upscale through Runway's API — makes one image larger, to 2K or 4K, in its own shape. The image must be smaller than the size asked.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.06,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image",
+      "upscale"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_upscale/post"
+  },
+  {
+    "id": "runway/pixverse_v7",
+    "provider": "runway",
+    "displayName": "PixVerse V7 (Runway)",
+    "description": "PixVerse V7 through Runway's API — text-to-video, image-to-video (first frame), up to 30 reference images, which a prompt names @Image1, @Image2 and so on, with sound; 3–60 s, 480p to 2k.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "3:2",
+      "21:9",
+      "1:1",
+      "9:16",
+      "3:4",
+      "2:3"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 31,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 30,
+        "notWith": [
+          "first_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 2048
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 60
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "2k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3552,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07104
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03552
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14208
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2664
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
+  },
+  {
     "id": "runway/seedance2",
     "provider": "runway",
     "displayName": "Seedance 2.0 (Runway)",
@@ -38565,6 +62510,14 @@ export const MODELS: ModelEntry[] = [
       "16:9",
       "21:9"
     ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
     "maxRefImages": 11,
     "refRoles": [
       {
@@ -38689,7 +62642,7 @@ export const MODELS: ModelEntry[] = [
     "id": "runway/seedance2_5",
     "provider": "runway",
     "displayName": "Seedance 2.5 (Runway)",
-    "description": "ByteDance's Seedance 2.5 through Runway's API — text-to-video, image-to-video (first and last frame), up to 30 reference images; 4–30 s, 480p to 1080p.",
+    "description": "ByteDance's Seedance 2.5 through Runway's API — text-to-video, image-to-video (first and last frame), up to 30 reference images; 4–30 s, 480p to 4k.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -38718,6 +62671,14 @@ export const MODELS: ModelEntry[] = [
       "16:9",
       "21:9"
     ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
     "maxRefImages": 32,
     "refRoles": [
       {
@@ -38773,7 +62734,8 @@ export const MODELS: ModelEntry[] = [
         "enum": [
           "480p",
           "720p",
-          "1080p"
+          "1080p",
+          "4k"
         ],
         "default": "720p"
       }
@@ -38818,6 +62780,19 @@ export const MODELS: ModelEntry[] = [
         {
           "when": [
             {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 1.1
+          }
+        },
+        {
+          "when": [
+            {
               "fact": "extra.draft",
               "is": "eq",
               "value": true
@@ -38826,6 +62801,286 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "perSecond",
             "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
+  },
+  {
+    "id": "runway/seedance2_5_flash",
+    "provider": "runway",
+    "displayName": "Seedance 2.5 Flash (Runway)",
+    "description": "ByteDance's Seedance 2.5 Flash through Runway's API — text-to-video, image-to-video (first and last frame), up to 10 reference images; 4–30 s, 480p to 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 12,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 15000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.13
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
+  },
+  {
+    "id": "runway/seedance2_6",
+    "provider": "runway",
+    "displayName": "Seedance 2.6 (Runway)",
+    "description": "ByteDance's Seedance 2.6 through Runway's API — text-to-video, image-to-video (first and last frame), up to 30 reference images; 4–30 s, 720p to 4k.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 32,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 30,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 15000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.6,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.32
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.72
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 1.17
           }
         }
       ]
@@ -38870,6 +63125,14 @@ export const MODELS: ModelEntry[] = [
       "16:9",
       "21:9"
     ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
     "maxRefImages": 11,
     "refRoles": [
       {
@@ -38995,6 +63258,14 @@ export const MODELS: ModelEntry[] = [
       "16:9",
       "21:9"
     ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
     "maxRefImages": 11,
     "refRoles": [
       {
@@ -39338,6 +63609,689 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post"
   },
   {
+    "id": "runway/seedream5.5",
+    "provider": "runway",
+    "displayName": "Seedream 5.5 (Runway)",
+    "description": "ByteDance's Seedream 5.5 through Runway's API — text-to-image and edits from up to 10 images, 1K to 2K, with transparent backgrounds.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 4000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "default": "png"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.02,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.01
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.02
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.08
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1text_to_image/post"
+  },
+  {
+    "id": "runway/trellis_2",
+    "provider": "runway",
+    "displayName": "TRELLIS 2 (Runway)",
+    "description": "Microsoft's TRELLIS 2 through Runway's API — one image to a textured mesh, with a choice of geometry resolution.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": true,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Runway delivers glb; litegen derives the other containers."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.resolution",
+              "is": "eq",
+              "value": 512
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.25
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.resolution",
+              "is": "eq",
+              "value": 1536
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.35
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "trellis"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_mesh/post"
+  },
+  {
+    "id": "runway/tripo3d_h3_1",
+    "provider": "runway",
+    "displayName": "Tripo H3.1 (Runway)",
+    "description": "Tripo H3.1 through Runway's API — a textured mesh from a prompt, one image, or up to four views of one subject.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Runway delivers glb; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Sends `texture`. Send pbr: false too for a mesh without textures."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `pbr`; PBR also turns textures on."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "min": 1000,
+        "max": 2000000,
+        "label": "Target polycount",
+        "description": "Sends `faceLimit`, the most faces the mesh may have. Over 1,500,000 needs extra.geometryQuality detailed."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.textureQuality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometryQuality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo",
+      "multiview"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_mesh/post"
+  },
+  {
+    "id": "runway/tripo3d_h3_5",
+    "provider": "runway",
+    "displayName": "Tripo H3.5 (Runway)",
+    "description": "Tripo H3.5 through Runway's API — a textured mesh from a prompt, one image, or up to four views of one subject.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Runway delivers glb; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Sends `texture`. Send pbr: false too for a mesh without textures."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `pbr`; PBR also turns textures on."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 2000000,
+        "min": 1000,
+        "max": 2000000,
+        "label": "Target polycount",
+        "description": "Sends `faceLimit`, the most faces the mesh may have."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.textureQuality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.5
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.textureQuality",
+              "is": "eq",
+              "value": "extreme"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometryQuality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo",
+      "multiview"
+    ],
+    "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_mesh/post"
+  },
+  {
     "id": "runway/veo3.1",
     "provider": "runway",
     "displayName": "Veo 3.1 (Runway)",
@@ -39609,6 +64563,14 @@ export const MODELS: ModelEntry[] = [
       "9:16",
       "16:9"
     ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
     "maxRefImages": 12,
     "refRoles": [
       {
@@ -39740,6 +64702,14 @@ export const MODELS: ModelEntry[] = [
       "9:16",
       "16:9"
     ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
     "maxRefImages": 12,
     "refRoles": [
       {
@@ -39840,10 +64810,10 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.dev.runwayml.com/api/#tag/Start-generating/paths/~1v1~1image_to_video/post"
   },
   {
-    "id": "stability/core",
-    "provider": "stability",
-    "displayName": "Stable Image Core",
-    "description": "Fast, affordable image generation.",
+    "id": "tokenhub/hidream-image-o1-1.5",
+    "provider": "tokenhub",
+    "displayName": "HiDream O1 Image 1.5 (TokenHub)",
+    "description": "HiDream-O1-Image-1.5 through Tencent TokenHub — text-to-image in seven sizes of about 2K. A slow call (30 to 120 s).",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -39862,195 +64832,46 @@ export const MODELS: ModelEntry[] = [
     "modalities": [
       "textToImage"
     ],
-    "sizes": [],
+    "sizes": [
+      "2048x2048",
+      "2304x1728",
+      "1728x2304",
+      "2560x1440",
+      "1440x2560",
+      "2496x1664",
+      "1664x2496"
+    ],
     "aspectRatios": [
       "1:1",
+      "4:3",
+      "3:4",
       "16:9",
-      "21:9",
-      "2:3",
-      "3:2",
-      "4:5",
-      "5:4",
       "9:16",
-      "9:21"
+      "3:2",
+      "2:3"
     ],
     "maxRefImages": 0,
     "refRoles": [],
     "promptLimits": {
       "required": true,
-      "maxLength": 10000
+      "maxLength": 5000
     },
-    "params": [
-      {
-        "name": "output_format",
-        "kind": "string",
-        "enum": [
-          "png",
-          "webp",
-          "jpeg"
-        ],
-        "default": "png"
-      },
-      {
-        "name": "negative_prompt",
-        "kind": "string",
-        "maxLength": 10000
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "style",
-        "kind": "string",
-        "enum": [
-          "3d-model",
-          "analog-film",
-          "anime",
-          "cinematic",
-          "comic-book",
-          "digital-art",
-          "enhance",
-          "fantasy-art",
-          "isometric",
-          "line-art",
-          "low-poly",
-          "modeling-compound",
-          "neon-punk",
-          "origami",
-          "photographic",
-          "pixel-art",
-          "tile-texture"
-        ]
-      }
-    ],
+    "params": [],
     "pricing": {
-      "baseCostUsd": 0.03,
+      "baseCostUsd": 0.0899,
       "unit": "image",
       "rules": []
     },
     "tags": [
-      "text-to-image",
-      "fast",
-      "affordable"
+      "text-to-image"
     ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/generate/stable-image-core"
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/140689"
   },
   {
-    "id": "stability/inpaint",
-    "provider": "stability",
-    "displayName": "Stable Image Inpaint",
-    "description": "Replaces the masked part of an image (Stability's Inpaint). The mask is white-edits, Stability's own convention, and `mask_grow_px` goes to its `grow_mask` (sent as 0 unless asked: Stability's default is 5). A region is sent drawn as the mask.",
-    "mediaType": "image",
-    "output": "image",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": false,
-      "imageToImage": true,
-      "inpainting": true,
-      "textToVideo": false,
-      "imageToVideo": false,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "imageToImage",
-      "inpainting"
-    ],
-    "sizes": [],
-    "aspectRatios": [],
-    "maxRefImages": 2,
-    "refRoles": [
-      {
-        "name": "init",
-        "required": true,
-        "min": 1,
-        "max": 1
-      },
-      {
-        "name": "mask",
-        "required": false,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "promptLimits": {
-      "required": true,
-      "maxLength": 10000
-    },
-    "params": [
-      {
-        "name": "negative_prompt",
-        "kind": "string",
-        "maxLength": 10000
-      },
-      {
-        "name": "output_format",
-        "kind": "string",
-        "enum": [
-          "png",
-          "webp",
-          "jpeg"
-        ],
-        "default": "png"
-      },
-      {
-        "name": "style",
-        "kind": "string",
-        "enum": [
-          "3d-model",
-          "analog-film",
-          "anime",
-          "cinematic",
-          "comic-book",
-          "digital-art",
-          "enhance",
-          "fantasy-art",
-          "isometric",
-          "line-art",
-          "low-poly",
-          "modeling-compound",
-          "neon-punk",
-          "origami",
-          "photographic",
-          "pixel-art",
-          "tile-texture"
-        ]
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "region",
-        "kind": "region",
-        "label": "Region",
-        "description": "The rectangle to edit, sent drawn as the mask."
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.05,
-      "unit": "image",
-      "rules": []
-    },
-    "tags": [
-      "image-to-image",
-      "inpainting"
-    ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/edit/inpaint"
-  },
-  {
-    "id": "stability/outpaint",
-    "provider": "stability",
-    "displayName": "Stable Image Outpaint",
-    "description": "Stability's Outpaint: grows the init image's canvas by up to 2,000 px a side, filling the new space, optionally guided by a prompt.",
+    "id": "tokenhub/hidream-image-o1-1.5-edit",
+    "provider": "tokenhub",
+    "displayName": "HiDream O1 Image Edit 1.5 (TokenHub)",
+    "description": "HiDream-O1-Image-Edit-1.5 through Tencent TokenHub — edits an image, or combines up to 6, from an instruction. A slow call (30 to 120 s).",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -40069,88 +64890,532 @@ export const MODELS: ModelEntry[] = [
     "modalities": [
       "imageToImage"
     ],
-    "sizes": [],
-    "aspectRatios": [],
-    "maxRefImages": 1,
+    "sizes": [
+      "2048x2048",
+      "2304x1728",
+      "1728x2304",
+      "2560x1440",
+      "1440x2560",
+      "2496x1664",
+      "1664x2496"
+    ],
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "16:9",
+      "9:16",
+      "3:2",
+      "2:3"
+    ],
+    "maxRefImages": 6,
     "refRoles": [
       {
         "name": "init",
         "required": true,
         "min": 1,
+        "max": 6
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [],
+    "pricing": {
+      "baseCostUsd": 0.0974,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        }
+      ]
+    },
+    "tags": [
+      "image-to-image"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/140689"
+  },
+  {
+    "id": "tokenhub/hy-3d-3.6",
+    "provider": "tokenhub",
+    "displayName": "Hy3D 3.6 (TokenHub)",
+    "description": "Tencent Hunyuan3D 3.6 on TokenHub: a textured mesh or a white model from text, from one image, or from up to eight views of one subject (front required), with textures up to 8K. Views go to Tencent by link: send public image URLs. GLB, and Tencent's own FBX or USDZ when one is asked for.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
         "max": 1
       }
     ],
     "promptLimits": {
       "required": false,
-      "maxLength": 10000
+      "maxLength": 1024
     },
     "params": [
       {
-        "name": "expand",
-        "kind": "expand",
-        "label": "Expand",
-        "description": "Pixels to add to each side (Stability's left, up, right, down).",
-        "maxPx": 2000,
-        "required": true
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "output_format",
-        "kind": "string",
+        "name": "output_formats",
+        "kind": "string_array",
         "enum": [
-          "png",
-          "webp",
-          "jpeg"
+          "glb",
+          "fbx",
+          "usdz"
         ],
-        "default": "png"
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Mesh containers. Tencent returns a glb, and its own fbx or usdz when one is asked for; litegen derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "fbx"
+        ]
       },
       {
-        "name": "style",
-        "kind": "string",
-        "enum": [
-          "3d-model",
-          "analog-film",
-          "anime",
-          "cinematic",
-          "comic-book",
-          "digital-art",
-          "enhance",
-          "fantasy-art",
-          "isometric",
-          "line-art",
-          "low-poly",
-          "modeling-compound",
-          "neon-punk",
-          "origami",
-          "photographic",
-          "pixel-art",
-          "tile-texture"
-        ]
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Sends generate_type: Normal (textured) or Geometry (a white model, cheaper)."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. Needs textures."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 500000,
+        "min": 1000,
+        "max": 1300000,
+        "label": "Target polycount",
+        "description": "Sends `face_count`, a target Tencent may miss."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 4096,
+        "values": [
+          2048,
+          4096,
+          8192
+        ],
+        "label": "Texture resolution",
+        "description": "Sends `tex_res`: 2k, 4k or 8k. 8K costs more."
       }
     ],
     "pricing": {
-      "baseCostUsd": 0.04,
-      "unit": "image",
-      "rules": []
+      "baseCostUsd": 0.8992,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.8093
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture_resolution",
+              "is": "eq",
+              "value": 8192
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2698
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.5395
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4496
+          }
+        }
+      ]
     },
     "tags": [
-      "image-to-image",
-      "outpainting"
+      "3d",
+      "mesh",
+      "hunyuan",
+      "multiview"
     ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/edit/outpaint"
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/141364"
   },
   {
-    "id": "stability/remove-background",
-    "provider": "stability",
-    "displayName": "Stable Image Remove Background",
-    "description": "Stability's Remove Background: one image in, the subject on a transparent background out.",
-    "mediaType": "image",
-    "output": "image",
+    "id": "tokenhub/hy-3d-3.6-flash",
+    "provider": "tokenhub",
+    "displayName": "Hy3D 3.6 Flash (TokenHub)",
+    "description": "Tencent Hunyuan3D 3.6 Flash on TokenHub, the faster and cheaper 3.6: a textured mesh or a white model from text, from one image, or from up to eight views of one subject (front required), with textures up to 4K. Views go to Tencent by link: send public image URLs. GLB, and Tencent's own FBX or USDZ when one is asked for.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 8,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-top",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-bottom",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "fbx",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Mesh containers. Tencent returns a glb, and its own fbx or usdz when one is asked for; litegen derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "fbx"
+        ]
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Sends generate_type: Normal (textured) or Geometry (a white model, cheaper)."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": false,
+        "label": "PBR materials",
+        "description": "Sends `enable_pbr`. Needs textures."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 500000,
+        "min": 1000,
+        "max": 1300000,
+        "label": "Target polycount",
+        "description": "Sends `face_count`, a target Tencent may miss unless extra.face_strict_mode is on."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 4096,
+        "values": [
+          2048,
+          4096
+        ],
+        "label": "Texture resolution",
+        "description": "Sends `tex_res`: 2k or 4k."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.5395,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4496
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2698
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1798
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "hunyuan",
+      "multiview",
+      "fast"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/142355"
+  },
+  {
+    "id": "tokenhub/hy-3d-polygen-flash-image-3.0",
+    "provider": "tokenhub",
+    "displayName": "Hy3D PolyGen Flash Image 3.0 (TokenHub)",
+    "description": "Tencent Hy3D PolyGen Flash 3.0 on TokenHub, the faster and cheaper PolyGen: one image to a low-poly mesh of 100 to 60,000 faces, in triangles or quads (quads come in the fbx and obj). The image goes to Tencent by link.",
+    "mediaType": "model3d",
+    "output": "model3d",
     "task": "generate",
     "capabilities": {
       "textToImage": false,
@@ -40159,13 +65424,13 @@ export const MODELS: ModelEntry[] = [
       "textToVideo": false,
       "imageToVideo": false,
       "textTo3d": false,
-      "imageTo3d": false,
+      "imageTo3d": true,
       "multiviewTo3d": false,
-      "backgroundRemoval": true,
+      "backgroundRemoval": false,
       "nativePixelArt": false
     },
     "modalities": [
-      "backgroundRemoval"
+      "imageTo3d"
     ],
     "sizes": [],
     "aspectRatios": [],
@@ -40184,534 +65449,80 @@ export const MODELS: ModelEntry[] = [
     },
     "params": [
       {
-        "name": "output_format",
-        "kind": "string",
+        "name": "output_formats",
+        "kind": "string_array",
         "enum": [
-          "png",
-          "webp"
+          "glb",
+          "fbx",
+          "obj"
         ],
-        "default": "png"
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.05,
-      "unit": "image",
-      "rules": []
-    },
-    "tags": [
-      "background-removal"
-    ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/edit/remove-background"
-  },
-  {
-    "id": "stability/sd3-large",
-    "provider": "stability",
-    "displayName": "Stable Diffusion 3.5 Large",
-    "description": "Latest Stability AI model with excellent prompt adherence.",
-    "mediaType": "image",
-    "output": "image",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": true,
-      "imageToImage": true,
-      "inpainting": false,
-      "textToVideo": false,
-      "imageToVideo": false,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "textToImage",
-      "imageToImage"
-    ],
-    "sizes": [],
-    "aspectRatios": [
-      "1:1",
-      "16:9",
-      "9:16",
-      "3:2",
-      "2:3",
-      "4:5",
-      "5:4",
-      "21:9",
-      "9:21"
-    ],
-    "maxRefImages": 1,
-    "refRoles": [
-      {
-        "name": "init",
-        "required": false,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "promptLimits": {
-      "required": true,
-      "maxLength": 10000
-    },
-    "params": [
-      {
-        "name": "output_format",
-        "kind": "string",
-        "enum": [
-          "png",
-          "webp",
-          "jpeg"
+        "default": [
+          "glb"
         ],
-        "default": "png"
-      },
-      {
-        "name": "negative_prompt",
-        "kind": "string",
-        "maxLength": 10000
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "strength",
-        "kind": "float",
-        "min": 0,
-        "max": 1
-      },
-      {
-        "name": "guidance_scale",
-        "kind": "float",
-        "default": 4,
-        "min": 1,
-        "max": 10
-      },
-      {
-        "name": "style",
-        "kind": "string",
-        "enum": [
-          "3d-model",
-          "analog-film",
-          "anime",
-          "cinematic",
-          "comic-book",
-          "digital-art",
-          "enhance",
-          "fantasy-art",
-          "isometric",
-          "line-art",
-          "low-poly",
-          "modeling-compound",
-          "neon-punk",
-          "origami",
-          "photographic",
-          "pixel-art",
-          "tile-texture"
+        "label": "Output formats",
+        "description": "Mesh containers. Tencent returns a glb, an fbx and an obj; litegen derives the rest from the glb.",
+        "returnedTogether": [
+          "glb",
+          "fbx"
         ]
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.065,
-      "unit": "image",
-      "rules": []
-    },
-    "tags": [
-      "text-to-image",
-      "image-to-image"
-    ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/generate/stable-diffusion-35"
-  },
-  {
-    "id": "stability/sd3-turbo",
-    "provider": "stability",
-    "displayName": "Stable Diffusion 3.5 Large Turbo",
-    "description": "Faster, cheaper SD 3.5 Large variant.",
-    "mediaType": "image",
-    "output": "image",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": true,
-      "imageToImage": true,
-      "inpainting": false,
-      "textToVideo": false,
-      "imageToVideo": false,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "textToImage",
-      "imageToImage"
-    ],
-    "sizes": [],
-    "aspectRatios": [
-      "1:1",
-      "16:9",
-      "9:16",
-      "3:2",
-      "2:3",
-      "4:5",
-      "5:4",
-      "21:9",
-      "9:21"
-    ],
-    "maxRefImages": 1,
-    "refRoles": [
+      },
       {
-        "name": "init",
-        "required": false,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "promptLimits": {
-      "required": true,
-      "maxLength": 10000
-    },
-    "params": [
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 20000,
+        "min": 100,
+        "max": 60000,
+        "label": "Target polycount",
+        "description": "Sends `num_of_faces`, in triangles."
+      },
       {
-        "name": "output_format",
+        "name": "topology",
         "kind": "string",
         "enum": [
-          "png",
-          "webp",
-          "jpeg"
+          "triangle",
+          "quad"
         ],
-        "default": "png"
-      },
-      {
-        "name": "negative_prompt",
-        "kind": "string",
-        "maxLength": 10000
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "strength",
-        "kind": "float",
-        "min": 0,
-        "max": 1
-      },
-      {
-        "name": "guidance_scale",
-        "kind": "float",
-        "default": 1,
-        "min": 1,
-        "max": 10
-      },
-      {
-        "name": "style",
-        "kind": "string",
-        "enum": [
-          "3d-model",
-          "analog-film",
-          "anime",
-          "cinematic",
-          "comic-book",
-          "digital-art",
-          "enhance",
-          "fantasy-art",
-          "isometric",
-          "line-art",
-          "low-poly",
-          "modeling-compound",
-          "neon-punk",
-          "origami",
-          "photographic",
-          "pixel-art",
-          "tile-texture"
-        ]
+        "default": "triangle",
+        "label": "Topology",
+        "description": "Quads come in the fbx and obj; the glb holds each as two triangles."
       }
     ],
     "pricing": {
-      "baseCostUsd": 0.04,
-      "unit": "image",
+      "baseCostUsd": 0.1439,
+      "unit": "model3d",
       "rules": []
     },
     "tags": [
-      "text-to-image",
-      "image-to-image",
+      "3d",
+      "mesh",
+      "hunyuan",
+      "low-poly",
       "fast"
     ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/generate/stable-diffusion-35"
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/141651"
   },
   {
-    "id": "stability/sd3.5-medium",
-    "provider": "stability",
-    "displayName": "Stable Diffusion 3.5 Medium",
-    "description": "Stable Diffusion 3.5 Medium (2.5B parameters) — a balance of prompt accuracy and image quality for fast generation.",
-    "mediaType": "image",
-    "output": "image",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": true,
-      "imageToImage": true,
-      "inpainting": false,
-      "textToVideo": false,
-      "imageToVideo": false,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "textToImage",
-      "imageToImage"
-    ],
-    "sizes": [],
-    "aspectRatios": [
-      "1:1",
-      "16:9",
-      "9:16",
-      "3:2",
-      "2:3",
-      "4:5",
-      "5:4",
-      "21:9",
-      "9:21"
-    ],
-    "maxRefImages": 1,
-    "refRoles": [
-      {
-        "name": "init",
-        "required": false,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "promptLimits": {
-      "required": true,
-      "maxLength": 10000
-    },
-    "params": [
-      {
-        "name": "output_format",
-        "kind": "string",
-        "enum": [
-          "png",
-          "webp",
-          "jpeg"
-        ],
-        "default": "png"
-      },
-      {
-        "name": "negative_prompt",
-        "kind": "string",
-        "maxLength": 10000
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "strength",
-        "kind": "float",
-        "min": 0,
-        "max": 1
-      },
-      {
-        "name": "guidance_scale",
-        "kind": "float",
-        "default": 4,
-        "min": 1,
-        "max": 10
-      },
-      {
-        "name": "style",
-        "kind": "string",
-        "enum": [
-          "3d-model",
-          "analog-film",
-          "anime",
-          "cinematic",
-          "comic-book",
-          "digital-art",
-          "enhance",
-          "fantasy-art",
-          "isometric",
-          "line-art",
-          "low-poly",
-          "modeling-compound",
-          "neon-punk",
-          "origami",
-          "photographic",
-          "pixel-art",
-          "tile-texture"
-        ]
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.035,
-      "unit": "image",
-      "rules": []
-    },
-    "tags": [
-      "text-to-image",
-      "image-to-image"
-    ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/generate/stable-diffusion-35"
-  },
-  {
-    "id": "stability/sdxl",
-    "provider": "stability",
-    "displayName": "Stable Diffusion XL",
-    "description": "High-quality general purpose image generation.",
-    "mediaType": "image",
-    "output": "image",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": true,
-      "imageToImage": true,
-      "inpainting": true,
-      "textToVideo": false,
-      "imageToVideo": false,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "textToImage",
-      "imageToImage",
-      "inpainting"
-    ],
-    "sizes": [
-      "1024x1024",
-      "1152x896",
-      "896x1152",
-      "1216x832",
-      "1344x768",
-      "768x1344",
-      "1536x640",
-      "640x1536"
-    ],
-    "aspectRatios": [],
-    "maxRefImages": 2,
-    "refRoles": [
-      {
-        "name": "init",
-        "required": false,
-        "min": 0,
-        "max": 1
-      },
-      {
-        "name": "mask",
-        "required": false,
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "promptLimits": {
-      "required": true,
-      "maxLength": 2000
-    },
-    "params": [
-      {
-        "name": "region",
-        "kind": "region",
-        "label": "Region",
-        "description": "The rectangle to edit, sent drawn as the mask."
-      },
-      {
-        "name": "negative_prompt",
-        "kind": "string",
-        "maxLength": 2000
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967295
-      },
-      {
-        "name": "steps",
-        "kind": "int",
-        "default": 30,
-        "min": 10,
-        "max": 50
-      },
-      {
-        "name": "style",
-        "kind": "string",
-        "enum": [
-          "3d-model",
-          "analog-film",
-          "anime",
-          "cinematic",
-          "comic-book",
-          "digital-art",
-          "enhance",
-          "fantasy-art",
-          "isometric",
-          "line-art",
-          "low-poly",
-          "modeling-compound",
-          "neon-punk",
-          "origami",
-          "photographic",
-          "pixel-art",
-          "tile-texture"
-        ]
-      },
-      {
-        "name": "guidance_scale",
-        "kind": "float",
-        "default": 7,
-        "min": 0,
-        "max": 35
-      },
-      {
-        "name": "strength",
-        "kind": "float",
-        "min": 0,
-        "max": 1
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.009,
-      "unit": "image",
-      "rules": []
-    },
-    "tags": [
-      "text-to-image",
-      "image-to-image",
-      "inpainting"
-    ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/sdxl-10/text-to-image"
-  },
-  {
-    "id": "stability/search-and-replace",
-    "provider": "stability",
-    "displayName": "Stable Image Search and Replace",
-    "description": "Stability's Search and Replace: finds what `mask_prompt` names in the init image and replaces it with what the prompt describes.",
-    "mediaType": "image",
-    "output": "image",
+    "id": "tokenhub/hy-3d-polygen-image-3.0",
+    "provider": "tokenhub",
+    "displayName": "Hy3D PolyGen Image 3.0 (TokenHub)",
+    "description": "Tencent Hy3D PolyGen 3.0 on TokenHub: one image to a low-poly mesh of 100 to 60,000 faces with an even wireframe, in triangles or quads (quads come in the fbx and obj). The image goes to Tencent by link.",
+    "mediaType": "model3d",
+    "output": "model3d",
     "task": "generate",
     "capabilities": {
       "textToImage": false,
-      "imageToImage": true,
+      "imageToImage": false,
       "inpainting": false,
       "textToVideo": false,
       "imageToVideo": false,
       "textTo3d": false,
-      "imageTo3d": false,
+      "imageTo3d": true,
       "multiviewTo3d": false,
       "backgroundRemoval": false,
       "nativePixelArt": false
     },
     "modalities": [
-      "imageToImage"
+      "imageTo3d"
     ],
     "sizes": [],
     "aspectRatios": [],
@@ -40725,78 +65536,67 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "promptLimits": {
-      "required": true,
-      "maxLength": 10000
+      "required": false,
+      "maxLength": 0
     },
     "params": [
       {
-        "name": "mask_prompt",
-        "kind": "string",
-        "label": "Find",
-        "description": "What to replace, named (Stability's search_prompt).",
-        "maxLength": 10000
-      },
-      {
-        "name": "negative_prompt",
-        "kind": "string",
-        "maxLength": 10000
-      },
-      {
-        "name": "seed",
-        "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "output_format",
-        "kind": "string",
+        "name": "output_formats",
+        "kind": "string_array",
         "enum": [
-          "png",
-          "webp",
-          "jpeg"
+          "glb",
+          "fbx",
+          "obj"
         ],
-        "default": "png"
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Mesh containers. Tencent returns a glb, an fbx and an obj; litegen derives the rest from the glb.",
+        "returnedTogether": [
+          "glb",
+          "fbx"
+        ]
       },
       {
-        "name": "style",
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 20000,
+        "min": 100,
+        "max": 60000,
+        "label": "Target polycount",
+        "description": "Sends `num_of_faces`, in triangles."
+      },
+      {
+        "name": "topology",
         "kind": "string",
         "enum": [
-          "3d-model",
-          "analog-film",
-          "anime",
-          "cinematic",
-          "comic-book",
-          "digital-art",
-          "enhance",
-          "fantasy-art",
-          "isometric",
-          "line-art",
-          "low-poly",
-          "modeling-compound",
-          "neon-punk",
-          "origami",
-          "photographic",
-          "pixel-art",
-          "tile-texture"
-        ]
+          "triangle",
+          "quad"
+        ],
+        "default": "triangle",
+        "label": "Topology",
+        "description": "Quads come in the fbx and obj; the glb holds each as two triangles."
       }
     ],
     "pricing": {
-      "baseCostUsd": 0.05,
-      "unit": "image",
+      "baseCostUsd": 0.1798,
+      "unit": "model3d",
       "rules": []
     },
     "tags": [
-      "image-to-image",
-      "inpainting"
+      "3d",
+      "mesh",
+      "hunyuan",
+      "low-poly"
     ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/edit/search-and-replace"
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/141535"
   },
   {
-    "id": "stability/ultra",
-    "provider": "stability",
-    "displayName": "Stable Image Ultra",
-    "description": "Highest-quality Stability generation.",
+    "id": "tokenhub/hy-image-v3.5",
+    "provider": "tokenhub",
+    "displayName": "Hy-Image 3.5",
+    "description": "Tencent Hunyuan Image 3.5 on TokenHub — text-to-image, edits from up to 5 images and transparent backgrounds, at 1K or 2K.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -40817,94 +65617,117 @@ export const MODELS: ModelEntry[] = [
       "imageToImage"
     ],
     "sizes": [],
+    "sizeRange": {
+      "minWidth": 256,
+      "maxWidth": 8192,
+      "minHeight": 256,
+      "maxHeight": 8192,
+      "multipleOf": 16,
+      "maxPixels": 4194304
+    },
     "aspectRatios": [
       "1:1",
-      "16:9",
-      "21:9",
-      "2:3",
+      "4:3",
+      "3:4",
       "3:2",
-      "4:5",
-      "5:4",
+      "2:3",
+      "16:9",
       "9:16",
+      "21:9",
       "9:21"
     ],
-    "maxRefImages": 1,
+    "maxRefImages": 5,
     "refRoles": [
       {
         "name": "init",
         "required": false,
         "min": 0,
-        "max": 1
+        "max": 5
       }
     ],
     "promptLimits": {
       "required": true,
-      "maxLength": 10000
+      "maxLength": 8192
     },
     "params": [
       {
-        "name": "output_format",
+        "name": "resolution",
         "kind": "string",
         "enum": [
-          "png",
-          "webp",
-          "jpeg"
+          "1K",
+          "2K"
         ],
-        "default": "png"
+        "default": "2K"
       },
       {
-        "name": "negative_prompt",
+        "name": "background",
         "kind": "string",
-        "maxLength": 10000
+        "enum": [
+          "transparent"
+        ]
       },
       {
         "name": "seed",
         "kind": "seed",
-        "min": 0,
-        "max": 4294967294
-      },
-      {
-        "name": "strength",
-        "kind": "float",
-        "min": 0,
-        "max": 1
-      },
-      {
-        "name": "style",
-        "kind": "string",
-        "enum": [
-          "3d-model",
-          "analog-film",
-          "anime",
-          "cinematic",
-          "comic-book",
-          "digital-art",
-          "enhance",
-          "fantasy-art",
-          "isometric",
-          "line-art",
-          "low-poly",
-          "modeling-compound",
-          "neon-punk",
-          "origami",
-          "photographic",
-          "pixel-art",
-          "tile-texture"
-        ]
+        "min": 1,
+        "max": 9223372036854776000
       }
     ],
     "pricing": {
-      "baseCostUsd": 0.08,
+      "baseCostUsd": 0.03,
       "unit": "image",
-      "rules": []
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0225
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 2.359296
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0225
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "background",
+              "is": "eq",
+              "value": "transparent"
+            }
+          ],
+          "effect": {
+            "kind": "multiply",
+            "value": 1.5
+          }
+        }
+      ]
     },
     "tags": [
       "text-to-image",
       "image-to-image",
-      "premium",
-      "photorealistic"
+      "transparent"
     ],
-    "referenceUrl": "https://docs.stability.ai/api-reference/generate/stable-image-ultra"
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/135745"
   },
   {
     "id": "tokenhub/hy-image-v3.5-preview",
@@ -41323,10 +66146,388 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://cloud.tencent.com/document/product/1823/138803"
   },
   {
+    "id": "tokenhub/kling-image-v4",
+    "provider": "tokenhub",
+    "displayName": "Kling Image 4.0 (TokenHub)",
+    "description": "Kling Image 4.0 through Tencent TokenHub — text-to-image or up to 10 reference images, 2K or 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 21000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "2K",
+          "4K"
+        ],
+        "default": "2K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0599,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0899
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.012
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.018
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.021
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.027
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/138803"
+  },
+  {
+    "id": "tokenhub/kling-image-v4-long",
+    "provider": "tokenhub",
+    "displayName": "Kling Image 4.0 Long (TokenHub)",
+    "description": "One long page from Kling 4.0 through Tencent TokenHub — a product detail page from 1 to 3 product photos, or a web page design from a prompt and, if sent, a style image and a subject image. Takes several minutes.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      },
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "notWith": [
+          "init"
+        ]
+      },
+      {
+        "name": "subject",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "notWith": [
+          "init"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 71000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.5245,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4496
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "sent"
+            },
+            {
+              "fact": "extra.length",
+              "is": "eq",
+              "value": "short"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2248
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references.init",
+              "is": "sent"
+            },
+            {
+              "fact": "extra.length",
+              "is": "eq",
+              "value": "long"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.7494
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.003
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.006
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.009
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/138803"
+  },
+  {
     "id": "tokenhub/kling-video-o1",
     "provider": "tokenhub",
     "displayName": "Kling Video O1 (TokenHub)",
-    "description": "Kling O1 through Tencent TokenHub — text or first/last frames, 3–10 s, 720p or 1080p.",
+    "description": "Kling O1 through Tencent TokenHub — text, first/last frames or up to 7 reference images, 3–10 s, 720p or 1080p.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -41360,7 +66561,7 @@ export const MODELS: ModelEntry[] = [
       "unlessReference": false,
       "defaultRole": "first_frame"
     },
-    "maxRefImages": 2,
+    "maxRefImages": 7,
     "refRoles": [
       {
         "name": "first_frame",
@@ -41374,6 +66575,12 @@ export const MODELS: ModelEntry[] = [
         "min": 0,
         "max": 1,
         "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7
       }
     ],
     "promptLimits": {
@@ -41426,7 +66633,8 @@ export const MODELS: ModelEntry[] = [
     },
     "tags": [
       "text-to-video",
-      "image-to-video"
+      "image-to-video",
+      "reference-to-video"
     ],
     "referenceUrl": "https://cloud.tencent.com/document/product/1823/135742"
   },
@@ -41834,7 +67042,7 @@ export const MODELS: ModelEntry[] = [
     "id": "tokenhub/kling-video-v3-omni",
     "provider": "tokenhub",
     "displayName": "Kling Video 3.0 Omni (TokenHub)",
-    "description": "Kling 3.0 Omni through Tencent TokenHub — text or first/last frames, native audio, multi-shot, up to 4K.",
+    "description": "Kling 3.0 Omni through Tencent TokenHub — text, first/last frames and up to 7 reference images, native audio, multi-shot, up to 4K.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -41868,7 +67076,7 @@ export const MODELS: ModelEntry[] = [
       "unlessReference": false,
       "defaultRole": "first_frame"
     },
-    "maxRefImages": 2,
+    "maxRefImages": 7,
     "refRoles": [
       {
         "name": "first_frame",
@@ -41882,6 +67090,12 @@ export const MODELS: ModelEntry[] = [
         "min": 0,
         "max": 1,
         "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 7
       }
     ],
     "promptLimits": {
@@ -41984,7 +67198,8 @@ export const MODELS: ModelEntry[] = [
     },
     "tags": [
       "text-to-video",
-      "image-to-video"
+      "image-to-video",
+      "reference-to-video"
     ],
     "referenceUrl": "https://cloud.tencent.com/document/product/1823/135742"
   },
@@ -42092,7 +67307,7 @@ export const MODELS: ModelEntry[] = [
     "id": "tokenhub/kling-video-v4",
     "provider": "tokenhub",
     "displayName": "Kling Video 4.0 (TokenHub)",
-    "description": "Kling 4.0 through Tencent TokenHub — text or first/last frames, 3–30 s, 21:9.",
+    "description": "Kling 4.0 through Tencent TokenHub — text, first/last frames and up to 10 reference images; 3–30 s, up to 4K, HDR, 21:9.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -42124,10 +67339,10 @@ export const MODELS: ModelEntry[] = [
         "first_frame",
         "last_frame"
       ],
-      "unlessReference": false,
+      "unlessReference": true,
       "defaultRole": "first_frame"
     },
-    "maxRefImages": 2,
+    "maxRefImages": 10,
     "refRoles": [
       {
         "name": "first_frame",
@@ -42141,6 +67356,12 @@ export const MODELS: ModelEntry[] = [
         "min": 0,
         "max": 1,
         "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
       }
     ],
     "promptLimits": {
@@ -42160,7 +67381,8 @@ export const MODELS: ModelEntry[] = [
         "kind": "string",
         "enum": [
           "720p",
-          "1080p"
+          "1080p",
+          "4k"
         ],
         "default": "1080p"
       }
@@ -42188,14 +67410,943 @@ export const MODELS: ModelEntry[] = [
             "kind": "perSecond",
             "value": 0.1499
           }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.5245
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.dynamic_range",
+              "is": "eq",
+              "value": "hdr"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2698
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.dynamic_range",
+              "is": "eq",
+              "value": "hdr"
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.5995
+          }
         }
       ]
     },
     "tags": [
       "text-to-video",
-      "image-to-video"
+      "image-to-video",
+      "reference-to-video"
     ],
     "referenceUrl": "https://cloud.tencent.com/document/product/1823/135742"
+  },
+  {
+    "id": "tokenhub/kling-video-v4-flash",
+    "provider": "tokenhub",
+    "displayName": "Kling Video 4.0 Flash (TokenHub)",
+    "description": "Kling 4.0 Flash through Tencent TokenHub — text, a first frame and up to 10 reference images; 3–20 s at 720p, with sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": true,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 11000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 3,
+        "max": 20
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4495,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0899
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/135742"
+  },
+  {
+    "id": "tokenhub/magi-video-v2",
+    "provider": "tokenhub",
+    "displayName": "MAGI Video 2 (TokenHub)",
+    "description": "MAGI v2 through Tencent TokenHub — text and up to 10 reference images to 4–30 s of 1080p video with sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 15000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1080p"
+        ],
+        "default": "1080p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3745,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0749
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/142075"
+  },
+  {
+    "id": "tokenhub/minimax-image-h3",
+    "provider": "tokenhub",
+    "displayName": "MiniMax H3-Image (TokenHub)",
+    "description": "MiniMax H3-Image through Tencent TokenHub — text-to-image and edits from up to 3 images, up to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 468,
+      "maxWidth": 7094,
+      "minHeight": 468,
+      "maxHeight": 7094,
+      "minPixels": 655360,
+      "maxPixels": 16777216,
+      "maxAspect": 3
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "2:1",
+      "1:2",
+      "21:9",
+      "9:21",
+      "3:1",
+      "1:3"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "4K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0678,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0214
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0229
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0214
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576,
+              "lte": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0229
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0721
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0261
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0262
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0261
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576,
+              "lte": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0262
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0781
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0352
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0412
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0352
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576,
+              "lte": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0412
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/140911"
+  },
+  {
+    "id": "tokenhub/minimax-image-h3-highspeed",
+    "provider": "tokenhub",
+    "displayName": "MiniMax H3-Image Highspeed (TokenHub)",
+    "description": "MiniMax H3-Image Highspeed through Tencent TokenHub — faster text-to-image and edits from up to 3 images, up to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 468,
+      "maxWidth": 7094,
+      "minHeight": 468,
+      "maxHeight": 7094,
+      "minPixels": 655360,
+      "maxPixels": 16777216,
+      "maxAspect": 3
+    },
+    "aspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "2:1",
+      "1:2",
+      "21:9",
+      "9:21",
+      "3:1",
+      "1:3"
+    ],
+    "maxRefImages": 3,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 3
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "4K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
+        ],
+        "default": "jpeg"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1281,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0348
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0357
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0348
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576,
+              "lte": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0357
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1349
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0446
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0451
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0446
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576,
+              "lte": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0451
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1521
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0597
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 1.048576
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0597
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 2
+            },
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 1.048576,
+              "lte": 4.194304
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/140911"
   },
   {
     "id": "tokenhub/minimax-video-h3",
@@ -42372,10 +68523,10 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://cloud.tencent.com/document/product/1823/135737"
   },
   {
-    "id": "tokenhub/minimax-video-h3-max",
+    "id": "tokenhub/minimax-video-h3-highspeed",
     "provider": "tokenhub",
-    "displayName": "MiniMax H3 Max (TokenHub)",
-    "description": "MiniMax H3 Max through Tencent TokenHub — text or first/last frames, 5–15 s at 480P or 768P.",
+    "displayName": "MiniMax H3 Highspeed (TokenHub)",
+    "description": "MiniMax H3 Highspeed through Tencent TokenHub — text, first/last frames or up to 9 reference images; 4–15 s at 480P or 768P.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -42412,7 +68563,7 @@ export const MODELS: ModelEntry[] = [
       "unlessReference": false,
       "defaultRole": "first_frame"
     },
-    "maxRefImages": 2,
+    "maxRefImages": 9,
     "refRoles": [
       {
         "name": "first_frame",
@@ -42426,6 +68577,365 @@ export const MODELS: ModelEntry[] = [
         "min": 0,
         "max": 1,
         "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 7000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "768P"
+        ],
+        "default": "768P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2995,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0599
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.039
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.09
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/135737"
+  },
+  {
+    "id": "tokenhub/minimax-video-h3-lite",
+    "provider": "tokenhub",
+    "displayName": "MiniMax H3 Lite (TokenHub)",
+    "description": "MiniMax H3 Lite through Tencent TokenHub, the cheapest H3 — text, first/last frames or up to 9 reference images; 4–15 s at 480P or 768P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 7000
+    },
+    "params": [
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "768P"
+        ],
+        "default": "768P"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.195,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.039
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.024
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0195
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.039
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0585
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.078
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/135737"
+  },
+  {
+    "id": "tokenhub/minimax-video-h3-max",
+    "provider": "tokenhub",
+    "displayName": "MiniMax H3 Max (TokenHub)",
+    "description": "MiniMax H3 Max through Tencent TokenHub — text, first/last frames or up to 9 reference images; 5–15 s at 480P or 768P.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame",
+        "last_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 9,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
       }
     ],
     "promptLimits": {
@@ -42473,12 +68983,104 @@ export const MODELS: ModelEntry[] = [
             "kind": "perSecond",
             "value": 0.0495
           }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0749
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1498
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2247
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2996
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.3745
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.4494
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.5243
+          }
         }
       ]
     },
     "tags": [
       "text-to-video",
-      "image-to-video"
+      "image-to-video",
+      "reference-to-video"
     ],
     "referenceUrl": "https://cloud.tencent.com/document/product/1823/135737"
   },
@@ -43378,6 +69980,217 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://cloud.tencent.com/document/product/1823/135325"
   },
   {
+    "id": "tokenhub/pixverse-video-v6.0-max",
+    "provider": "tokenhub",
+    "displayName": "PixVerse V6 Max (TokenHub)",
+    "description": "PixVerse V6 Max through Tencent TokenHub — finer detail and motion than V6, from text or one image; 1–15 s, 360p–1080p, optional sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": true,
+      "imageToVideo": true,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToVideo",
+      "imageToVideo"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16",
+      "2:3",
+      "3:2",
+      "21:9"
+    ],
+    "aspectRatioFrames": {
+      "roles": [
+        "first_frame"
+      ],
+      "unlessReference": false,
+      "defaultRole": "first_frame"
+    },
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "first_frame",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": false
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 1,
+        "max": 15
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "540p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.198,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0264
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0484
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0967
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0484
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0396
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0659
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "audio",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1231
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-video",
+      "image-to-video"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/135325"
+  },
+  {
     "id": "tokenhub/seedream-image-v5.0-flash",
     "provider": "tokenhub",
     "displayName": "Seedream 5.0 Flash (TokenHub)",
@@ -43727,6 +70540,285 @@ export const MODELS: ModelEntry[] = [
     "tags": [
       "text-to-image",
       "image-to-image"
+    ],
+    "referenceUrl": "https://cloud.tencent.com/document/product/1823/136609"
+  },
+  {
+    "id": "tokenhub/seedream-image-v5.5",
+    "provider": "tokenhub",
+    "displayName": "Seedream 5.5 (TokenHub)",
+    "description": "ByteDance Seedream 5.5 through Tencent TokenHub — text-to-image and edits from up to 10 images, transparent backgrounds.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "sizeRange": {
+      "minWidth": 240,
+      "maxWidth": 8601,
+      "minHeight": 240,
+      "maxHeight": 8601,
+      "minPixels": 921600,
+      "maxPixels": 4624220,
+      "maxAspect": 16
+    },
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 600
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "default": "2K"
+      },
+      {
+        "name": "output_format",
+        "kind": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ]
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.0345,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0195
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1.5K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0195
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "gt": 2.61
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0345
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "size",
+              "is": "sent"
+            },
+            {
+              "fact": "megapixels",
+              "is": "range",
+              "lte": 2.61
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.0195
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0075
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 2
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 3
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0225
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 4
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 5
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0375
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 6
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.045
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 7
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0525
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 8
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 9
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.0675
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "eq",
+              "value": 10
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.075
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image",
+      "transparent"
     ],
     "referenceUrl": "https://cloud.tencent.com/document/product/1823/136609"
   },
@@ -45457,99 +72549,6 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://cloud.tencent.com/document/product/1823/138195"
   },
   {
-    "id": "tokenhub/yt-video-2.0",
-    "provider": "tokenhub",
-    "displayName": "YouTu Video 2.0 (TokenHub)",
-    "description": "Tencent YouTu image-to-video on TokenHub — 5 s at 480p, 720p or 1080p.",
-    "mediaType": "video",
-    "output": "video",
-    "task": "generate",
-    "capabilities": {
-      "textToImage": false,
-      "imageToImage": false,
-      "inpainting": false,
-      "textToVideo": false,
-      "imageToVideo": true,
-      "textTo3d": false,
-      "imageTo3d": false,
-      "multiviewTo3d": false,
-      "backgroundRemoval": false,
-      "nativePixelArt": false
-    },
-    "modalities": [
-      "imageToVideo"
-    ],
-    "sizes": [],
-    "aspectRatios": [],
-    "maxRefImages": 1,
-    "refRoles": [
-      {
-        "name": "first_frame",
-        "required": true,
-        "min": 1,
-        "max": 1
-      }
-    ],
-    "promptLimits": {
-      "required": false,
-      "maxLength": 200
-    },
-    "params": [
-      {
-        "name": "duration_seconds",
-        "kind": "float",
-        "default": 5,
-        "min": 5,
-        "max": 5
-      },
-      {
-        "name": "resolution",
-        "kind": "string",
-        "enum": [
-          "480p",
-          "720p",
-          "1080p"
-        ],
-        "default": "720p"
-      },
-      {
-        "name": "fps",
-        "kind": "int",
-        "default": 30,
-        "min": 16,
-        "max": 30,
-        "values": [
-          16,
-          24,
-          30
-        ]
-      }
-    ],
-    "pricing": {
-      "baseCostUsd": 0.7494,
-      "unit": "video",
-      "rules": [
-        {
-          "when": [
-            {
-              "fact": "resolution",
-              "is": "eq",
-              "value": "480p"
-            }
-          ],
-          "effect": {
-            "kind": "usd",
-            "value": 0.2997
-          }
-        }
-      ]
-    },
-    "tags": [
-      "image-to-video"
-    ],
-    "referenceUrl": "https://cloud.tencent.com/document/product/1823/135716"
-  },
-  {
     "id": "tripo/animate",
     "provider": "tripo",
     "displayName": "Tripo Animation Retarget",
@@ -45700,6 +72699,373 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://developers.tripo3d.ai/en/docs/animations-retarget"
   },
   {
+    "id": "tripo/h3.1",
+    "provider": "tripo",
+    "displayName": "Tripo H3.1",
+    "description": "Tripo's previous high-precision model, cheapest from a prompt, or from one image or a front view with up to three more.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "With `pbr` off too, Tripo makes the mesh alone, for $0.10 less."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `pbr`; PBR also turns textures on."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "min": 1000,
+        "max": 1500000,
+        "label": "Target polycount",
+        "description": "Sends `face_limit`, the most faces the mesh may have. Left out, Tripo picks the count; it advises 20,000 or more."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "extreme"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo",
+      "multiview"
+    ],
+    "referenceUrl": "https://developers.tripo3d.ai/en/docs/generation-image-to-model/standard"
+  },
+  {
+    "id": "tripo/h3.5",
+    "provider": "tripo",
+    "displayName": "Tripo H3.5",
+    "description": "Tripo's flagship, from a prompt, one image, or a front view with up to three more. litegen always sends a face limit: left to itself H3.5 makes about five million faces, more than litegen reads.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "With `pbr` off too, Tripo makes the mesh alone, for $0.30."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `pbr`; PBR also turns textures on."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 2000000,
+        "min": 1000,
+        "max": 2000000,
+        "label": "Target polycount",
+        "description": "Sends `face_limit`, the most faces the mesh may have. Tripo advises 20,000 or more."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.5
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "extreme"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.geometry_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.15
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo",
+      "multiview"
+    ],
+    "referenceUrl": "https://developers.tripo3d.ai/en/docs/generation-image-to-model/standard"
+  },
+  {
     "id": "tripo/multiview",
     "provider": "tripo",
     "displayName": "Tripo Image to Multiview",
@@ -45768,10 +73134,352 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://developers.tripo3d.ai/en/docs/generation-image-to-multiview"
   },
   {
+    "id": "tripo/p1",
+    "provider": "tripo",
+    "displayName": "Tripo P1",
+    "description": "Tripo's cheaper low-poly model, up to 20,000 faces, from a prompt, one image, or a front view with up to three more.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "With `pbr` off too, Tripo makes the mesh alone, for $0.10 less."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `pbr`; PBR also turns textures on."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "min": 50,
+        "max": 20000,
+        "label": "Target polycount",
+        "description": "Sends `face_limit`, the most faces the mesh may have. Left out, Tripo picks the count."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.5
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "extreme"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.6
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo",
+      "multiview",
+      "low-poly"
+    ],
+    "referenceUrl": "https://developers.tripo3d.ai/en/docs/generation-image-to-model/p"
+  },
+  {
+    "id": "tripo/p2",
+    "provider": "tripo",
+    "displayName": "Tripo P2",
+    "description": "Tripo's clean low-poly model, up to 50,000 faces, from a prompt, one image, or a front view with up to three more.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": true,
+      "imageTo3d": true,
+      "multiviewTo3d": true,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textTo3d",
+      "imageTo3d",
+      "multiviewTo3d"
+    ],
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-front",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-left",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-back",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "view-right",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb; litegen derives the other containers."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "With `pbr` off too, Tripo makes the mesh alone, for $1.00."
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR materials",
+        "description": "Sends `pbr`; PBR also turns textures on."
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "min": 48,
+        "max": 50000,
+        "label": "Target polycount",
+        "description": "Sends `face_limit`, the most faces the mesh may have. Left out, Tripo picks the count."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.1,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "extreme"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1.3
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "texture",
+              "is": "eq",
+              "value": false
+            },
+            {
+              "fact": "pbr",
+              "is": "eq",
+              "value": false
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "mesh",
+      "tripo",
+      "multiview",
+      "low-poly"
+    ],
+    "referenceUrl": "https://developers.tripo3d.ai/en/docs/generation-image-to-model/p"
+  },
+  {
     "id": "tripo/rig",
     "provider": "tripo",
     "displayName": "Tripo Auto Rig",
-    "description": "Rigs a mesh with Tripo's auto-rigger after Tripo's free rig-check says it can (a mesh it cannot rig is refused 422 `not_riggable`, billed nothing). Humanoids and `other` use Tripo's v3.0 rig model, creatures v2.5; `joint_naming` maps onto Tripo's `spec` for humanoids. A source from a Tripo generation on the same account goes by its task id; anything else is uploaded.",
+    "description": "Rigs a mesh with Tripo's auto-rigger after Tripo's free rig-check says it can (a mesh it cannot rig is refused 422 `not_riggable`, billed nothing). Humanoids and `other` use Tripo's v3.0 rig model, creatures v2.5; `joint_naming` maps onto Tripo's `spec` for humanoids. A source from a Tripo generation on the same account goes by its task id while Tripo keeps it (7 days); anything else is uploaded.",
     "mediaType": "model3d",
     "output": "model3d",
     "task": "rig",
@@ -45802,14 +73510,15 @@ export const MODELS: ModelEntry[] = [
         "name": "source_model",
         "kind": "source_model",
         "label": "Source mesh",
-        "description": "The mesh to rig. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted.",
+        "description": "The mesh to rig. GLB, FBX, OBJ or STL up to 150 MB and 100,000 faces; anything else litegen reads is converted.",
         "formats": [
           "glb",
           "fbx",
           "obj",
           "stl"
         ],
-        "maxBytes": 150000000
+        "maxBytes": 150000000,
+        "maxFaces": 100000
       },
       {
         "name": "skeleton",
@@ -45865,6 +73574,480 @@ export const MODELS: ModelEntry[] = [
       "3d-operation"
     ],
     "referenceUrl": "https://developers.tripo3d.ai/en/docs/animations-rig"
+  },
+  {
+    "id": "tripo/texture",
+    "provider": "tripo",
+    "displayName": "Tripo Texture v3.5",
+    "description": "Paints a mesh with Tripo's texture model v3.5 from a prompt, a style image, or a prompt in the style of an image, up to 8K.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted.",
+        "formats": [
+          "glb",
+          "fbx",
+          "obj",
+          "stl"
+        ],
+        "maxBytes": 150000000
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR maps",
+        "description": "Metallic, roughness and normal maps besides the base colour. No extra charge."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb; litegen derives the other containers."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "model3d",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "detailed"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.texture_quality",
+              "is": "eq",
+              "value": "extreme"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.3
+          }
+        }
+      ]
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "tripo",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://developers.tripo3d.ai/en/docs/models-texture"
+  },
+  {
+    "id": "tripo/texture-s1",
+    "provider": "tripo",
+    "displayName": "Tripo Texture S1",
+    "description": "Paints a mesh with Tripo's new texture model S-v1.0 (December 2026) from a prompt, a style image, or a prompt in the style of an image, at its one quality.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "texture",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 1,
+    "refRoles": [
+      {
+        "name": "style",
+        "required": false,
+        "min": 0,
+        "max": 1
+      }
+    ],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 1024
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted.",
+        "formats": [
+          "glb",
+          "fbx",
+          "obj",
+          "stl"
+        ],
+        "maxBytes": 150000000
+      },
+      {
+        "name": "pbr",
+        "kind": "bool",
+        "default": true,
+        "label": "PBR maps",
+        "description": "Metallic, roughness and normal maps besides the base colour. No extra charge."
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 4294967295
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "Tripo emits glb; litegen derives the other containers."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "texture",
+      "tripo",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://developers.tripo3d.ai/en/docs/models-texture"
+  },
+  {
+    "id": "vidu/image-viduq1",
+    "provider": "vidu",
+    "displayName": "Vidu Q1 Image",
+    "description": "Vidu Q1 reference-to-image from one to seven images, at 1080p.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "3:4",
+      "4:3"
+    ],
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": true,
+        "min": 1,
+        "max": 7
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 1,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "image",
+      "rules": []
+    },
+    "tags": [
+      "image-to-image"
+    ],
+    "referenceUrl": "https://platform.vidu.com/docs/api-reference/image-generation"
+  },
+  {
+    "id": "vidu/image-viduq2",
+    "provider": "vidu",
+    "displayName": "Vidu Q2 Image",
+    "description": "Vidu Q2 text-to-image, image editing and reference-to-image with up to seven images, 1080p to 4K.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "3:4",
+      "4:3",
+      "21:9",
+      "2:3",
+      "3:2"
+    ],
+    "maxRefImages": 7,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 7
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2000
+    },
+    "params": [
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 1,
+        "max": 2147483647
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.03,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1,
+              "lte": 3
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1,
+              "lte": 3
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 1,
+              "lte": 3
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 4
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 4
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "references",
+              "is": "range",
+              "gte": 4
+            },
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.15
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://platform.vidu.com/docs/api-reference/image-generation"
   },
   {
     "id": "vidu/vidu2.0",
@@ -47524,7 +75707,7 @@ export const MODELS: ModelEntry[] = [
     "id": "vidu/viduq4-preview",
     "provider": "vidu",
     "displayName": "Vidu Q4 Preview",
-    "description": "Vidu Q4 Preview — image or reference (up to 15 images) to video with native audio, 3-16 s, up to 4K.",
+    "description": "Vidu Q4 Preview — text, image, first and last frame or reference images (up to 15) to video with native audio, 3-16 s, up to 4K.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -47532,7 +75715,7 @@ export const MODELS: ModelEntry[] = [
       "textToImage": false,
       "imageToImage": false,
       "inpainting": false,
-      "textToVideo": false,
+      "textToVideo": true,
       "imageToVideo": true,
       "textTo3d": false,
       "imageTo3d": false,
@@ -47541,6 +75724,7 @@ export const MODELS: ModelEntry[] = [
       "nativePixelArt": false
     },
     "modalities": [
+      "textToVideo",
       "imageToVideo"
     ],
     "sizes": [],
@@ -47553,7 +75737,8 @@ export const MODELS: ModelEntry[] = [
     ],
     "aspectRatioFrames": {
       "roles": [
-        "first_frame"
+        "first_frame",
+        "last_frame"
       ],
       "unlessReference": false,
       "defaultRole": "first_frame"
@@ -47567,12 +75752,20 @@ export const MODELS: ModelEntry[] = [
         "max": 1
       },
       {
+        "name": "last_frame",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "needsFirstFrame": true
+      },
+      {
         "name": "reference",
         "required": false,
         "min": 0,
         "max": 15,
         "notWith": [
-          "first_frame"
+          "first_frame",
+          "last_frame"
         ]
       }
     ],
@@ -47613,14 +75806,14 @@ export const MODELS: ModelEntry[] = [
       }
     ],
     "pricing": {
-      "baseCostUsd": 0.475,
+      "baseCostUsd": 0.4,
       "unit": "video",
       "rules": [
         {
           "when": [],
           "effect": {
             "kind": "perSecond",
-            "value": 0.095
+            "value": 0.08
           }
         },
         {
@@ -47641,25 +75834,12 @@ export const MODELS: ModelEntry[] = [
             {
               "fact": "resolution",
               "is": "eq",
-              "value": "1080p"
-            }
-          ],
-          "effect": {
-            "kind": "perSecond",
-            "value": 0.12
-          }
-        },
-        {
-          "when": [
-            {
-              "fact": "resolution",
-              "is": "eq",
               "value": "2K"
             }
           ],
           "effect": {
             "kind": "perSecond",
-            "value": 0.19
+            "value": 0.16
           }
         },
         {
@@ -47672,12 +75852,13 @@ export const MODELS: ModelEntry[] = [
           ],
           "effect": {
             "kind": "perSecond",
-            "value": 0.39
+            "value": 0.32
           }
         }
       ]
     },
     "tags": [
+      "text-to-video",
       "image-to-video",
       "reference-to-video",
       "audio",

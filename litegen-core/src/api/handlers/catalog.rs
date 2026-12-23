@@ -7,10 +7,15 @@ pub struct ListModelsQuery {
     #[serde(default)]
     pub media_type: Option<String>,
     /// List every model the gateway serves, not only the ones the caller's
-    /// org pool and app access allow (generations still enforce both). The
-    /// dashboard's Providers page edits the org's pool from this list.
+    /// org pool, app access and limits allow (generations still enforce all
+    /// three). The dashboard's Providers page edits the org's pool from this
+    /// list.
     #[serde(default)]
     pub all: bool,
+    /// List only the models whose provider is set up for the caller, so a
+    /// generation would reach a vendor.
+    #[serde(default)]
+    pub available: bool,
 }
 
 /// GET /v1/models — The models the caller may use (`?all=true`: every model the gateway serves).
@@ -18,11 +23,13 @@ pub struct ListModelsQuery {
     get,
     path = "/v1/models",
     params(
-        ("media_type" = Option<String>, Query, description = "Filter by media type"),
-        ("all" = Option<bool>, Query, description = "true: every model the gateway serves, including those outside the caller's org pool and app access, which generations still enforce. Default: only the models the caller may use."),
+        ("media_type" = Option<String>, Query, description = "Only this medium: `image`, `video` or `model3d`."),
+        ("all" = Option<bool>, Query, description = "true: every model the gateway serves, including those the caller's org pool, app access or limits leave out, which generations still enforce. Default: only the models the caller may use."),
+        ("available" = Option<bool>, Query, description = "true: only the models whose provider is set up for the caller (`is_available`), so a generation would reach a vendor. Default: those whose provider isn't set up too."),
     ),
     responses(
         (status = 200, description = "List of available models", body = ModelListResponse),
+        (status = 400, description = "`invalid_media_type`: `media_type` names no medium", body = ErrorResponse),
     ),
     tag = "Models"
 )]
@@ -31,12 +38,17 @@ pub async fn list_models(
     OptionalKeyContext(key_ctx): OptionalKeyContext,
     Query(q): Query<ListModelsQuery>,
 ) -> impl IntoResponse {
-    // Only the models this tenant may generate with (org pool / app access).
-    let allowed = match crate::management::enforce::tenant_model_filter(
-        &state,
-        key_ctx.as_ref().and_then(|c| c.org_id.as_deref()),
-        key_ctx.as_ref().and_then(|c| c.app_id.as_deref()),
-    ).await {
+    // An unknown medium would list nothing, as if there were no such model.
+    let media_type = match q.media_type.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        None => None,
+        Some(name) => match serde_json::from_value::<MediaType>(name.into()) {
+            Ok(m) => Some(m),
+            Err(_) => return super::management::bad_request("invalid_media_type", "media_type must be image, video or model3d"),
+        },
+    };
+    // Only the models this caller may generate with (org pool, app access,
+    // and the allowlists of the limits that apply to them).
+    let allowed = match crate::management::enforce::caller_model_filter(&state, key_ctx.as_ref()).await {
         Ok(a) => a,
         Err(e) => {
             tracing::error!(error = %e, "model access lookup failed");
@@ -64,15 +76,11 @@ pub async fn list_models(
     let mut models: Vec<ModelInfo> = Vec::new();
     for m in served.iter().filter(|m| q.all || allowed.as_ref().is_none_or(|set| set.contains(&m.id))) {
         let info = project_model_info(m);
-        let wanted = match q.media_type.as_deref() {
-            None | Some("") => true,
-            Some(want) => serde_json::to_value(info.media_type)
-                .ok()
-                .and_then(|v| v.as_str().map(|s| s == want))
-                .unwrap_or(false),
-        };
-        if wanted {
-            models.push(ModelInfo { is_available: reach.serves(m).await.is_ok(), ..info });
+        if media_type.is_none_or(|want| info.media_type == want) {
+            let is_available = reach.serves(m).await.is_ok();
+            if is_available || !q.available {
+                models.push(ModelInfo { is_available, ..info });
+            }
         }
     }
     Json(ModelListResponse { object: "list".to_string(), data: models, catalog_version: state.registry.catalog_version() }).into_response()
@@ -367,9 +375,9 @@ mod model_info_tests {
             "multi-image model must report max_images >= 2"
         );
 
-        // Single-ref model: Stability SD3-Large caps at one init image.
-        let sd3 = reg.get("stability/sd3-large").expect("sd3-large present");
-        assert_eq!(project_model_info(sd3).capabilities.max_images, 1);
+        // Single-ref model: FLUX.1 dev on Replicate caps at one init image.
+        let flux = reg.get("replicate/flux-dev").expect("flux-dev present");
+        assert_eq!(project_model_info(flux).capabilities.max_images, 1);
 
         // No-ref model: Recraft v3 has no ref_inputs → defaults to 1.
         let recraft = reg.get("recraft/recraftv3").expect("recraftv3 present");

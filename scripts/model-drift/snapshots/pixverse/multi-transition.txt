@@ -5,12 +5,21 @@ v4.5
 v5
 
 # request property descriptions
-
+multi_transition: Ordered keyframes, 2-7 images. Duration belongs to the transition from this image to the next. Non-final items require positive duration; the final item must omit duration or use 0. With 2 images use 1-8 seconds; with 3-7 images use 1-5 seconds per transition. The service validates item positions.
+motion_mode: For v5, omit or use normal; fast is not supported.
 
 {
   "POST /openapi/v2/video/multi_transition/generate (application/json)": {
     "oneOf": [
       {
+        "allOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "string"
+          }
+        ],
         "properties": {
           "model": {
             "enum": [
@@ -32,6 +41,7 @@ v5
             "items": {
               "properties": {
                 "duration": {
+                  "maximum": 8,
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -50,6 +60,7 @@ v5
               ],
               "type": "object"
             },
+            "maxItems": 7,
             "minItems": 2,
             "type": "array"
           },

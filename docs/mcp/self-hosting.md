@@ -3,6 +3,58 @@
 MCP is part of `litegen-core`: every deployment serves `/mcp` and
 `/admin/mcp` on its own port, with nothing else to run.
 
+## On your own machine, start to finish
+
+This runs LiteGen for one person on one computer and hands it to Claude Code:
+your provider keys go into LiteGen's database, encrypted, and the agent never
+sees one.
+
+1. **Put your provider keys in a file only you can read**, one
+   `NAME=value` a line, by the names in the
+   [variable reference](../../README.md#environment-variable-reference)
+   (`OPENAI_API_KEY`, `FAL_KEY`, …). A `.env` you already have works too.
+
+   ```bash
+   mkdir -p ~/keys && chmod 700 ~/keys
+   touch ~/keys/litegen.env && chmod 600 ~/keys/litegen.env    # then edit it
+   ```
+
+2. **Give LiteGen its own settings.** In the folder it runs from (the
+   repository's root, for a build from source), which git ignores `.env` in:
+
+   ```bash
+   (umask 077; cat > .env <<EOF
+   LITEGEN__SERVER__HOST=127.0.0.1
+   LITEGEN__MASTER_KEY=$(openssl rand -hex 24)
+   LITEGEN__SECRETS_KEY=$(openssl rand -base64 32)
+   LITEGEN__PROVIDER_KEY_FILES=~/keys/litegen.env
+   EOF
+   )
+   ./litegen-core/target/release/litegen
+   ```
+
+   Keep `.env`: the database can't be read without its `LITEGEN__SECRETS_KEY`.
+
+3. **Connect Claude Code**, from that folder, to both endpoints. The key stays
+   in your environment; Claude Code's config holds only its variable's name.
+
+   ```bash
+   export LITEGEN_API_KEY=$(sed -n 's/^LITEGEN__MASTER_KEY=//p' .env)
+   claude mcp add --transport http --scope user litegen http://127.0.0.1:4000/mcp \
+     --header 'Authorization: Bearer ${LITEGEN_API_KEY}'
+   claude mcp add --transport http --scope user litegen-admin http://127.0.0.1:4000/admin/mcp \
+     --header 'Authorization: Bearer ${LITEGEN_API_KEY}'
+   claude
+   ```
+
+4. **Ask for it.** "Import my provider keys into litegen, then make a square
+   picture of a red lighthouse." Claude shows what an import would do before it
+   runs it, then lists the models your keys opened and generates.
+
+The master key can do everything. For an agent that should only generate,
+create a key with the **AI** preset, and connect `/mcp` alone with it
+([permissions](permissions.md)).
+
 ## Configuration
 
 `litegen.yaml` (or the matching `LITEGEN__MCP__*` environment variables, where

@@ -120,13 +120,13 @@ test("prices are read from each medium's own Pricing section", () => {
 });
 
 test('a "new" badge glued to a bold name is not part of the name', () => {
-  const md = '### Request body\n\n**layer_decompositionnew** `boolean` `Optional`\n\n**model** `string` `Required`\n';
+  const md = '### Body parameters\n\n**layer_decompositionnew** `boolean` `Optional`\n\n**model** `string` `Required`\n';
   assert.deepEqual(source('video-api').extract(page(md)), ['layer_decomposition', 'model']);
 });
 
 // 2026-11-09: the image page renamed its request-body heading to "### Body
 // parameters" (under "## Request parameters") and appends a " | Title" to
-// each signature; the video page kept "### Request body".
+// each signature; the video page did the same on 2026-12-22.
 const IMAGE_API = `## Request parameters
 
 ### Body parameters
@@ -142,10 +142,72 @@ const IMAGE_API = `## Request parameters
 **model** \`string\`  |  Model ID
 `;
 
-test('the image page is read from its "### Body parameters" section, the video page from "### Request body"', () => {
+test('both API pages are read from their "### Body parameters" section', () => {
   assert.deepEqual(source('image-api').extract(page(IMAGE_API)), ['prompt', 'model']);
   const snap = source('image-api').snapshot(page(IMAGE_API), '', { ours });
   assert.equal(snap, 'prompt `string`\n  [Image generation scenario] Required\nmodel `string` `Required`\n');
-  assert.throws(() => source('video-api').extract(page(IMAGE_API)), /"### Request body" not found/);
-  assert.throws(() => source('image-api').extract(page(IMAGE_API.replace('### Body parameters', '### Request body'))), /"### Body parameters" not found/);
+  assert.deepEqual(source('video-api').extract(page(IMAGE_API)), ['prompt', 'model']);
+  for (const key of ['image-api', 'video-api']) {
+    assert.throws(() => source(key).extract(page(IMAGE_API.replace('### Body parameters', '### Request body'))), /"### Body parameters" not found/, key);
+  }
+});
+
+// The video page's layout since 2026-12-22: unbolded object labels, a "Values
+// for `role`" line per mode, reference counts in quoted bullets, a pixel table
+// whose columns name the models after a caption, and "**Range**:" lines.
+const VIDEO_API = `## Request parameters
+
+### Body parameters
+
+**model** \`string\` \`Required\`  |  Model ID
+
+Image \`object\`
+
+* > Quantity limit:
+
+   * > Omni reference\\-to\\-video:
+
+      * > Dreamina\\-Seedance\\-2.6 and Dreamina\\-Seedance\\-2.5: 30 images
+
+      * > Dreamina\\-Seedance\\-2.0 series: 9 images
+
+      * > Seedance\\-1.5\\-pro: 3 images
+
+**role** \`string\`  |  Role/purpose
+
+Image\\-to\\-video (reference images)
+
+**Values for ** **\`role\`**: Required. Set \`role\` to \`reference_image\` for every reference image.
+
+**ratio** \`string\` \`Default adaptive\`  |  Video aspect ratio
+
+|Resolution |Aspect ratio |Width and height in pixels: Seedance\\-1.5 series |Width and height in pixels: Dreamina\\-Seedance\\-2.0 series |
+|---|---|---|---|
+|480p |\`16:9\` |854×480 |864×496 |
+
+**seed** \`integer\` \`Default -1\`  |  Random seed
+
+**Range**: \`[-1, 2147483647]\`
+
+## Response parameters
+`;
+
+test("the video page's per-model pixels, reference counts, role values and ranges are kept, ours only", () => {
+  const snap = source('video-api').snapshot(page(VIDEO_API), '', { ours: ['dreamina-seedance-2-0-mini-260615'] });
+  assert.equal(
+    snap,
+    [
+      'model `string` `Required`',
+      'Image `object`',
+      '  Dreamina-Seedance-2.0 series: 9 images',
+      'role `string`',
+      '  [Image-to-video (reference images)] role: Required. Set `role` to `reference_image` for every reference image.',
+      'ratio `string` `Default adaptive`',
+      '  | Resolution | Aspect ratio | Width and height in pixels: Dreamina-Seedance-2.0 series |',
+      '  | 480p | `16:9` | 864×496 |',
+      'seed `integer` `Default -1`',
+      '  Range: `[-1, 2147483647]`',
+      '',
+    ].join('\n'),
+  );
 });

@@ -1,0 +1,969 @@
+## meshy/t2.5/image-to-3d — active image-to-3d (spec written for fal-ai/meshy/t2.5/image-to-3d)
+{
+  "POST /fal-ai/meshy/t2.5/image-to-3d (application/json)": {
+    "properties": {
+      "animation_action_id": {
+        "default": 92,
+        "type": "integer"
+      },
+      "enable_animation": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_rigging": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "max_file_size": 20971520,
+        "max_pixels": 178956970,
+        "type": "string"
+      },
+      "include_fingers": {
+        "default": false,
+        "type": "boolean"
+      },
+      "pose_mode": {
+        "default": "",
+        "enum": [
+          "a-pose",
+          "t-pose",
+          ""
+        ],
+        "type": "string"
+      },
+      "rigging_height_meters": {
+        "default": 1.7,
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "should_texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "skeleton_template": {
+        "anyOf": [
+          {
+            "enum": [
+              "mixamo",
+              "ue5_mannequin",
+              "unity_humanoid",
+              "maya_human_ik",
+              "blender_rigify_basic_human",
+              "max_biped",
+              "cc5_hd_neutral_base",
+              "daz_genesis9",
+              "meshyrig"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "target_polycount": {
+        "default": 15000,
+        "maximum": 30000,
+        "minimum": 100,
+        "type": "integer"
+      },
+      "texture_image_url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "max_file_size": 20971520,
+        "max_pixels": 178956970
+      },
+      "texture_model": {
+        "default": "default",
+        "enum": [
+          "default",
+          "meshy-7",
+          "meshy-n1",
+          "meshy-6-lite"
+        ],
+        "type": "string"
+      },
+      "texture_prompt": {
+        "anyOf": [
+          {
+            "maxLength": 800,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## meshy/t2.5/text-to-3d — active text-to-3d (spec written for fal-ai/meshy/t2.5/text-to-3d)
+{
+  "POST /fal-ai/meshy/t2.5/text-to-3d (application/json)": {
+    "properties": {
+      "animation_action_id": {
+        "default": 92,
+        "type": "integer"
+      },
+      "enable_animation": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_prompt_expansion": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_rigging": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "include_fingers": {
+        "default": false,
+        "type": "boolean"
+      },
+      "mode": {
+        "default": "full",
+        "enum": [
+          "preview",
+          "full"
+        ],
+        "type": "string"
+      },
+      "pose_mode": {
+        "default": "",
+        "enum": [
+          "a-pose",
+          "t-pose",
+          ""
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 600,
+        "type": "string"
+      },
+      "rigging_height_meters": {
+        "default": 1.7,
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "skeleton_template": {
+        "anyOf": [
+          {
+            "enum": [
+              "mixamo",
+              "ue5_mannequin",
+              "unity_humanoid",
+              "maya_human_ik",
+              "blender_rigify_basic_human",
+              "max_biped",
+              "cc5_hd_neutral_base",
+              "daz_genesis9",
+              "meshyrig"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "target_polycount": {
+        "default": 15000,
+        "maximum": 30000,
+        "minimum": 100,
+        "type": "integer"
+      },
+      "texture_image_url": {
+        "anyOf": [
+          {
+            "_fal_ui_field": "image",
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "max_file_size": 20971520,
+        "max_pixels": 178956970
+      },
+      "texture_model": {
+        "default": "meshy-7.1",
+        "enum": [
+          "meshy-7.1",
+          "meshy-n1"
+        ],
+        "type": "string"
+      },
+      "texture_prompt": {
+        "anyOf": [
+          {
+            "maxLength": 800,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## meshy/t2/image-to-3d — active image-to-3d (spec written for fal-ai/meshy/t2/image-to-3d)
+{
+  "POST /fal-ai/meshy/t2/image-to-3d (application/json)": {
+    "properties": {
+      "animation_action_id": {
+        "default": 92,
+        "type": "integer"
+      },
+      "enable_animation": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_rigging": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_url": {
+        "max_file_size": 20971520,
+        "max_pixels": 178956970,
+        "type": "string"
+      },
+      "include_fingers": {
+        "default": false,
+        "type": "boolean"
+      },
+      "pose_mode": {
+        "default": "",
+        "enum": [
+          "a-pose",
+          "t-pose",
+          ""
+        ],
+        "type": "string"
+      },
+      "rigging_height_meters": {
+        "default": 1.7,
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "should_texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "skeleton_template": {
+        "anyOf": [
+          {
+            "enum": [
+              "mixamo",
+              "ue5_mannequin",
+              "unity_humanoid",
+              "maya_human_ik",
+              "blender_rigify_basic_human",
+              "max_biped",
+              "cc5_hd_neutral_base",
+              "daz_genesis9",
+              "meshyrig"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "target_polycount": {
+        "default": 4000,
+        "maximum": 15000,
+        "minimum": 100,
+        "type": "integer"
+      },
+      "texture_image_url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "max_file_size": 20971520,
+        "max_pixels": 178956970
+      },
+      "texture_model": {
+        "default": "default",
+        "enum": [
+          "default",
+          "meshy-7",
+          "meshy-n1",
+          "meshy-6-lite"
+        ],
+        "type": "string"
+      },
+      "texture_prompt": {
+        "anyOf": [
+          {
+            "maxLength": 800,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## meshy/t2/text-to-3d — active text-to-3d (spec written for fal-ai/meshy/t2/text-to-3d)
+{
+  "POST /fal-ai/meshy/t2/text-to-3d (application/json)": {
+    "properties": {
+      "animation_action_id": {
+        "default": 92,
+        "type": "integer"
+      },
+      "enable_animation": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_prompt_expansion": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_rigging": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "include_fingers": {
+        "default": false,
+        "type": "boolean"
+      },
+      "mode": {
+        "default": "full",
+        "enum": [
+          "preview",
+          "full"
+        ],
+        "type": "string"
+      },
+      "pose_mode": {
+        "default": "",
+        "enum": [
+          "a-pose",
+          "t-pose",
+          ""
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 600,
+        "type": "string"
+      },
+      "rigging_height_meters": {
+        "default": 1.7,
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "skeleton_template": {
+        "anyOf": [
+          {
+            "enum": [
+              "mixamo",
+              "ue5_mannequin",
+              "unity_humanoid",
+              "maya_human_ik",
+              "blender_rigify_basic_human",
+              "max_biped",
+              "cc5_hd_neutral_base",
+              "daz_genesis9",
+              "meshyrig"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "target_polycount": {
+        "default": 4000,
+        "maximum": 15000,
+        "minimum": 100,
+        "type": "integer"
+      },
+      "texture_image_url": {
+        "anyOf": [
+          {
+            "_fal_ui_field": "image",
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "max_file_size": 20971520,
+        "max_pixels": 178956970
+      },
+      "texture_model": {
+        "default": "meshy-7.1",
+        "enum": [
+          "meshy-7.1",
+          "meshy-n1"
+        ],
+        "type": "string"
+      },
+      "texture_prompt": {
+        "anyOf": [
+          {
+            "maxLength": 800,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## tripo3d/h3.5/image-to-3d — active image-to-3d (spec written for fal-ai/tripo3d/h3.5/image-to-3d)
+{
+  "POST /fal-ai/tripo3d/h3.5/image-to-3d (application/json)": {
+    "properties": {
+      "auto_size": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "face_limit": {
+        "anyOf": [
+          {
+            "maximum": 5000000,
+            "minimum": 1000,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "geometry_quality": {
+        "default": "standard",
+        "enum": [
+          "standard",
+          "detailed"
+        ],
+        "type": "string"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "model_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "orientation": {
+        "default": "default",
+        "enum": [
+          "default",
+          "align_image"
+        ],
+        "type": "string"
+      },
+      "pbr": {
+        "default": true,
+        "type": "boolean"
+      },
+      "texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "texture_alignment": {
+        "default": "original_image",
+        "enum": [
+          "original_image",
+          "geometry"
+        ],
+        "type": "string"
+      },
+      "texture_quality": {
+        "default": "standard",
+        "enum": [
+          "standard",
+          "detailed",
+          "extreme"
+        ],
+        "type": "string"
+      },
+      "texture_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "upscale": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## tripo3d/h3.5/multiview-to-3d — active image-to-3d (spec written for fal-ai/tripo3d/h3.5/multiview-to-3d)
+{
+  "POST /fal-ai/tripo3d/h3.5/multiview-to-3d (application/json)": {
+    "properties": {
+      "auto_size": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "face_limit": {
+        "anyOf": [
+          {
+            "maximum": 5000000,
+            "minimum": 1000,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "geometry_quality": {
+        "default": "standard",
+        "enum": [
+          "standard",
+          "detailed"
+        ],
+        "type": "string"
+      },
+      "image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 4,
+        "minItems": 2,
+        "type": "array"
+      },
+      "model_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "orientation": {
+        "default": "default",
+        "enum": [
+          "default",
+          "align_image"
+        ],
+        "type": "string"
+      },
+      "pbr": {
+        "default": true,
+        "type": "boolean"
+      },
+      "texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "texture_alignment": {
+        "default": "original_image",
+        "enum": [
+          "original_image",
+          "geometry"
+        ],
+        "type": "string"
+      },
+      "texture_quality": {
+        "default": "standard",
+        "enum": [
+          "standard",
+          "detailed",
+          "extreme"
+        ],
+        "type": "string"
+      },
+      "texture_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "upscale": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## tripo3d/h3.5/text-to-3d — active text-to-3d (spec written for fal-ai/tripo3d/h3.5/text-to-3d)
+{
+  "POST /fal-ai/tripo3d/h3.5/text-to-3d (application/json)": {
+    "properties": {
+      "auto_size": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "face_limit": {
+        "anyOf": [
+          {
+            "maximum": 5000000,
+            "minimum": 1000,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "geometry_quality": {
+        "default": "standard",
+        "enum": [
+          "standard",
+          "detailed"
+        ],
+        "type": "string"
+      },
+      "image_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "model_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "maxLength": 255,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "pbr": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 1024,
+        "type": "string"
+      },
+      "texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "texture_quality": {
+        "default": "standard",
+        "enum": [
+          "standard",
+          "detailed",
+          "extreme"
+        ],
+        "type": "string"
+      },
+      "texture_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "upscale": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## tripo3d/p2/text-to-3d — active text-to-3d (spec written for fal-ai/tripo3d/p2/text-to-3d)
+{
+  "POST /fal-ai/tripo3d/p2/text-to-3d (application/json)": {
+    "properties": {
+      "auto_size": {
+        "default": false,
+        "type": "boolean"
+      },
+      "delight": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "export_orientation": {
+        "anyOf": [
+          {
+            "enum": [
+              "+x",
+              "-x",
+              "-y",
+              "+y"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "export_uv": {
+        "default": true,
+        "type": "boolean"
+      },
+      "face_limit": {
+        "anyOf": [
+          {
+            "maximum": 50000,
+            "minimum": 48,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "model_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "maxLength": 255,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "pbr": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 1024,
+        "minLength": 1,
+        "type": "string"
+      },
+      "quad": {
+        "default": false,
+        "type": "boolean"
+      },
+      "texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "texture_quality": {
+        "default": "standard",
+        "enum": [
+          "fast",
+          "standard",
+          "detailed",
+          "extreme"
+        ],
+        "type": "string"
+      },
+      "texture_seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "texture_version": {
+        "anyOf": [
+          {
+            "enum": [
+              "v3.5-20260815",
+              "v3.0-20250812",
+              "v2.5-20250123"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}

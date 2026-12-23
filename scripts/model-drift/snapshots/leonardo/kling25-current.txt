@@ -1,0 +1,3 @@
+endpoint: https://cloud.leonardo.ai/api/rest/v2/generations
+model: kling-2.5
+(no warning callout)

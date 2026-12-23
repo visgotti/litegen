@@ -3,6 +3,8 @@
 | Kling-Image-v3 | kling-image-v3 | 文生图 / 图生图（单图参考） | 2500 字符 | 1K / 2K |
 | Kling-Image-o1 | kling-image-o1 | 文生图 / 图生图（多图参考） | 2500 字符 | 1K / 2K |
 | Kling-Image-v3-omni | kling-image-v3-omni | 文生图 / 图生图（多图参考）/ 系列组图 | 2500 字符 | 1K / 2K / 4K |
+| Kling-Image-v4 | kling-image-v4 | 文生图 / 图生图（多图参考）/ 主体参考 / 系列组图 | 英文 50000 / 非英文 21000 字符 | 2K / 4K / 8K |
+| Kling-Image-v4-long | kling-image-v4-long | 长图生成：电商详情页 / 网页设计 | 英文 166000 / 非英文 71000 字符 | 1K / 2K |
 
 ## 图片生成（Kling-Image-v3） › 1. 接口描述
 POST https://tokenhub.tencentmaas.com/v1/wand/kling-image/generation
@@ -21,7 +23,7 @@ POST https://tokenhub.tencentmaas.com/v1/wand/kling-image/generation
 
 ## 图片生成（Kling-Image-v3） › 4. 输出参数
 | 参数名 | 类型 | 描述 |
-| code | string | 错误码。 |
+| code | integer | 错误码。 |
 | message | string | 错误信息。 |
 | request_id | string | 请求 ID，系统生成，用于跟踪请求、排查问题。 |
 | data.task_id | string | 任务 ID。 |
@@ -45,12 +47,62 @@ POST https://tokenhub.tencentmaas.com/v1/wand/kling-image/generation
 | series_amount | 否 | integer | 组图模式的图片数量，仅 result_type 为 series 时生效。 可选值：2 ~ 9、auto（根据传入内容智能选择数量）。默认值 4。 |
 | watermark_info | 否 | object | 是否同时生成含水印的结果，格式："watermark_info": {"enabled": boolean}。 true 为生成含水印结果，false 为不生成；暂不支持自定义水印。 |
 
+## 图片生成（Kling-Image-v4） › 1. 接口描述
+POST https://tokenhub.tencentmaas.com/v1/wand/kling-image/image-generation
+
+## 图片生成（Kling-Image-v4） › 2. 输入参数
+| 参数名 | 必选 | 类型 | 描述 |
+| model | 是 | string | 模型 ID。取值：kling-image-v4 |
+| contents | 是 | array | 参考素材合集，详见下方字段说明。必须至少包含一个 type=prompt 元素。 |
+| contents[].type | 是 | string | 素材类型，可选值：prompt（提示词）、refer_image（参考图）、element（主体库主体）。图片与主体合计最多 10 个，提示词不占参考名额。 |
+| contents[].text | 否 | string | 仅 type=prompt 使用，文本提示词内容，非空。纯英文 ≤ 50000 字符，纯非英文 ≤ 21000 字符；混合输入须满足 英文/50000 + 非英文/21000 ≤ 1。 |
+| contents[].url | 否 | string | 仅 type=refer_image 使用，参考图 URL 或 Base64 编码。支持 .jpg / .jpeg / .png，单张 ≤ 30MB，宽高均 ≥ 300px，宽高比 2:5 ~ 5:2。 |
+| contents[].element_id | 否 | string | 仅 type=element 使用，主体库中的主体 ID（仅支持多图主体）。 |
+| contents[].id | 否 | string | 素材索引 ID，用于在提示词中通过 @id 引用该素材；同一任务内不得重复。 |
+| settings | 否 | object | 输出设置，详见下方字段。 |
+| settings.result_type | 否 | string | 生成结果类型，可选值：single（单图，默认）、series（系列组图，同组图片共享 group_id）。 |
+| settings.n | 否 | integer | 单图模式生成张数，取值范围 [1, 9]，默认 1；result_type=series 时无效。 |
+| settings.series_amount | 否 | integer / string | 组图模式张数，取值 [2, 10] 或字符串 auto，默认 4；仅 result_type=series 时生效。 |
+| settings.resolution | 否 | string | 输出清晰度，可选值：2k（默认）、4k、8k。 |
+| settings.aspect_ratio | 否 | string | 输出宽高比，可选值：16:9、9:16、1:1、4:3、3:4、3:2、2:3、21:9、auto。默认值 auto。 |
+| options | 否 | object | 通用配置。 |
+| options.watermark_info | 否 | object | 是否同时生成含水印的结果，格式：{"enabled": boolean}，默认 false；暂不支持自定义水印。 |
+
+## 图片生成（Kling-Image-v4） › 4. 输出参数
+| 字段 | 类型 | 说明 |
+| code | integer | 错误码，0 为成功；非 0 时参见 message 排查。 |
+| message | string | 接口消息。 |
+| request_id | string | 请求 ID，系统生成，用于跟踪请求、排查问题。 |
+| data.id | string | 任务 ID，用于查询任务结果。 |
+| data.status | string | 任务状态，提交成功为 submitted。 |
+| data.message | string | 任务状态信息。 |
+| data.create_time | integer | 任务创建时间，Unix 时间戳，单位 ms。 |
+| data.update_time | integer | 任务更新时间，Unix 时间戳，单位 ms。 |
+
+## 长图生成（Kling-Image-v4-long） › 1. 接口描述
+POST https://tokenhub.tencentmaas.com/v1/wand/kling-image/long-image-generation
+
+## 长图生成（Kling-Image-v4-long） › 2. 输入参数
+| 参数名 | 必选 | 类型 | 描述 |
+| model | 是 | string | 模型 ID。取值：kling-image-v4-long |
+| contents | 是 | array | 参考素材合集，必填非空，必须至少包含一个 type=prompt 元素。 |
+| contents[].type | 是 | string | 素材类型，可选值：prompt、refer_image、style_refer_image、subject_refer_image。不支持 `element`。 |
+| contents[].text | 否 | string | 仅 type=prompt 使用，文本提示词内容，非空。纯英文 ≤ 166000 字符，纯非英文 ≤ 71000 字符；混合输入须满足 英文/166000 + 非英文/71000 ≤ 1。 |
+| contents[].url | 否 | string | 仅 refer_image / style_refer_image / subject_refer_image 使用，参考图 URL 或 Base64 编码。支持 .jpg / .jpeg / .png，单张 ≤ 30MB，宽高均 ≥ 300px，宽高比 2:5 ~ 5:2。 |
+| contents[].id | 否 | string | 素材索引 ID，用于在提示词中通过 @id 引用；同一任务内不得重复。 |
+| settings | 是 | object | 输出设置，必填。 |
+| settings.skill | 是 | string | 生成长图所使用的技能：ecommerce（电商详情页）、webpage（网页设计）。 |
+| settings.length | 否 | string | 页面长度，可选值：short（约 2~5 功能页）、medium（约 6~10 功能页，默认）、long（约 11~18 功能页）；仅 `skill=ecommerce` 生效，webpage 下设置无效。 |
+| settings.resolution | 否 | string | 输出清晰度，可选值：1k（默认）、2k。 |
+| options | 否 | object | 通用配置。 |
+| options.watermark_info | 否 | object | 是否同时生成含水印的结果，格式：{"enabled": boolean}，默认 false；暂不支持自定义水印。 |
+
 ## 查询任务 › 1. 接口描述
 GET https://tokenhub.tencentmaas.com/v1/wand/kling-image/tasks/{task_id}
 
 ## 查询任务 › 2. 输入参数
 | 参数名 | 必选 | 类型 | 描述 |
-| task_id | 是 | string | 任务 ID（路径参数），即提交任务时返回的 task_id。 |
+| task_id | 是 | string | 任务 ID（路径参数），即提交任务时返回的 task_id（v3 / o1 / v3-omni）或 data.id（v4 / v4-long）。 |
 
 ## 查询任务 › 4. 输出参数
 | 字段 | 类型 | 说明 |
@@ -69,3 +121,17 @@ GET https://tokenhub.tencentmaas.com/v1/wand/kling-image/tasks/{task_id}
 | data.task_result.images[].watermark_url | string | 含水印图片的下载 URL（watermark_info.enabled 为 true 时返回）。 |
 | data.task_result.series_images[].index | integer | 组图序号（组图任务返回）。 |
 | data.task_result.series_images[].url | string | 组图图片的 URL（组图任务返回）。 |
+| 字段 | 类型 | 说明 |
+| code | integer | 错误码，0 为成功；非 0 时参见 message 排查。 |
+| message | string | 接口消息。 |
+| request_id | string | 请求 ID，排查问题时请携带。 |
+| tokenhub_usage.total_tokens | integer | 本次任务消耗的 token 数，用于计费/对账。 |
+| data[].id | string | 被查询的任务 ID。 |
+| data[].status | string | 任务状态：submitted（已提交）、processing（处理中）、succeeded（成功）、failed（失败）。 |
+| data[].message | string | 任务状态信息，任务失败时展示失败原因（如触发平台的内容风控等）。 |
+| data[].create_time | integer | 任务创建时间，Unix 时间戳，单位 ms。 |
+| data[].update_time | integer | 任务更新时间，Unix 时间戳，单位 ms。 |
+| data[].outputs[].type | string | 生成结果类型，图片任务为 image。 |
+| data[].outputs[].url | string | 生成图片的 URL（防盗链，有效期约 12 小时，请及时下载转存）。 |
+| data[].outputs[].watermark_url | string | 含水印图片的下载 URL（仅在 options.watermark_info.enabled=true 时返回）。 |
+| data[].outputs[].group_id | string | 组图分组 ID（仅 kling-image-v4 且 result_type=series 时返回，用于标记同组图片）。 |

@@ -5,10 +5,10 @@ models:
     display_name: Flux Pro (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-pro/v1.1/api
     description: Flux Pro hosted on Fal.
-    # "$0.04 per megapixels" (re-read 2026-10-30): $0.04 for the default 1 MP
-    # request, then by the asked size's megapixels (width × height ÷ 10⁶;
-    # fal documents no rounding).
-    # @see https://fal.ai/models/fal-ai/flux-pro/v1.1/llms.txt
+    # "| megapixel | $0.04 |": $0.04 for the default 1 MP request, then by the
+    # asked size's megapixels (width × height ÷ 10⁶; fal documents no
+    # rounding).
+    # @see https://fal.ai/models/fal-ai/flux-pro/v1.1/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.04
       variable_pricing:
@@ -55,8 +55,8 @@ models:
     display_name: FLUX.1 Kontext [pro] (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-pro/kontext/api
     description: Black Forest Labs FLUX.1 Kontext pro on Fal — text-to-image, or edits from up to 4 images.
-    # "$0.04 per images" on all three endpoints.
-    # @see https://fal.ai/models/fal-ai/flux-pro/kontext/llms.txt (2026-11-04)
+    # "| image | $0.04 |" on all three endpoints.
+    # @see https://fal.ai/models/fal-ai/flux-pro/kontext/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.04 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true }
@@ -88,8 +88,8 @@ models:
     display_name: FLUX.1 Kontext [max] (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-pro/kontext/max/api
     description: Black Forest Labs FLUX.1 Kontext max on Fal — text-to-image, or edits from up to 4 images.
-    # "$0.08 per images" on all three endpoints.
-    # @see https://fal.ai/models/fal-ai/flux-pro/kontext/max/llms.txt (2026-11-04)
+    # "| image | $0.08 |" on all three endpoints.
+    # @see https://fal.ai/models/fal-ai/flux-pro/kontext/max/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.08 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true }
@@ -126,8 +126,8 @@ models:
     display_name: FLUX1.1 [pro] Ultra (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-pro/v1.1-ultra/api
     description: Black Forest Labs FLUX1.1 pro ultra on Fal — 4 MP images by aspect ratio, optionally guided by an image prompt.
-    # "$0.06 per images".
-    # @see https://fal.ai/models/fal-ai/flux-pro/v1.1-ultra/llms.txt (2026-11-04)
+    # "| image | $0.06 |".
+    # @see https://fal.ai/models/fal-ai/flux-pro/v1.1-ultra/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.06 }
     capabilities: { text_to_image: true }
     prompt: { required: true }
@@ -167,9 +167,9 @@ models:
     display_name: FLUX1.1 [pro] Redux (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-pro/v1.1/redux/api
     description: Black Forest Labs FLUX1.1 pro Redux on Fal — variations of an image, optionally steered by a prompt.
-    # "$0.05 per megapixels": $0.05 for the default 1 MP, then by the asked
+    # "| megapixel | $0.05 |": $0.05 for the default 1 MP, then by the asked
     # size's megapixels, as on fal/flux-pro.
-    # @see https://fal.ai/models/fal-ai/flux-pro/v1.1/redux/llms.txt (2026-11-04)
+    # @see https://fal.ai/models/fal-ai/flux-pro/v1.1/redux/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.05
       variable_pricing:
@@ -215,14 +215,14 @@ models:
     display_name: FLUX1.1 [pro] Ultra Redux (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-pro/v1.1-ultra/redux/api
     description: Black Forest Labs FLUX1.1 pro ultra Redux on Fal — 4 MP variations of an image, optionally steered by a prompt.
-    # "$0.05 per megapixels" (fal) of ultra's output, which BFL sizes only as
+    # "| megapixel | $0.05 |" (fal) of ultra's output, which BFL sizes only as
     # "Generate up to 4MP resolution images" and names no size per ratio. The
     # 2752 × 1536 output size is litegen's own assumption, taken from the
     # dimensions of the sample images on BFL's page (…-2752x1536.jpg, its Raw
     # examples; its Ultra examples are …-1536x2688.png, 4.128768 MP):
     # 4.227072 MP × $0.05 = $0.2113536. Still so on 2026-11-16: neither page
     # states ultra's output size.
-    # @see https://fal.ai/models/fal-ai/flux-pro/v1.1-ultra/redux/llms.txt (2026-11-16)
+    # @see https://fal.ai/models/fal-ai/flux-pro/v1.1-ultra/redux/llms.txt (2026-12-23)
     # @see https://docs.bfl.ml/flux_models/flux_1_1_pro_ultra_raw.md (2026-11-16)
     pricing: { base_cost_usd: 0.2113536 }
     capabilities: { image_to_image: true }
@@ -265,10 +265,10 @@ models:
     display_name: FLUX.1 [pro] Fill (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-pro/v1/fill/api
     description: Black Forest Labs FLUX.1 pro Fill on Fal — repaints the masked part of an image from a prompt.
-    # "$0.05 per megapixels" of output, which is the input image's size: $0.05
-    # at 1 MP. A larger image bills more at fal than here, since its size
+    # "| megapixel | $0.05 |", of output, which is the input image's size:
+    # $0.05 at 1 MP. A larger image bills more at fal than here, since its size
     # isn't known at the quote.
-    # @see https://fal.ai/models/fal-ai/flux-pro/v1/fill/llms.txt (2026-11-04)
+    # @see https://fal.ai/models/fal-ai/flux-pro/v1/fill/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.05 }
     capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
     prompt: { required: true }
@@ -329,15 +329,50 @@ models:
       dilate_pixels: { kind: int, min: 0, max: 100, default: 10 }
     tags: [image-to-image, inpainting]
 
+  # FLUX Virtual Try-On on fal (fal-ai/flux-pro/v1/vto): human_image_url ("The
+  # output keeps this image's aspect ratio. Maximum 2 megapixels", litegen's
+  # init) and garment_image_url ("Maximum 1 megapixel" … "Multiple garments must
+  # be merged into a single composite image before submission", litegen's one
+  # reference image), a prompt of "styling instructions", seed and output_format
+  # jpeg | png. Not enable_safety_checker: it is on by default, and only
+  # "Authorized callers" may turn it off.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-pro/v1/vto (2026-12-23)
+  - id: fal/flux-pro-vto
+    provider: fal
+    media_type: image
+    display_name: FLUX Virtual Try-On [pro] (Fal)
+    docs_url: https://fal.ai/models/fal-ai/flux-pro/v1/vto/api
+    description: Black Forest Labs' FLUX virtual try-on on Fal — dresses the person in the init image in the garment sent as a reference image.
+    # "$0.0375 for the first input megapixel, plus $0.005 per additional input
+    # megapixel and $0.005 per output megapixel": "two 1024 × 1024 inputs and one
+    # 1024 × 1024 output cost $0.0475". A person image over 1 MP bills more at
+    # fal than here, since its size isn't known at the quote.
+    # @see https://fal.ai/models/fal-ai/flux-pro/v1/vto/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.0475 }
+    capabilities: { image_to_image: true }
+    prompt: { required: true }
+    params:
+      output_format: { kind: string, enum_values: [jpeg, png], default: jpeg }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+    ref_inputs:
+      max_total: 2
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        reference: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [image-to-image, try-on]
+
   - id: fal/flux-dev
     provider: fal
     media_type: image
     display_name: Flux Dev (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux/dev/api
     description: Flux Dev on Fal.
-    # "$0.025 per megapixels" (read 2026-10-30): $0.025 for the default 1 MP
-    # request, then by the asked size's megapixels.
-    # @see https://fal.ai/models/fal-ai/flux/dev/llms.txt
+    # "| megapixel | $0.025 |": $0.025 for the default 1 MP request, then by
+    # the asked size's megapixels.
+    # @see https://fal.ai/models/fal-ai/flux/dev/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.025
       variable_pricing:
@@ -376,11 +411,11 @@ models:
     display_name: FLUX.2 [dev] (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-2/api
     description: Black Forest Labs FLUX.2 dev on Fal — text-to-image, or edits from up to 4 images.
-    # "$0.012 per megapixels": $0.012 for the default 1 MP request, then by
-    # the asked size's megapixels (re-read 2026-09-11). Edits: "$0.012 per
-    # megapixel of input and output. Input images will be resized to 1MP".
-    # @see https://fal.ai/models/fal-ai/flux-2/llms.txt
-    # @see https://fal.ai/models/fal-ai/flux-2/edit/llms.txt (2026-11-04)
+    # "| megapixel | $0.012 |": $0.012 for the default 1 MP request, then by
+    # the asked size's megapixels. Edits: "$0.012 per megapixel of input and
+    # output. Input images will be resized to 1MP".
+    # @see https://fal.ai/models/fal-ai/flux-2/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/fal-ai/flux-2/edit/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.012
       variable_pricing:
@@ -433,10 +468,10 @@ models:
     display_name: FLUX.2 [dev] Turbo (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-2/turbo/api
     description: FLUX.2 dev turbo on Fal — fast text-to-image, or edits from up to 4 images.
-    # "$0.008 per megapixels"; edits "$0.008 per megapixel of input and
+    # "| megapixel | $0.008 |"; edits "$0.008 per megapixel of input and
     # output. Input images will be resized to 1MP".
-    # @see https://fal.ai/models/fal-ai/flux-2/turbo/llms.txt (2026-11-04)
-    # @see https://fal.ai/models/fal-ai/flux-2/turbo/edit/llms.txt (2026-11-04)
+    # @see https://fal.ai/models/fal-ai/flux-2/turbo/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/fal-ai/flux-2/turbo/edit/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.008
       variable_pricing:
@@ -477,10 +512,10 @@ models:
     display_name: FLUX.2 [dev] Flash (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-2/flash/api
     description: FLUX.2 dev flash on Fal — fast text-to-image, or edits from up to 4 images.
-    # "$0.005 per megapixels"; edits "$0.005 per megapixel of input and
+    # "| megapixel | $0.005 |"; edits "$0.005 per megapixel of input and
     # output. Input images will be resized to 1MP".
-    # @see https://fal.ai/models/fal-ai/flux-2/flash/llms.txt (2026-11-04)
-    # @see https://fal.ai/models/fal-ai/flux-2/flash/edit/llms.txt (2026-11-04)
+    # @see https://fal.ai/models/fal-ai/flux-2/flash/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/fal-ai/flux-2/flash/edit/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.005
       variable_pricing:
@@ -518,12 +553,13 @@ models:
   # FLUX.2 [pro], [max] and [flex] on fal, carried as fal routes beside
   # bfl/flux-2-* (the hub-route policy, 2026-11-04), each with an /edit twin
   # that takes the images as `image_urls`. Input: prompt, image_size, seed,
-  # output_format jpeg | png (default jpeg), safety_tolerance, and on [flex]
-  # guidance_scale and num_inference_steps. fal states no size limit beyond its
+  # output_format jpeg | png (default jpeg; [max] also webp, since 2026-12-02),
+  # safety_tolerance, and on [flex] guidance_scale and num_inference_steps. fal
+  # states no size limit beyond its
   # ImageSize type, so the rows keep to BFL's FLUX.2 sides (256-2048) and its
   # 8 references ("up to 8 via API").
   # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-2-pro/edit (2026-11-04)
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-2-max/edit (2026-11-04)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-2-max/edit (2026-12-23)
   # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-2-flex/edit (2026-11-04)
   # @see https://docs.bfl.ml/flux_2/flux2_image_editing.md (2026-11-03)
   - id: fal/flux-2-pro
@@ -607,7 +643,7 @@ models:
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true }
     params:
-      output_format: { kind: string, enum_values: [jpeg, png], default: jpeg }
+      output_format: { kind: string, enum_values: [jpeg, png, webp], default: jpeg }
       seed: { kind: seed, min: 0, max: 4294967294 }
       size:
         kind: size
@@ -742,9 +778,9 @@ models:
     display_name: FLUX.2 [klein] 4B (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-2/klein/4b/api
     description: Black Forest Labs FLUX.2 klein 4B on Fal — text-to-image, or edits from up to 4 images.
-    # "$0.005 per megapixels"; edits "$0.01 per megapixels" (input and output, as on 9B).
-    # @see https://fal.ai/models/fal-ai/flux-2/klein/4b/llms.txt (2026-11-04)
-    # @see https://fal.ai/models/fal-ai/flux-2/klein/4b/edit/llms.txt (2026-11-04)
+    # "| megapixel | $0.005 |"; edits "| megapixel | $0.01 |" (input and output, as on 9B).
+    # @see https://fal.ai/models/fal-ai/flux-2/klein/4b/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/fal-ai/flux-2/klein/4b/edit/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.005
       variable_pricing:
@@ -783,10 +819,10 @@ models:
     display_name: FLUX.2 [klein] 9B (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-2/klein/9b/api
     description: Black Forest Labs FLUX.2 klein 9B on Fal — text-to-image, or edits from up to 4 images.
-    # "$0.006 per megapixels"; edits "$0.011 per megapixel of input and output.
+    # "| megapixel | $0.006 |"; edits "$0.011 per megapixel of input and output.
     # Input images will be resized to 1MP".
-    # @see https://fal.ai/models/fal-ai/flux-2/klein/9b/llms.txt (2026-11-04)
-    # @see https://fal.ai/models/fal-ai/flux-2/klein/9b/edit/llms.txt (2026-11-04)
+    # @see https://fal.ai/models/fal-ai/flux-2/klein/9b/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/fal-ai/flux-2/klein/9b/edit/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.006
       variable_pricing:
@@ -825,10 +861,10 @@ models:
     display_name: FLUX.2 [klein] 4B Base (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-2/klein/4b/base/api
     description: Black Forest Labs FLUX.2 klein 4B base on Fal — text-to-image, or edits from up to 4 images.
-    # "$0.009 per megapixels"; edits "$0.009 per megapixel of input and output.
+    # "| megapixel | $0.009 |"; edits "$0.009 per megapixel of input and output.
     # Input images will be resized to 1MP".
-    # @see https://fal.ai/models/fal-ai/flux-2/klein/4b/base/llms.txt (2026-11-04)
-    # @see https://fal.ai/models/fal-ai/flux-2/klein/4b/base/edit/llms.txt (2026-11-04)
+    # @see https://fal.ai/models/fal-ai/flux-2/klein/4b/base/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/fal-ai/flux-2/klein/4b/base/edit/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.009
       variable_pricing:
@@ -873,10 +909,10 @@ models:
     display_name: FLUX.2 [klein] 9B Base (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux-2/klein/9b/base/api
     description: Black Forest Labs FLUX.2 klein 9B base on Fal — text-to-image, or edits from up to 4 images.
-    # "$0.011 per megapixels"; edits "$0.011 per megapixel of input and output.
+    # "| megapixel | $0.011 |"; edits "$0.011 per megapixel of input and output.
     # Input images will be resized to 1MP".
-    # @see https://fal.ai/models/fal-ai/flux-2/klein/9b/base/llms.txt (2026-11-04)
-    # @see https://fal.ai/models/fal-ai/flux-2/klein/9b/base/edit/llms.txt (2026-11-04)
+    # @see https://fal.ai/models/fal-ai/flux-2/klein/9b/base/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/fal-ai/flux-2/klein/9b/base/edit/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.011
       variable_pricing:
@@ -921,9 +957,9 @@ models:
     display_name: Flux Schnell (Fal)
     docs_url: https://fal.ai/models/fal-ai/flux/schnell/api
     description: Fast Flux on Fal.
-    # "$0.003 per megapixels" (read 2026-10-30): $0.003 for the default 1 MP
-    # request, then by the asked size's megapixels.
-    # @see https://fal.ai/models/fal-ai/flux/schnell/llms.txt
+    # "| megapixel | $0.003 |": $0.003 for the default 1 MP request, then by
+    # the asked size's megapixels.
+    # @see https://fal.ai/models/fal-ai/flux/schnell/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.003
       variable_pricing:
@@ -954,10 +990,11 @@ models:
     media_type: image
     display_name: SDXL (Fal)
     docs_url: https://fal.ai/models/fal-ai/fast-sdxl/api
-    # fal publishes only a compute-second rate for this endpoint ("$0 per
-    # compute seconds", llms.txt read 2026-10-30), so $0.015 is litegen's
-    # estimate, kept until a billed run measures it.
-    # @see https://fal.ai/models/fal-ai/fast-sdxl/llms.txt
+    # fal prices this endpoint by compute time only ("This model uses GPU-based
+    # pricing on GPU-A100 machines"; its GPU price table lists no A100), so
+    # $0.015 is litegen's estimate, kept until a billed run measures it.
+    # @see https://fal.ai/models/fal-ai/fast-sdxl/llms.txt (2026-12-23)
+    # @see https://fal.ai/pricing.md (2026-12-23)
     pricing: { base_cost_usd: 0.015 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 2000 }
@@ -1035,18 +1072,26 @@ models:
   # Recraft V2 on fal. The registry's active id is fal-ai/recraft-20b, whose page
   # 308-redirects to fal-ai/recraft/v2/text-to-image. The two take the same
   # input field for field (prompt maxLength 1000, style, image_size, colors,
-  # style_id), and the adapter calls the listed id.
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft-20b (2026-11-04)
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft/v2/text-to-image (2026-11-04)
+  # style_id), and the adapter calls the listed id. fal removes that id on
+  # 2026-12-31: "Recraft 20b is being deprecated and will be sunset on Dec 31,
+  # 2026 … Stops on Dec 31, 2026 at 00:00 PT (08:00 UTC). Move to Recraft V4.1
+  # Text to Image." The V2 path is in no fal list and has no removal date of
+  # its own (2026-12-23), so the row retires with the id it calls.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft-20b (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft/v2/text-to-image (2026-12-23)
+  # @see https://fal.ai/changelog.md (2026-12-23)
   - id: fal/recraft-v2
     provider: fal
     media_type: image
+    deprecated_at: 2026-12-23
+    retires_at: 2026-12-31
+    replaced_by: fal/recraft-v4.1
     display_name: Recraft V2 (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v2/text-to-image/api
-    description: Recraft V2 on Fal — affordable raster or vector-style images.
+    description: "DEPRECATED: 2026-12-31, fal removes Recraft V2; use fal/recraft-v4.1. Affordable raster or vector-style images."
     # "Your request will cost $0.022 per image (or $0.044 if you are using a
     # vector style)."
-    # @see https://fal.ai/models/fal-ai/recraft/v2/text-to-image/llms.txt (2026-11-04)
+    # @see https://fal.ai/models/fal-ai/recraft/v2/text-to-image/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.022
       variable_pricing:
@@ -1081,8 +1126,8 @@ models:
     display_name: Recraft V4 (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4/text-to-image/api
     description: Recraft V4 raster images on Fal.
-    # fal: "Price: $0.04 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4/text-to-image/llms.txt (2026-11-04)
+    # fal: "| image | $0.04 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4/text-to-image/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.04 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1103,8 +1148,8 @@ models:
     display_name: Recraft V4 Pro (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4/pro/text-to-image/api
     description: Recraft V4 Pro raster images on Fal, at 2K.
-    # fal: "Price: $0.25 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4/pro/text-to-image/llms.txt (2026-11-04)
+    # fal: "| image | $0.25 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4/pro/text-to-image/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.25 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1125,8 +1170,8 @@ models:
     display_name: Recraft V4 Vector (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4/text-to-vector/api
     description: Recraft V4 vector (SVG) images on Fal.
-    # fal: "Price: $0.08 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4/text-to-vector/llms.txt (2026-11-04)
+    # fal: "| image | $0.08 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4/text-to-vector/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.08 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1147,8 +1192,8 @@ models:
     display_name: Recraft V4 Pro Vector (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4/pro/text-to-vector/api
     description: Recraft V4 Pro vector (SVG) images on Fal.
-    # fal: "Price: $0.3 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4/pro/text-to-vector/llms.txt (2026-11-04)
+    # fal: "| image | $0.3 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4/pro/text-to-vector/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.3 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1169,8 +1214,8 @@ models:
     display_name: Recraft V4.1 (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4.1/text-to-image/api
     description: Recraft V4.1 raster images on Fal.
-    # fal: "Price: $0.035 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4.1/text-to-image/llms.txt (2026-11-04)
+    # fal: "| image | $0.035 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4.1/text-to-image/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.035 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1191,8 +1236,8 @@ models:
     display_name: Recraft V4.1 Pro (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4.1/pro/text-to-image/api
     description: Recraft V4.1 Pro raster images on Fal, at 2K.
-    # fal: "Price: $0.21 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4.1/pro/text-to-image/llms.txt (2026-11-04)
+    # fal: "| image | $0.21 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4.1/pro/text-to-image/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.21 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1213,8 +1258,8 @@ models:
     display_name: Recraft V4.1 Vector (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4.1/text-to-vector/api
     description: Recraft V4.1 vector (SVG) images on Fal.
-    # fal: "Price: $0.08 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4.1/text-to-vector/llms.txt (2026-11-04)
+    # fal: "| image | $0.08 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4.1/text-to-vector/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.08 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1235,8 +1280,8 @@ models:
     display_name: Recraft V4.1 Pro Vector (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4.1/pro/text-to-vector/api
     description: Recraft V4.1 Pro vector (SVG) images on Fal.
-    # fal: "Price: $0.3 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4.1/pro/text-to-vector/llms.txt (2026-11-04)
+    # fal: "| image | $0.3 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4.1/pro/text-to-vector/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.3 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1257,8 +1302,8 @@ models:
     display_name: Recraft V4.1 Utility (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4.1/utility/text-to-image/api
     description: Recraft V4.1 Utility raster images on Fal.
-    # fal: "Price: $0.035 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4.1/utility/text-to-image/llms.txt (2026-11-04)
+    # fal: "| image | $0.035 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4.1/utility/text-to-image/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.035 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1279,8 +1324,8 @@ models:
     display_name: Recraft V4.1 Utility Pro (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/v4.1/utility/pro/text-to-image/api
     description: Recraft V4.1 Utility Pro raster images on Fal, at 2K.
-    # fal: "Price: $0.21 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/v4.1/utility/pro/text-to-image/llms.txt (2026-11-04)
+    # fal: "| image | $0.21 |".
+    # @see https://fal.ai/models/fal-ai/recraft/v4.1/utility/pro/text-to-image/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.21 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1303,6 +1348,31 @@ models:
     description: Recraft V4.1 Flash on Fal — fast, low-cost raster images.
     # fal: "Billing is calculated per generated image at $0.007 per image".
     # @see https://fal.ai/models/recraft/v4.1/flash/text-to-image/llms.txt (2026-11-04)
+    pricing: { base_cost_usd: 0.007 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      # A hint, sent as fal's `colors` [{r, g, b}]; Recraft takes at most 10.
+      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (fal's colors)." }
+      size:
+        kind: size
+        mode: enum
+        values: [[1024,1024],[1536,768],[768,1536],[1280,832],[832,1280],[1216,896],[896,1216],[1152,896],[896,1152],[832,1344],[1280,896],[896,1280],[1344,768],[768,1344]]
+    # background_color: {r, g, b}.
+    extra_allowlist: [background_color]
+    tags: [text-to-image, fast]
+
+  # Flash V2, Recraft's successor to V4.1 Flash, with the same fields and the
+  # same price; fal still serves both.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/v4.1/flash/v2/text-to-image (2026-12-23)
+  - id: fal/recraft-v4.1-flash-v2
+    provider: fal
+    media_type: image
+    display_name: Recraft V4.1 Flash V2 (Fal)
+    docs_url: https://fal.ai/models/recraft/v4.1/flash/v2/text-to-image/api
+    description: Recraft V4.1 Flash V2 on Fal — fast, low-cost raster images, from photography to illustration.
+    # "| image | $0.007 |".
+    # @see https://fal.ai/models/recraft/v4.1/flash/v2/text-to-image/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.007 }
     capabilities: { text_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -1474,8 +1544,8 @@ models:
     display_name: Recraft Vectorize (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/vectorize/api
     description: Recraft on Fal — turns a raster image into an SVG.
-    # "Price: $0.01 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/vectorize/llms.txt (2026-11-04)
+    # "| image | $0.01 |".
+    # @see https://fal.ai/models/fal-ai/recraft/vectorize/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.01 }
     capabilities: { image_to_image: true }
     prompt: { required: false, max_length: 0 }
@@ -1489,14 +1559,42 @@ models:
     extra_allowlist: []
     tags: [image-to-image, vector]
 
+  # Vectorize Pro takes shape_stacking besides the image: hierarchical (the
+  # default) "stacks shapes so lower shapes stay whole", cut_out "makes shapes
+  # not overlap".
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/vectorize/pro (2026-12-23)
+  - id: fal/recraft-vectorize-pro
+    provider: fal
+    media_type: image
+    display_name: Recraft Vectorize Pro (Fal)
+    docs_url: https://fal.ai/models/recraft/vectorize/pro/api
+    description: Recraft on Fal — turns a raster image into an editable SVG with sharp corners, straight lines and smooth curves.
+    # "| image | $0.04 |".
+    # @see https://fal.ai/models/recraft/vectorize/pro/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params: {}
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [shape_stacking]
+    extra_params:
+      # From the comment above.
+      shape_stacking: { kind: string, enum_values: ["hierarchical", "cut_out"], default: "hierarchical" }
+    tags: [image-to-image, vector]
+
   - id: fal/recraft-upscale-crisp
     provider: fal
     media_type: image
     display_name: Recraft Crisp Upscale (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/upscale/crisp/api
     description: Recraft on Fal — upscales an image, keeping its detail crisp.
-    # "Price: $0.004 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/upscale/crisp/llms.txt (2026-11-04)
+    # "| image | $0.004 |".
+    # @see https://fal.ai/models/fal-ai/recraft/upscale/crisp/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.004 }
     capabilities: { image_to_image: true }
     prompt: { required: false, max_length: 0 }
@@ -1516,8 +1614,8 @@ models:
     display_name: Recraft Creative Upscale (Fal)
     docs_url: https://fal.ai/models/fal-ai/recraft/upscale/creative/api
     description: Recraft on Fal — upscales an image, adding detail.
-    # "Price: $0.25 per images".
-    # @see https://fal.ai/models/fal-ai/recraft/upscale/creative/llms.txt (2026-11-04)
+    # "| image | $0.25 |".
+    # @see https://fal.ai/models/fal-ai/recraft/upscale/creative/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.25 }
     capabilities: { image_to_image: true }
     prompt: { required: false, max_length: 0 }
@@ -1531,6 +1629,481 @@ models:
     extra_allowlist: []
     tags: [image-to-image, upscale]
 
+  # ─── Bria (FIBO and image operations) ─────────────────────────────────────
+  #
+  # Bria's models on fal ("Trained only on licensed data"): FIBO 2.0 and 1.5,
+  # each a generation and an edit endpoint, and the operations built on them.
+  # Every one answers its picture as `image` (a FIBO also as `images`, which can
+  # be empty). None takes the FIBO documents (`vgl`, structured_prompt,
+  # structured_instruction), which are JSON objects litegen has no param for.
+  #
+  # FIBO 2 generation takes prompt, aspect_ratio, resolution (1K, the default:
+  # "about one megapixel"; 2K: "about four megapixels"), seed, style ("Requires
+  # 'prompt'; not with 'image_url', 'vgl' or 'negative_prompt'", so the adapter
+  # refuses a style beside a reference) and image_url, a reference ("inspire
+  # mode"): "With 'prompt', VGL uses it as a visual reference for the prompt's
+  # scene and generates a new image of that scene, not the image". litegen
+  # always asks for a prompt; the endpoint can also work from the image alone.
+  # @see https://fal.ai/models/bria/fibo-2/generate/llms.txt (2026-12-23)
+  # @see https://fal.ai/models/bria/fibo-2/edit/llms.txt (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/generate (2026-12-23)
+  - id: fal/bria-fibo-2
+    provider: fal
+    media_type: image
+    display_name: Bria FIBO 2 (Fal)
+    docs_url: https://fal.ai/models/bria/fibo-2/generate/api
+    description: Bria FIBO 2.0 on Fal, trained on licensed data only — images at 1K or 2K from a prompt, in a built-in style or guided by a reference image.
+    # "Each 1K (approximately 1MP) image costs $0.04, and each 2K image costs
+    # $0.06".
+    # @see https://fal.ai/models/bria/fibo-2/generate/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.04
+      variable_pricing:
+        - { when: { resolution: 2K }, usd: 0.06 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true }
+    params:
+      resolution: { kind: string, enum_values: ["1K", "2K"], default: "1K" }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "1:2", "1:3", "1:4", "1:5", "2:1", "2:3", "3:1", "3:2", "3:4", "4:1", "4:3", "4:5", "5:1", "5:4", "9:16", "9:21", "10:16", "16:9", "16:10", "21:9"]
+        default: "1:1"
+      style: { kind: string, enum_values: ["Kodak Film", "Hard Flash", "Hazy Dreamy", "Rough Realism"] }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 1
+      default_role: redux
+      provider_format: { form: url }
+      roles:
+        redux: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: []
+    tags: [text-to-image, styled]
+
+  # FIBO 2 edits: "1-4 images to edit (files or URLs). The instruction refers to
+  # them as <image_1>, <image_2> and so on". The prompt goes as `instruction`.
+  # The mask is "white where the model should edit, black elsewhere.
+  # Single-image requests only, at that image's size. A masked edit comes back at
+  # the image's own size, with its own pixels outside the mask." aspect_ratio
+  # goes with two or more images ("A single image always keeps its own ratio").
+  # The adapter refuses both mixes before any call.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/edit (2026-12-23)
+  - id: fal/bria-fibo-2-edit
+    provider: fal
+    media_type: image
+    display_name: Bria FIBO 2 Edit (Fal)
+    docs_url: https://fal.ai/models/bria/fibo-2/edit/api
+    description: Bria FIBO 2.0 Edit on Fal, trained on licensed data only — edits up to four images from an instruction, or the masked part of one.
+    # "Your request will cost $0.04 per image."
+    # @see https://fal.ai/models/bria/fibo-2/edit/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    prompt: { required: true }
+    preserves_unmasked: exact
+    params:
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "1:2", "1:3", "1:4", "1:5", "2:1", "2:3", "3:1", "3:2", "3:4", "4:1", "4:3", "4:5", "5:1", "5:4", "9:16", "9:21", "10:16", "16:9", "16:10", "21:9"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 4 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: []
+    tags: [image-to-image, inpainting]
+
+  # FIBO Gen 1.5: prompt, aspect_ratio, resolution (1MP, the default, or 4MP:
+  # litegen's 1K and 2K) and seed, whose range fal doesn't state; the row keeps
+  # to FIBO 2's.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-gen-1.5/text-to-image (2026-12-23)
+  - id: fal/bria-fibo-gen-1.5
+    provider: fal
+    media_type: image
+    display_name: Bria FIBO Gen 1.5 (Fal)
+    docs_url: https://fal.ai/models/bria/fibo-gen-1.5/text-to-image/api
+    description: Bria FIBO Gen 1.5 on Fal, trained on licensed data only — text-to-image at 1K or 2K, strong in photorealism and typography.
+    # "| image | $0.04 |", at either resolution.
+    # @see https://fal.ai/models/bria/fibo-gen-1.5/text-to-image/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true }
+    params:
+      resolution: { kind: string, enum_values: ["1K", "2K"], default: "1K" }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9"]
+        default: "1:1"
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    extra_allowlist: []
+    tags: [text-to-image]
+
+  # FIBO Edit 1.5: FIBO 2 Edit's fields with nine ratios. "1-4 reference images
+  # (files or URLs)"; the mask is "white where the model should edit, black
+  # elsewhere. Single-reference requests only, and it must be the same size as
+  # that image"; "A chosen ratio applies only with two or more reference images".
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/edit (2026-12-23)
+  - id: fal/bria-fibo-edit-1.5
+    provider: fal
+    media_type: image
+    display_name: Bria FIBO Edit 1.5 (Fal)
+    docs_url: https://fal.ai/models/bria/fibo-edit-1.5/edit/api
+    description: Bria FIBO Edit 1.5 on Fal, trained on licensed data only — edits and combines up to four images from an instruction, or repaints the masked part of one.
+    # "| image | $0.04 |".
+    # @see https://fal.ai/models/bria/fibo-edit-1.5/edit/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    prompt: { required: true }
+    preserves_unmasked: unspecified
+    params:
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9"]
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 4 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: []
+    tags: [image-to-image, inpainting]
+
+  # GenFill v2: "enables the generation of objects by prompt in a specific region
+  # of an image", works best "with blob-shaped masks". The prompt goes as
+  # `instruction`, the steps as steps_num (20-50, default 30). fal names no mask
+  # convention; Bria's own GenFill says "The region to generate content must have
+  # a pixel value of 255 (white)" and "All other areas must have a pixel value of
+  # 0 (black)", and that "All areas outside the provided mask remain completely
+  # unchanged".
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/genfill/v2 (2026-12-23)
+  # @see https://fal.ai/models/bria/genfill/v2/llms.txt (2026-12-23)
+  # @see https://docs.bria.ai/image-editing/editing/gen-fill.md (2026-12-23)
+  - id: fal/bria-genfill-v2
+    provider: fal
+    media_type: image
+    display_name: Bria GenFill v2 (Fal)
+    docs_url: https://fal.ai/models/bria/genfill/v2/api
+    description: Bria GenFill on Fal — adds an object described by a prompt inside the masked part of an image.
+    # "| megapixel | $0.04 |", of output, which is the input image's size: $0.04
+    # at 1 MP. A larger image bills more at fal than here, since its size isn't
+    # known at the quote.
+    # @see https://fal.ai/models/bria/genfill/v2/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    prompt: { required: true }
+    preserves_unmasked: exact
+    params:
+      steps: { kind: int, min: 20, max: 50, default: 30 }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to fill, sent drawn as the mask." }
+    ref_inputs:
+      max_total: 2
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: []
+    tags: [image-to-image, inpainting]
+
+  # Eraser (built on FIBO Edit 1.5): image_url, mask_url ("White marks what to
+  # remove, black what to keep"), seed, preserve_alpha and composite: "False
+  # (default), context aware: removes the object and also the shadow or
+  # reflection it casts outside the mask. True, pixel perfect: only the masked
+  # area is rebuilt". No prompt. fal's model list leaves this endpoint out, but
+  # its registry and docs serve it, and the older eraser's page points to it.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/eraser (2026-12-23)
+  # @see https://fal.ai/models/fal-ai/bria/eraser/llms.txt (2026-12-23)
+  - id: fal/bria-eraser
+    provider: fal
+    media_type: image
+    display_name: Bria Eraser (Fal)
+    docs_url: https://fal.ai/models/bria/fibo-edit-1.5/eraser/api
+    description: Bria Eraser on Fal — removes what a mask covers, with its shadow or reflection, and fills in the scene behind it.
+    # "Your request will cost $0.04 per image."
+    # @see https://fal.ai/models/bria/fibo-edit-1.5/eraser/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to erase, sent drawn as the mask." }
+    ref_inputs:
+      max_total: 2
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: [composite, preserve_alpha]
+    extra_params:
+      # From the comment above; both default false.
+      composite: { kind: bool, default: false }
+      preserve_alpha: { kind: bool, default: false }
+    tags: [image-to-image, inpainting]
+
+  # Expand (built on FIBO Edit 1.5) places the image on a larger canvas:
+  # canvas_size ("Area must be under 25 megapixels"), original_image_size and
+  # original_image_location, which the adapter works out from litegen's
+  # `expand` and the image's own size, read from its bytes (hence base64), and
+  # refuses a larger canvas. It also takes prompt ("What should appear in the
+  # expanded area. Omit it and the model is asked only to extend the image"),
+  # seed, preserve_alpha and retain_original_quality (both default true).
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/expand (2026-12-23)
+  - id: fal/bria-expand
+    provider: fal
+    media_type: image
+    display_name: Bria Expand (Fal)
+    docs_url: https://fal.ai/models/bria/fibo-edit-1.5/expand/api
+    description: Bria Expand on Fal — grows an image to a canvas of up to 25 megapixels and fills the new space, optionally from a prompt.
+    # "Your request will cost $0.04 per image."
+    # @see https://fal.ai/models/bria/fibo-edit-1.5/expand/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false }
+    params:
+      expand:
+        kind: expand
+        # Required: the endpoint grows a canvas and nothing else, and fal.rs refuses a request without one.
+        required: true
+        label: Expand
+        description: Pixels to add to each side; the whole canvas stays under 25 megapixels.
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [preserve_alpha, retain_original_quality]
+    extra_params:
+      # From the comment above.
+      preserve_alpha: { kind: bool, default: true }
+      retain_original_quality: { kind: bool, default: true }
+    tags: [image-to-image, outpainting]
+
+  # Replace Background: image_url, prompt ("Prompt for background replacement"),
+  # negative_prompt, seed and steps_num (default 30, with no documented range, so
+  # it isn't offered). fal states no seed range; the row keeps to FIBO 2's.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/replace-background (2026-12-23)
+  - id: fal/bria-replace-background
+    provider: fal
+    media_type: image
+    task: background_swap
+    display_name: Bria Replace Background (Fal)
+    docs_url: https://fal.ai/models/bria/replace-background/api
+    description: Bria Replace Background on Fal — puts the init image's subject in a new scene drawn from the prompt, with matching light and perspective.
+    # "| image | $0.04 |".
+    # @see https://fal.ai/models/bria/replace-background/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { image_to_image: true }
+    prompt: { required: true }
+    params:
+      negative_prompt: { kind: string }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [image-to-image, background-swap]
+
+  # Increase Resolution: image_url, desired_increase (2 | 4, default 2: "Each
+  # factor is its own SwinIR checkpoint"), output_type (png | jpeg, default png;
+  # litegen's output_format), preserve_alpha (default true) and preserve_color
+  # (default false). It redraws nothing.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/increase-resolution (2026-12-23)
+  - id: fal/bria-increase-resolution
+    provider: fal
+    media_type: image
+    display_name: Bria Increase Resolution (Fal)
+    docs_url: https://fal.ai/models/bria/increase-resolution/api
+    description: Bria Increase Resolution on Fal — upscales an image 2x or 4x without altering its content.
+    # "Your request will cost $0.04 per image", at either factor.
+    # @see https://fal.ai/models/bria/increase-resolution/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_format: { kind: string, enum_values: [png, jpeg], default: png }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [desired_increase, preserve_alpha, preserve_color]
+    extra_params:
+      # From the comment above.
+      desired_increase: { kind: int, values: [2, 4], default: 2 }
+      preserve_alpha: { kind: bool, default: true }
+      preserve_color: { kind: bool, default: false }
+    tags: [image-to-image, upscale]
+
+  # Upscale Exact: image_url ("at least 256 px a side and up to 16.8
+  # megapixels"), seed, output_format (png | jpeg: "Leave it empty to keep the
+  # image's format"), preserve_alpha (default true), and the result's size as
+  # upscale_factor or output_width and output_height. The row leaves the size
+  # out, because it sets the price: fal then makes "about 16.8 megapixels from
+  # images up to 3.8 megapixels, 2x from larger ones".
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/upscale/image/exact (2026-12-23)
+  - id: fal/bria-upscale-exact
+    provider: fal
+    media_type: image
+    display_name: Bria Upscale Exact (Fal)
+    docs_url: https://fal.ai/models/bria/upscale/image/exact/api
+    description: Bria Upscale Exact on Fal — upscales an image to about 4K, keeping its content, faces, text and colors.
+    # "Your request will cost $0.08 for output images up to 24 MP, $0.16 for
+    # outputs above 24 MP and up to 48 MP, and $0.24 for outputs above 48 MP and
+    # up to 72 MP." An image up to 6 MP comes back at 24 MP or less, so $0.08; a
+    # larger one bills more at fal than here, since its size isn't known at the
+    # quote.
+    # @see https://fal.ai/models/bria/upscale/image/exact/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.08 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_format: { kind: string, enum_values: [png, jpeg] }
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [preserve_alpha]
+    extra_params:
+      # From the comment above.
+      preserve_alpha: { kind: bool, default: true }
+    tags: [image-to-image, upscale]
+
+  # Guided Remove Background: a cutout the prompt changes: "add something ('the
+  # person with the mat and the plant'), drop something ('the woman at her desk
+  # without the lamp') or narrow it ('only the chair'). Everything kept is the
+  # original pixels with a new alpha channel." Without a prompt it is the plain
+  # cutout, which fal/bria-rmbg-3 makes for less, so the row asks for one.
+  # autocrop (default false) tightens the canvas to what is kept.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/guided-remove-background (2026-12-23)
+  - id: fal/bria-guided-remove-background
+    provider: fal
+    media_type: image
+    display_name: Bria Guided Remove Background (Fal)
+    docs_url: https://fal.ai/models/bria/guided-remove-background/api
+    description: Bria Guided Remove Background on Fal — a transparent cutout of what the prompt says to keep, drop or single out.
+    # "Your request will cost $0.03 per image."
+    # @see https://fal.ai/models/bria/guided-remove-background/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.03 }
+    capabilities: { image_to_image: true }
+    prompt: { required: true }
+    params: {}
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [autocrop]
+    extra_params:
+      # From the comment above.
+      autocrop: { kind: bool, default: false }
+    tags: [image-to-image, background-removal]
+
+  # Extract Object: the prompt names what to cut out ("Natural-language
+  # description of the object to act on, e.g. 'the red car'."), and the object
+  # comes back on a transparent canvas. autocrop tightens the canvas to it, and
+  # remove_background refines its edge "with background removal (RMBG)" (both
+  # default false). It also answers the object's mask, which litegen leaves.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/extract-object (2026-12-23)
+  - id: fal/bria-extract-object
+    provider: fal
+    media_type: image
+    display_name: Bria Extract Object (Fal)
+    docs_url: https://fal.ai/models/bria/extract-object/api
+    description: Bria Extract Object on Fal — cuts the object the prompt names out of an image, onto a transparent background.
+    # "| image | $0.02 |".
+    # @see https://fal.ai/models/bria/extract-object/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.02 }
+    capabilities: { image_to_image: true }
+    prompt: { required: true }
+    params: {}
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [autocrop, remove_background]
+    extra_params:
+      # From the comment above.
+      autocrop: { kind: bool, default: false }
+      remove_background: { kind: bool, default: false }
+    tags: [image-to-image, background-removal]
+
+  # Virtual Try-On and Product Holding: a person (person_image_url, litegen's
+  # init) whose "identity, face, hair, body shape, pose and the background are
+  # preserved", and garment_image_urls ("One to three garment or accessory
+  # images. They are worn together and layered") or product_image_urls ("One to
+  # three reference images of the product to place"), litegen's reference images.
+  # The instruction is optional: "A complete try-on instruction already runs;
+  # this is appended to it." aspect_ratio: "Left unset, the output keeps the
+  # ratio of the person image."
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/virtual-try-on (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/product-holding (2026-12-23)
+  - id: fal/bria-virtual-try-on
+    provider: fal
+    media_type: image
+    display_name: Bria Virtual Try-On (Fal)
+    docs_url: https://fal.ai/models/bria/fibo-edit-1.5/virtual-try-on/api
+    description: Bria Virtual Try-On on Fal — dresses the person in the init image in one to three garments or accessories sent as reference images.
+    # "Billing is calculated per generated image at $0.04, regardless of resolution."
+    # @see https://fal.ai/models/bria/fibo-edit-1.5/virtual-try-on/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false }
+    params:
+      aspect_ratio: { kind: aspect_ratio, allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9"] }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 4
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        reference: { required: true, min_count: 1, max_count: 3 }
+    extra_allowlist: []
+    tags: [image-to-image, try-on]
+
+  - id: fal/bria-product-holding
+    provider: fal
+    media_type: image
+    display_name: Bria Product Holding (Fal)
+    docs_url: https://fal.ai/models/bria/fibo-edit-1.5/product-holding/api
+    description: "Bria Product Holding on Fal — puts a product, shown in one to three reference images, in the hands of the person in the init image."
+    # "Billing is calculated per generated image at $0.04, regardless of resolution."
+    # @see https://fal.ai/models/bria/fibo-edit-1.5/product-holding/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.04 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false }
+    params:
+      aspect_ratio: { kind: aspect_ratio, allowed: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9"] }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 4
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        reference: { required: true, min_count: 1, max_count: 3 }
+    extra_allowlist: []
+    tags: [image-to-image, product]
+
   # AuraFlow (fal/auraflow) was retired 2026-11-16: fal marked fal-ai/aura-flow
   # deprecated on 2026-10-27, then removed it from its registry, queue OpenAPI
   # and model page, which all answer 404; fal named no successor
@@ -1541,10 +2114,10 @@ models:
     media_type: video
     display_name: Fal Video (generic)
     docs_url: https://fal.ai/models/fal-ai/ltx-video/api
-    # "$0.02 per videos" on both LTX endpoints the adapter calls
+    # "| video | $0.02 |" on both LTX endpoints the adapter calls
     # (fal-ai/ltx-video and fal-ai/ltx-video/image-to-video).
-    # @see https://fal.ai/models/fal-ai/ltx-video/llms.txt (2026-11-09)
-    # @see https://fal.ai/models/fal-ai/ltx-video/image-to-video/llms.txt (2026-11-09)
+    # @see https://fal.ai/models/fal-ai/ltx-video/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/fal-ai/ltx-video/image-to-video/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.02 }
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 2000 }
@@ -1621,6 +2194,103 @@ models:
     # generate_audio: boolean, default true (same price either way).
     extra_allowlist: []
     tags: [text-to-video, image-to-video]
+
+  # LTX-2.5 on fal, the generation after LTX-2.3, in two tiers with a
+  # text-to-video and an image-to-video endpoint each
+  # (lightricks/ltx-2.5/{text,image}-to-video/{pro,fast}). All four take prompt
+  # (1-5000 characters), duration, resolution (default 1080p), aspect_ratio,
+  # fps (default 25), generate_audio (default true) and camera_motion;
+  # image-to-video also takes end_image_url. No seed. A duration left out is
+  # "auto" at fal ("let the model choose the duration automatically"); litegen
+  # always sends one, 6 s by default, as on LTX-2.3.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/text-to-video/pro (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/image-to-video/pro (2026-12-23)
+  - id: fal/ltx-2.5-pro
+    provider: fal
+    media_type: video
+    display_name: LTX-2.5 Pro (Fal)
+    docs_url: https://fal.ai/models/lightricks/ltx-2.5/text-to-video/pro/api
+    description: Lightricks LTX-2.5 Pro on Fal — video with native audio from text, a first frame, or first and last frames; 6, 8 or 10 s at 720p or 1080p.
+    # "Your request will cost $0.12 per second for 720p or $0.17 per second for
+    # 1080p", on both endpoints; the default request (1080p, 6 s) is $1.02.
+    # @see https://fal.ai/models/lightricks/ltx-2.5/text-to-video/pro/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/lightricks/ltx-2.5/image-to-video/pro/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 1.02
+      variable_pricing:
+        - { per_second_usd: 0.17 }
+        - { when: { resolution: 720p }, per_second_usd: 0.12 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 5000 }
+    params:
+      # Sent as generate_audio (the same price either way).
+      audio: { kind: bool, default: true }
+      # duration is 6, 8, 10 or "auto".
+      duration_seconds: { kind: float, min: 6.0, max: 10.0, default: 6.0, values: [6.0, 8.0, 10.0] }
+      resolution: { kind: string, enum_values: [720p, 1080p], default: 1080p }
+      # Text-to-video: 16:9 (the default) or 9:16. Image-to-video adds "auto"
+      # (its default: follow the image), so no default is named here.
+      aspect_ratio: { kind: aspect_ratio, allowed: ["16:9", "9:16"] }
+      fps: { kind: int, min: 24, max: 50, default: 25, values: [24, 25, 50] }
+    ref_inputs:
+      max_total: 2
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # end_image_url goes with image_url, which image-to-video requires.
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+    extra_allowlist: [camera_motion]
+    extra_params:
+      # "Optional camera motion applied to the generated video", from both endpoints' schemas.
+      camera_motion: { kind: string, enum_values: ["dolly_in", "dolly_out", "dolly_left", "dolly_right", "jib_up", "jib_down", "static", "focus_shift"] }
+    tags: [text-to-video, image-to-video]
+
+  # LTX-2.5 Fast: longer clips and up to 4K. "At 720p and 1080p, 24 or 25 FPS
+  # supports up to 20 seconds, while 48 or 50 FPS supports up to 10 seconds. At
+  # 1440p and 2160p, all frame rates support up to 10 seconds." The adapter
+  # refuses the rest before any call.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/text-to-video/fast (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=lightricks/ltx-2.5/image-to-video/fast (2026-12-23)
+  - id: fal/ltx-2.5-fast
+    provider: fal
+    media_type: video
+    display_name: LTX-2.5 Fast (Fal)
+    docs_url: https://fal.ai/models/lightricks/ltx-2.5/text-to-video/fast/api
+    description: Lightricks LTX-2.5 Fast on Fal — video with native audio from text, a first frame, or first and last frames; 6 to 20 s, 720p to 4K.
+    # "Billing is calculated per second of video generated: $0.09 at 720p, $0.13
+    # at 1080p, $0.19 at 1440p, and $0.30 at 4K", on both endpoints; the default
+    # request (1080p, 6 s) is $0.78.
+    # @see https://fal.ai/models/lightricks/ltx-2.5/text-to-video/fast/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/lightricks/ltx-2.5/image-to-video/fast/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.78
+      variable_pricing:
+        - { per_second_usd: 0.13 }
+        - { when: { resolution: 720p }, per_second_usd: 0.09 }
+        - { when: { resolution: 1440p }, per_second_usd: 0.19 }
+        - { when: { resolution: 2160p }, per_second_usd: 0.30 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 5000 }
+    params:
+      audio: { kind: bool, default: true }
+      # duration is 6 to 20 in steps of 2, or "auto".
+      duration_seconds: { kind: float, min: 6.0, max: 20.0, default: 6.0, values: [6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0] }
+      resolution: { kind: string, enum_values: [720p, 1080p, 1440p, 2160p], default: 1080p }
+      aspect_ratio: { kind: aspect_ratio, allowed: ["16:9", "9:16"] }
+      fps: { kind: int, min: 24, max: 50, default: 25, values: [24, 25, 48, 50] }
+    ref_inputs:
+      max_total: 2
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+    extra_allowlist: [camera_motion]
+    extra_params:
+      # As on fal/ltx-2.5-pro.
+      camera_motion: { kind: string, enum_values: ["dolly_in", "dolly_out", "dolly_left", "dolly_right", "jib_up", "jib_down", "static", "focus_shift"] }
+    tags: [text-to-video, image-to-video, fast]
 
   # FLUX 3 video on fal: Black Forest Labs' model, carried as a fal route (the
   # user, 2026-11-04: hub routes are carried the way LiteLLM carries
@@ -1744,42 +2414,37 @@ models:
   # endpoint: image-to-video takes the last frame as `end_image_url`. Each
   # endpoint takes prompt, duration (5-20, default 5), resolution (720p |
   # 1080p | 2K | 4K; "`1080p`, `2K` (1440p) and `4K` (2160p) are upscaled from
-  # the 720p generation", and the llms.txt pages price only 720p and 1080p, so
-  # the row offers those two), aspect_ratio, generate_audio, seed and
-  # reasoning_level (low | high, default high: "the model expands your prompt").
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/text-to-video (2026-11-09)
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/image-to-video (2026-11-09)
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/keyframes-to-video (2026-11-09)
+  # the 720p generation"), aspect_ratio, generate_audio, seed and
+  # reasoning_level (low | high, default high: "Higher reasoning effort means
+  # slower generation time").
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/text-to-video (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/image-to-video (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3-max/keyframes-to-video (2026-12-23)
   - id: fal/flux-3-max-video
     provider: fal
     media_type: video
     display_name: FLUX 3 Max Video (fal)
     docs_url: https://fal.ai/models/blackforestlabs/flux-3-max/text-to-video/api
-    description: FLUX 3 Max video with native audio on fal — from text, start and end frames, or up to 10 keyframes; 5 to 20 s at 720p or 1080p.
-    # "From November 8 at 00:00 UTC through November 22, 2026, the promotion
-    # continues at 50% off: $0.085 per second at 720p and $0.145 per second at
-    # 1080p. … Regular rates of $0.17 per second at 720p and $0.29 per second
-    # at 1080p resume on November 23, 2026 at 00:00 UTC." (text-to-video and
-    # image-to-video pages; the keyframes page gives the same rates and dates:
-    # "From November 8, 2026 at 00:00 UTC through November 22, 2026, the 50%
-    # promotion brings the rate to $0.085 per second at 720p and $0.145 per
-    # second at 1080p", then the same "Regular rates …" sentence.)
-    # The row bills the list price. The default request (5 s, 720p) is 5 ×
-    # $0.17 = $0.85.
-    # @see https://fal.ai/models/blackforestlabs/flux-3-max/text-to-video/llms.txt (2026-11-16)
-    # @see https://fal.ai/models/blackforestlabs/flux-3-max/image-to-video/llms.txt (2026-11-16)
-    # @see https://fal.ai/models/blackforestlabs/flux-3-max/keyframes-to-video/llms.txt (2026-11-16)
+    description: FLUX 3 Max video with native audio on fal — from text, start and end frames, or up to 10 keyframes; 5 to 20 s, 720p to 4K.
+    # "Video costs $0.17 per second at 720p, $0.29 per second at 1080p, $0.40
+    # per second at 2K and $0.80 per second at 4K", on all three endpoints. The
+    # default request (5 s, 720p) is 5 × $0.17 = $0.85.
+    # @see https://fal.ai/models/blackforestlabs/flux-3-max/text-to-video/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3-max/image-to-video/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3-max/keyframes-to-video/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.85
       variable_pricing:
         - { per_second_usd: 0.17 }
         - { when: { resolution: 1080p }, per_second_usd: 0.29 }
+        - { when: { resolution: 2K }, per_second_usd: 0.40 }
+        - { when: { resolution: 4K }, per_second_usd: 0.80 }
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true }
     params:
       audio: { kind: bool, default: true }
       duration_seconds: { kind: int, min: 5, max: 20, default: 5 }
-      resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
+      resolution: { kind: string, enum_values: [720p, 1080p, "2K", "4K"], default: 720p }
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"]
@@ -1799,6 +2464,216 @@ models:
       # From the comment above.
       reasoning_level: { kind: string, enum_values: ["low", "high"], default: "high" }
     tags: [text-to-video, image-to-video, keyframes]
+
+  # FLUX 3.1 Video on fal and its fast mode ("the fast mode of Black Forest Labs'
+  # newest video model, at a lower price for high-volume work"). The adapter
+  # (video/fal.rs `resolve_spec`) reaches each row three ways:
+  # - no image: …/text-to-video;
+  # - a first frame: …/image-to-video (`image_url`);
+  # - reference images: …/reference-to-video (`image_urls`, at most 8, which the
+  #   prompt names "by type and 1-based order (e.g. `image 1`, `image 2`").
+  # Every endpoint takes prompt, duration (5-20 or auto; litegen sends a whole
+  # number), resolution ("`1080p`, `1440p`, and `2160p` (4K) are generated at
+  # 720p and finished by the video upscaler"), aspect_ratio (FLUX 3's, plus
+  # 9:21) and safety_tolerance (0-4, default 2). None takes a seed, a last frame,
+  # keyframes or an audio switch: every clip has sound. reference-to-video also
+  # takes video_urls and audio_urls, which litegen has no input for.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/text-to-video (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/image-to-video (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/reference-to-video (2026-12-23)
+  # @see https://fal.ai/models/blackforestlabs/flux-3.1/fast/text-to-video/llms.txt (2026-12-23)
+  - id: fal/flux-3.1-video
+    provider: fal
+    media_type: video
+    display_name: FLUX 3.1 Video (fal)
+    docs_url: https://fal.ai/models/blackforestlabs/flux-3.1/text-to-video/api
+    description: Black Forest Labs FLUX 3.1 video with sound on fal — from text, a first frame, or up to 8 reference images; 5 to 20 s, 720p to 4K.
+    # Text- and image-to-video: "Your request will cost $0.12 per second at 720p,
+    # $0.22 at 1080p, $0.28 at 1440p, and $0.41 at 4K."; reference-to-video:
+    # "Your request will cost $0.13 per second at 720p, $0.23 at 1080p, $0.30 at
+    # 1440p, and $0.44 at 4K." The row bills these list prices: the
+    # "Limited-time offer" of "25% off until January 6, 2027" isn't passed on.
+    # The default request (5 s, 720p) is $0.60.
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/text-to-video/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/image-to-video/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/reference-to-video/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.60
+      variable_pricing:
+        - { per_second_usd: 0.12 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.22 }
+        - { when: { resolution: 1440p }, per_second_usd: 0.28 }
+        - { when: { resolution: 2160p }, per_second_usd: 0.41 }
+        - { when: { references.reference: '*' }, per_second_usd: 0.13 }
+        - { when: { references.reference: '*', resolution: 1080p }, per_second_usd: 0.23 }
+        - { when: { references.reference: '*', resolution: 1440p }, per_second_usd: 0.30 }
+        - { when: { references.reference: '*', resolution: 2160p }, per_second_usd: 0.44 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true }
+    params:
+      duration_seconds: { kind: int, min: 5, max: 20, default: 5 }
+      resolution: { kind: string, enum_values: [720p, 1080p, 1440p, 2160p], default: 720p }
+      # Left out, fal uses `auto`.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16", "9:21"]
+    ref_inputs:
+      max_total: 8
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # reference-to-video takes no opening frame, and image-to-video no references.
+        reference: { required: false, min_count: 0, max_count: 8, not_with: [first_frame] }
+    extra_allowlist: [safety_tolerance]
+    extra_params:
+      # From the comment above (0-4, default 2; an integer).
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  # The same three endpoints under …/flux-3.1/fast, with the same fields.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/text-to-video (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/image-to-video (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/reference-to-video (2026-12-23)
+  - id: fal/flux-3.1-video-fast
+    provider: fal
+    media_type: video
+    display_name: FLUX 3.1 Video Fast (fal)
+    docs_url: https://fal.ai/models/blackforestlabs/flux-3.1/fast/text-to-video/api
+    description: The fast, lower-priced mode of FLUX 3.1 video on fal, with sound — from text, a first frame, or up to 8 reference images; 5 to 20 s, 720p to 4K.
+    # Text- and image-to-video: "Your request will cost $0.10 per second at 720p,
+    # $0.20 at 1080p, $0.26 at 1440p, and $0.39 at 4K."; reference-to-video:
+    # "Your request will cost $0.11 per second at 720p, $0.21 at 1080p, $0.28 at
+    # 1440p, and $0.42 at 4K." The list prices, as on fal/flux-3.1-video. The
+    # default request (5 s, 720p) is $0.50.
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/fast/text-to-video/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/fast/image-to-video/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/fast/reference-to-video/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.50
+      variable_pricing:
+        - { per_second_usd: 0.10 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.20 }
+        - { when: { resolution: 1440p }, per_second_usd: 0.26 }
+        - { when: { resolution: 2160p }, per_second_usd: 0.39 }
+        - { when: { references.reference: '*' }, per_second_usd: 0.11 }
+        - { when: { references.reference: '*', resolution: 1080p }, per_second_usd: 0.21 }
+        - { when: { references.reference: '*', resolution: 1440p }, per_second_usd: 0.28 }
+        - { when: { references.reference: '*', resolution: 2160p }, per_second_usd: 0.42 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true }
+    params:
+      duration_seconds: { kind: int, min: 5, max: 20, default: 5 }
+      resolution: { kind: string, enum_values: [720p, 1080p, 1440p, 2160p], default: 720p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16", "9:21"]
+    ref_inputs:
+      max_total: 8
+      default_role: first_frame
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 8, not_with: [first_frame] }
+    extra_allowlist: [safety_tolerance]
+    extra_params:
+      # As on fal/flux-3.1-video.
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [text-to-video, image-to-video, reference-to-video, fast]
+
+  # ─── Video operations ─────────────────────────────────────────────────────
+  # FLUX 3 extend-video on fal: "Extend a video, continuing from the source
+  # clip's final frames, using FLUX 3." It takes prompt ("how the video continues
+  # from the source clip's final frames"), video_url ("MP4, under 50 MB and under
+  # 15 seconds"; the adapter sends the clip inline as a data: URI and refuses a
+  # larger one), duration, resolution, aspect_ratio, generate_audio and
+  # safety_tolerance (0-4, default 2). It answers the new footage alone: BFL's
+  # own example joins "The source and its continuation" itself. Its twin
+  # flux-3/edit-video is priced by the source's length, which litegen can't
+  # quote, so it isn't carried.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video (2026-12-23)
+  # @see https://fal.ai/models/blackforestlabs/flux-3/extend-video/llms.txt (2026-12-23)
+  # @see https://docs.bfl.ml/cookbook/video_edit_recast_continue.md (2026-12-23)
+  - id: fal/flux-3-extend-video
+    provider: fal
+    media_type: video
+    task: extend
+    display_name: FLUX 3 Extend Video (fal)
+    docs_url: https://fal.ai/models/blackforestlabs/flux-3/extend-video/api
+    description: FLUX 3 on fal continues a clip of up to 15 s from its final frames, with audio — 5 to 20 s of new footage at 720p or 1080p.
+    # "Your request will be charged at $0.41 per second of generated video at
+    # 720p, and $0.53 per second at 1080p." The schema's 1440p and 2160p have no
+    # price, so the row leaves them out. The default request (5 s, 720p) is 5 ×
+    # $0.41 = $2.05.
+    # @see https://fal.ai/models/blackforestlabs/flux-3/extend-video/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 2.05
+      variable_pricing:
+        - { per_second_usd: 0.41 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.53 }
+    capabilities: {}
+    prompt: { required: true }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        max_duration_s: 15
+        extend_output: added
+        label: Source clip
+        description: The MP4 to continue, under 50 MB and under 15 seconds.
+      direction: { kind: string, enum_values: [forward], default: forward, label: Direction, description: Continues from the end of the source. }
+      duration_seconds: { kind: int, min: 5, max: 20, default: 5, label: Added (s), description: The length of the new footage. }
+      resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
+      # Left out, fal uses `auto`.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"]
+      # Sent as generate_audio (default true, the same price).
+      audio: { kind: bool, default: true }
+    extra_allowlist: [safety_tolerance]
+    extra_params:
+      # From the comment above (0-4, default 2; an integer).
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [extend]
+
+  # Its draft: a fast 720p preview, with no resolution field, from a source "at
+  # most 50 MiB". It states no longest source, so the row has none. It also
+  # answers draft_cache, which litegen doesn't keep.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video/draft (2026-12-23)
+  - id: fal/flux-3-extend-video-draft
+    provider: fal
+    media_type: video
+    task: extend
+    display_name: FLUX 3 Extend Video Draft (fal)
+    docs_url: https://fal.ai/models/blackforestlabs/flux-3/extend-video/draft/api
+    description: Fast 720p drafts of FLUX 3 continuing a clip, with audio, on fal — 5 to 20 s of new footage.
+    # "Your request will be charged at $0.12 per second of generated draft video
+    # (720p)." The default request (5 s) is $0.60.
+    # @see https://fal.ai/models/blackforestlabs/flux-3/extend-video/draft/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.60
+      variable_pricing:
+        - { per_second_usd: 0.12 }
+    capabilities: {}
+    prompt: { required: true }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        extend_output: added
+        label: Source clip
+        description: The MP4 to continue, at most 50 MiB.
+      direction: { kind: string, enum_values: [forward], default: forward, label: Direction, description: Continues from the end of the source. }
+      duration_seconds: { kind: int, min: 5, max: 20, default: 5, label: Added (s), description: The length of the new footage. }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"]
+      audio: { kind: bool, default: true }
+    extra_allowlist: [safety_tolerance]
+    extra_params:
+      # As on fal/flux-3-extend-video.
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [extend, fast]
 
   # ─── Background removal (PixelGenie L8) ───────────────────────────────────
   # Input: image_url (required), prompt (optional: "Change what the cutout
@@ -1843,9 +2718,11 @@ models:
       resolution: one image in, the same image with its background made
       transparent out.
     docs_url: https://fal.ai/models/fal-ai/birefnet/v2/api
-    # fal publishes "$0 per compute seconds" (its endpointBilling price is 0,
-    # read 2026-10-30) — (unverified) by a billed run.
-    # @see https://fal.ai/models/fal-ai/birefnet/v2/llms.txt
+    # fal's price list says "$0 per compute seconds" for it, while its own page
+    # now says "This model uses GPU-based pricing on GPU-A100 machines" with no
+    # rate: $0 stays until fal names one (unverified by a billed run).
+    # @see https://fal.ai/pricing.md (2026-12-23)
+    # @see https://fal.ai/models/fal-ai/birefnet/v2/llms.txt (2026-12-23)
     pricing: { base_cost_usd: 0.0 }
     capabilities: { background_removal: true }
     prompt: { required: false, max_length: 0 }
@@ -1864,6 +2741,62 @@ models:
       model: { kind: string, enum_values: ["General Use (Light)", "General Use (Light 2K)", "General Use (Heavy)", "Matting", "Portrait", "General Use (Dynamic)"], default: "General Use (Light)" }
       operating_resolution: { kind: string, enum_values: ["1024x1024", "2048x2048", "2304x2304"], default: "1024x1024" }
       refine_foreground: { kind: bool, default: true }
+    tags: [background-removal]
+
+  # RMBG 3.0: image_url, sync_mode, and an optional prompt that changes the
+  # cutout, which litegen's background removal has no place for
+  # (fal/bria-guided-remove-background takes one). It "removes backgrounds and
+  # returns a transparent PNG".
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/rmbg-3 (2026-12-23)
+  # @see https://fal.ai/models/bria/rmbg-3/llms.txt (2026-12-23)
+  - id: fal/bria-rmbg-3
+    provider: fal
+    media_type: image
+    display_name: Bria RMBG 3.0 (Fal)
+    description: >-
+      Bria's RMBG 3.0 on Fal: one image in, the same image with its background
+      made transparent out, with clean edges on groups, motion blur and mesh.
+    docs_url: https://fal.ai/models/bria/rmbg-3/api
+    # "Billing is calculated per image. Your request will cost $0.018 per image."
+    # @see https://fal.ai/models/bria/rmbg-3/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.018 }
+    capabilities: { background_removal: true }
+    prompt: { required: false, max_length: 0 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [background-removal]
+
+  # Recraft's matting route on fal: image_url ("a PNG, JPG, WebP or SVG image
+  # under 20 MB and up to 16 MP, with sides between 256 and 4096 pixels"),
+  # output_format webp (lossless, the default) | png, sync_mode.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/remove-background (2026-12-23)
+  - id: fal/recraft-remove-background
+    provider: fal
+    media_type: image
+    display_name: Recraft Remove Background (Fal)
+    description: >-
+      Recraft's background removal on Fal: one photo, illustration or SVG in,
+      the same picture with its background made transparent out.
+    docs_url: https://fal.ai/models/recraft/remove-background/api
+    # "Your request will cost $0.01 per image."
+    # @see https://fal.ai/models/recraft/remove-background/llms.txt (2026-12-23)
+    pricing: { base_cost_usd: 0.01 }
+    capabilities: { background_removal: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_format: { kind: string, enum_values: [png, webp], default: webp }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
     tags: [background-removal]
 
   # ─── Promptable segmentation (PixelGenie L7) ──────────────────────────────
@@ -1956,10 +2889,11 @@ models:
     description: Deemos Rodin via Fal. Text- or image-to-3D, and the only fal 3D endpoint that lets you pick the container.
     docs_url: https://fal.ai/models/fal-ai/hyper3d/rodin/api
     # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin
-    #   (Hyper3dRodinInput / Hyper3dRodinOutput, re-read 2026-10-12)
-    # @see https://fal.ai/models/fal-ai/hyper3d/rodin/llms.txt
-    # "$0.4 per generations". The HighPack addon "will cost triple the billable
-    # units"; it is an extra_allowlist passthrough, so the quote here is the base.
+    #   (Hyper3dRodinInput / Hyper3dRodinOutput, re-read 2026-12-23: only
+    #   enable_safety_checker is new, on by default, and litegen leaves it so)
+    # @see https://fal.ai/models/fal-ai/hyper3d/rodin/llms.txt (2026-12-23)
+    #   "| generations | $0.4 |" and, of the HighPack addon, "It will cost
+    #   triple the billable units".
     pricing:
       base_cost_usd: 0.4
       variable_pricing:
@@ -2033,9 +2967,10 @@ models:
     description: Microsoft TRELLIS via Fal. Image-to-3D only, GLB only — litegen derives the other containers from it.
     docs_url: https://fal.ai/models/fal-ai/trellis/api
     # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis
-    #   (TrellisInput / TrellisOutput, re-read 2026-10-12)
-    # @see https://fal.ai/models/fal-ai/trellis/llms.txt
-    # "$0.02 per generations" — the cheapest 3D endpoint in the catalog.
+    #   (TrellisInput / TrellisOutput, re-read 2026-12-23: only
+    #   enable_safety_checker is new, on by default, and litegen leaves it so)
+    # @see https://fal.ai/models/fal-ai/trellis/llms.txt (2026-12-23)
+    #   "| generations | $0.02 |", the cheapest 3D endpoint in the catalog.
     pricing: { base_cost_usd: 0.02 }
     capabilities: { image_to_3d: true }
     # TrellisInput marks `image_url` REQUIRED and has no prompt field at all, so
@@ -2078,10 +3013,11 @@ models:
     description: Tencent Hunyuan3D v2 via Fal. Image-to-3D only, GLB only — litegen derives the other containers from it.
     docs_url: https://fal.ai/models/fal-ai/hunyuan3d/v2/api
     # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hunyuan3d/v2
-    #   (Hunyuan3dV2Input / Hunyuan3dV2Output, re-read 2026-10-12)
-    # @see https://fal.ai/models/fal-ai/hunyuan3d/v2/llms.txt
-    # "$0.16 per generations", and `textured_mesh` says "the price charged would
-    # be 3 times that of white mesh". The quote here is the base either way.
+    #   (Hunyuan3dV2Input / Hunyuan3dV2Output, re-read 2026-12-23: only
+    #   enable_safety_checker is new, on by default, and litegen leaves it so)
+    # @see https://fal.ai/models/fal-ai/hunyuan3d/v2/llms.txt (2026-12-23)
+    #   "| generations | $0.16 |", and `textured_mesh` says "the price charged
+    #   would be 3 times that of white mesh".
     pricing:
       base_cost_usd: 0.16
       variable_pricing:
@@ -2150,9 +3086,11 @@ models:
     #   if selected." The default request is textured at standard quality.
     pricing:
       base_cost_usd: 0.30
-      # pbr "If true, texture is also enabled", so only both off is untextured.
       variable_pricing:
+        - { when: { extra.texture_quality: detailed }, usd: 0.40 }
+        # pbr "If true, texture is also enabled", so only both off is untextured.
         - { when: { texture: false, pbr: false }, usd: 0.20 }
+        - { when: { extra.geometry_quality: detailed }, add_usd: 0.20 }
     capabilities: { multiview_to_3d: true }
     prompt: { required: false, max_length: 0 }
     params:
@@ -2183,11 +3121,12 @@ models:
         view-left: { required: true, min_count: 1, max_count: 1 }
         view-back: { required: false, min_count: 0, max_count: 1 }
         view-right: { required: false, min_count: 0, max_count: 1 }
-    # texture_quality, geometry_quality and quad change the price (and quad
-    # the container), so they wait for variable pricing (Task 17).
-    extra_allowlist: [texture_alignment, texture_seed, orientation, auto_size]
+    # quad stays out: it can return an FBX instead of the promised glb.
+    extra_allowlist: [texture_quality, geometry_quality, texture_alignment, texture_seed, orientation, auto_size]
     extra_params:
       # From fal's OpenAPI (drift snapshot fal/carried-3d.txt, tripo3d/h3.1/multiview-to-3d).
+      texture_quality: { kind: string, enum_values: ["standard", "detailed"], default: "standard" }
+      geometry_quality: { kind: string, enum_values: ["standard", "detailed"], default: "standard" }
       texture_alignment: { kind: string, enum_values: ["original_image", "geometry"], default: "original_image" }
       texture_seed: { kind: int }
       orientation: { kind: string, enum_values: ["default", "align_image"], default: "default" }
@@ -2199,10 +3138,16 @@ models:
     media_type: model3d
     display_name: Hunyuan3D 3.1 Pro (Fal)
     description: >-
-      Tencent Hunyuan3D 3.1 Pro via Fal, from one image or from up to eight
-      views of one subject (front required; back, left, right, top, bottom,
-      front-left and front-right optional). GLB out; litegen derives the
-      other containers.
+      DEPRECATED: 2027-02-08, fal shuts it down; migrate to
+      fal/hunyuan3d-v3.6. Tencent Hunyuan3D 3.1 Pro via Fal, from one image or
+      from up to eight views of one subject (front required; back, left,
+      right, top, bottom, front-left and front-right optional). GLB out;
+      litegen derives the other containers.
+    # @see https://api.fal.ai/v1/models?endpoint_id=fal-ai/hunyuan-3d/v3.1/pro/image-to-3d
+    #   (2026-12-23): "retires_at":"2027-02-08T08:00:00.000Z",
+    #   "replacement":"hunyuan-3d/v3.6/image-to-3d".
+    retires_at: 2027-02-08
+    replaced_by: fal/hunyuan3d-v3.6
     docs_url: https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/api
     # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hunyuan-3d/v3.1/pro/image-to-3d
     #   (Hunyuan3dV31ProImageTo3dInput / …Output, read 2026-10-30):
@@ -2264,6 +3209,1175 @@ models:
     extra_allowlist: []
     tags: [3d, mesh, hunyuan, multiview]
 
+  # ─── 3D models added 2026-12-23 ─────────────────────────────────────────────
+  # Each row's schemas are the queue OpenAPI documents of the endpoints it
+  # names, https://fal.ai/api/openapi/queue/openapi.json?endpoint_id={endpoint},
+  # and each price the endpoint's llms.txt, all read 2026-12-23. Where a request
+  # leaves a param out, the adapter sends the default below: the quote charges
+  # for it. litegen reads a mesh of at most 128 MiB, 4,000,000 triangles and
+  # 4,000,000 vertices, so a model that would exceed that at its own settings
+  # (Meshy 7.5 and Tripo H3.5 make up to 7.6 million triangles and 263 MB in
+  # their own samples) always gets a face count.
+  - id: fal/hunyuan3d-v3.6
+    provider: fal
+    media_type: model3d
+    display_name: Hunyuan3D 3.6 (Fal)
+    description: >-
+      Tencent Hunyuan3D 3.6 via Fal, from a prompt, from one image, or from a
+      front view with up to seven more. PBR maps and textures up to 8K, meshes
+      up to 2,000,000 faces. GLB out; litegen derives the other containers.
+    docs_url: https://fal.ai/models/hunyuan-3d/v3.6/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hunyuan-3d/v3.6/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hunyuan-3d/v3.6/image-to-3d (2026-12-23)
+    #   (V36TextTo3dInput / V36ImageTo3dInput): prompt (text only, at most
+    #   1024), image_url "Front view image of the object. JPG, PNG or WEBP,
+    #   128-5000 px per side, under 10 MB", view_images (at most 7, one per
+    #   view: back, left, right, top, bottom, left_front, right_front),
+    #   generate_type Normal | Geometry ("generates an untextured model and
+    #   ignores every texture option"), enable_pbr (default false), face_count
+    #   1000–2000000 (default 2000000), texture_resolution 2k | 4k | 8k
+    #   (default 4k), texture_format, seamless_texture, face_strict_mode. No
+    #   seed. Left out, as only one of the two endpoints takes them: style
+    #   (text); bake_lighting and ao_strength (image). Output: model_glb.
+    # Tencent names a view for the side of the subject it shows, as litegen
+    # does (see fal/hunyuan3d-v3.1-pro).
+    # @see https://fal.ai/models/hunyuan-3d/v3.6/text-to-3d/llms.txt (2026-12-23)
+    #   "Your request will cost $2.00 per generation with textures (Normal), or
+    #   $0.80 for geometry only (Geometry)."
+    # @see https://fal.ai/models/hunyuan-3d/v3.6/image-to-3d/llms.txt (2026-12-23)
+    #   "Your request will cost $1.40 per generation with textures (Normal), or
+    #   $0.60 for geometry only (Geometry). Using multi-view images changes the
+    #   price to $2.00 with textures or $0.80 for geometry only."
+    pricing:
+      base_cost_usd: 2.00
+      variable_pricing:
+        - { when: { texture: false }, usd: 0.80 }
+        - { when: { references: "*" }, usd: 1.40 }
+        - { when: { references: "*", texture: false }, usd: 0.60 }
+        # Any view besides the front: a lone front view is image_url.
+        - { when: { added_views: "*" }, usd: 2.00 }
+        - { when: { added_views: "*", texture: false }, usd: 0.80 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # The image endpoint has no prompt field: one sent beside an image is
+    # refused (dropped with `strict: false`).
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Hunyuan3D emits glb; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "Sends generate_type: Normal (textured) or Geometry (an untextured mesh, for less)." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      target_polycount:
+        kind: int
+        min: 1000
+        max: 2000000
+        default: 2000000
+        label: Target polycount
+        description: Sends `face_count`. No extra charge.
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 4096
+        label: Texture resolution
+        description: Each texture map's size in pixels (`texture_resolution` 2k, 4k or 8k). No extra charge.
+    ref_inputs:
+      max_total: 8
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_format, seamless_texture, face_strict_mode]
+    extra_params:
+      # The same on both endpoints' schemas (above).
+      texture_format: { kind: string, enum_values: ["png", "jpeg", "jpg", "webp"], default: "jpeg" }
+      seamless_texture: { kind: bool, default: false }
+      face_strict_mode: { kind: bool, default: false }
+    tags: [3d, mesh, hunyuan, multiview]
+
+  - id: fal/meshy-v7.5
+    provider: fal
+    media_type: model3d
+    display_name: Meshy 7.5 (Fal)
+    description: >-
+      Meshy 7.5 via Fal, from a prompt, one image, or up to four views (the
+      front one required). litegen always has Meshy remesh to
+      `target_polycount`: unremeshed, a 7.5 mesh runs to millions of
+      triangles, more than litegen reads. A prompt beside an image guides the
+      texture.
+    docs_url: https://fal.ai/models/meshy/v7.5/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.5/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.5/image-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.5/multi-image-to-3d (2026-12-23)
+    #   (V75TextTo3dInput / V75ImageTo3dInput / V75MultiImageTo3dInput):
+    #   prompt (text, at most 800) or texture_prompt (the image endpoints, at
+    #   most 800); image_url, or image_urls "1 to 4 images … the same object
+    #   from different angles"; texture on or off is `mode` full | preview for
+    #   text, `should_texture` for images; enable_pbr (default false);
+    #   should_remesh (default false: "to preserve full high-poly mesh
+    #   detail"), which topology and target_polycount (100–300000) need;
+    #   texture_resolution 2k | 4k | 8k; geometry_resolution standard | 2k |
+    #   4k; pose_mode; auto_size and its origin_at; target_formats glb, obj,
+    #   fbx, stl, usdz, 3mf. Left out: seed is not on any of them;
+    #   symmetry_mode, image_enhancement and prompt expansion are on some;
+    #   rigging, animation and the low-poly twin are paid add-ons that return
+    #   other files; decimation_mode ("Adaptive face count") replaces the
+    #   count that keeps the mesh readable. Output: model_glb, model_urls.
+    # @see https://fal.ai/models/meshy/v7.5/image-to-3d/llms.txt (2026-12-23), the
+    #   same on the text and multi-image endpoints: "A base model without
+    #   textures costs **$0.80**. Adding 2K or 4K textures brings the total to
+    #   **$1.20**, or **$1.40** with 8K textures. Optional Ultra geometry adds
+    #   **$0.20**"; geometry_resolution: "Both '2k' and '4k' add 0.25 units".
+    pricing:
+      base_cost_usd: 1.20
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 1.40 }
+        - { when: { texture: false }, usd: 0.80 }
+        - { when: { extra.geometry_resolution: 2k }, add_usd: 0.20 }
+        - { when: { extra.geometry_resolution: 4k }, add_usd: 0.20 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 800 }
+    params:
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes 3mf when it lists it; litegen derives that.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.80." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      topology: { kind: string, enum_values: [triangle, quad], default: triangle, label: Topology, description: The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads. }
+      target_polycount:
+        kind: int
+        min: 100
+        max: 300000
+        default: 300000
+        label: Target polycount
+        description: The face count Meshy remeshes to. litegen's default is the most it makes; Meshy's own is 30,000.
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 2048
+        label: Texture resolution
+        description: The base colour map's size in pixels. 8192 costs $0.20 more.
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-back-right: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [geometry_resolution, pose_mode, auto_size, origin_at]
+    extra_params:
+      # The same on all three endpoints' schemas (above).
+      geometry_resolution: { kind: string, enum_values: ["standard", "2k", "4k"] }
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+      auto_size: { kind: bool, default: false }
+      # "Requires auto_size to be true."
+      origin_at: { kind: string, enum_values: ["bottom", "center"] }
+    tags: [3d, mesh, meshy, multiview]
+
+  - id: fal/meshy-v7.1
+    provider: fal
+    media_type: model3d
+    display_name: Meshy 7.1 (Fal)
+    description: >-
+      Meshy 7.1 via Fal, from a prompt, one image, or up to four views (the
+      front one required), remeshed to `target_polycount`. A prompt beside an
+      image guides the texture.
+    docs_url: https://fal.ai/models/meshy/v7.1/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.1/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.1/image-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.1/multi-image-to-3d (2026-12-23)
+    #   (V71TextTo3dInput / V71ImageTo3dInput / V71MultiImageTo3dInput): as 7.5,
+    #   but prompt at most 600, should_remesh on by default (30000 faces),
+    #   symmetry_mode off | auto | on on every endpoint, no texture size and no
+    #   target_formats (every container comes back). Left out: seed (text
+    #   only), and geometry_resolution, whose surcharge the price does not name.
+    # @see https://fal.ai/models/meshy/v7.1/image-to-3d/llms.txt (2026-12-23), the
+    #   same on the text and multi-image endpoints: "A base model without
+    #   textures costs **$0.80**. Adding textures brings the total to
+    #   **$1.20**."
+    pricing:
+      base_cost_usd: 1.20
+      variable_pricing:
+        - { when: { texture: false }, usd: 0.80 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 600 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container, in `model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.80." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      topology: { kind: string, enum_values: [triangle, quad], default: triangle, label: Topology, description: The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads. }
+      symmetry: { kind: string, enum_values: ["off", "auto", "on"], default: auto, label: Symmetry, description: Sends `symmetry_mode`. }
+      target_polycount:
+        kind: int
+        min: 100
+        max: 300000
+        default: 30000
+        label: Target polycount
+        description: The face count Meshy remeshes to.
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-back-right: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [pose_mode]
+    extra_params:
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+    tags: [3d, mesh, meshy, multiview]
+
+  - id: fal/meshy-t3-preview
+    provider: fal
+    media_type: model3d
+    display_name: Meshy T3 Preview (Fal)
+    description: >-
+      Meshy T3 Preview via Fal: a clean low-poly mesh of mostly quads, from a
+      prompt or one image, at the face count you set. A prompt beside an image
+      guides the texture.
+    docs_url: https://fal.ai/models/meshy/t3-preview/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t3-preview/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t3-preview/image-to-3d (2026-12-23)
+    #   (T3PreviewTextTo3dInput / T3PreviewImageTo3dInput): prompt or
+    #   texture_prompt (at most 800), should_texture, enable_pbr, topology quad
+    #   (default) | triangle, target_polycount "quads for 'quad' topology
+    #   (100-15000, default 7500), triangles for 'triangle' topology
+    #   (100-30000, default 15000)", texture_resolution 2k | 4k | 8k,
+    #   pose_mode, target_formats: "Only OBJ and FBX keep quads".
+    # @see https://fal.ai/models/meshy/t3-preview/image-to-3d/llms.txt (2026-12-23)
+    #   "A mesh without textures costs **$0.40**. A textured model costs
+    #   **$0.80** at **2K** or **4K**, or **$1.00** at **8K**."
+    pricing:
+      base_cost_usd: 0.80
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 1.00 }
+        - { when: { texture: false }, usd: 0.40 }
+    capabilities: { text_to_3d: true, image_to_3d: true }
+    prompt: { required: false, max_length: 800 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, and for its own fbx or usdz when one is promised; it derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.40." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      topology: { kind: string, enum_values: [quad, triangle], default: quad, label: Topology, description: A glb holds each quad as two triangles; Meshy's own fbx keeps quads. }
+      target_polycount:
+        kind: int
+        min: 100
+        # A triangle mesh goes to 30,000; the row offers what both take.
+        max: 15000
+        label: Target polycount
+        description: Faces of the chosen topology. Left out, Meshy makes 7,500 quads or 15,000 triangles.
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 2048
+        label: Texture resolution
+        description: The base colour map's size in pixels. 8192 costs $0.20 more.
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [pose_mode]
+    extra_params:
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+    tags: [3d, mesh, meshy, low-poly]
+
+  - id: fal/meshy-t2.5
+    provider: fal
+    media_type: model3d
+    display_name: Meshy T2.5 (Fal)
+    description: >-
+      Meshy T2.5 via Fal: a clean low-poly triangle mesh from a prompt or one
+      image, at the face count you set; Meshy's pick for a character to rig.
+      A prompt beside an image guides the texture.
+    docs_url: https://fal.ai/models/meshy/t2.5/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2.5/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2.5/image-to-3d (2026-12-23)
+    #   (T25TextTo3dInput / T25ImageTo3dInput): prompt (at most 600) or
+    #   texture_prompt (at most 800), mode full | preview or should_texture,
+    #   enable_pbr, target_polycount 100–30000 (default 15000), pose_mode.
+    #   "Smart Topology output is triangle-only." Left out: seed (text only).
+    # @see https://fal.ai/models/meshy/t2.5/image-to-3d/llms.txt (2026-12-23)
+    #   "An untextured mesh costs **$0.20**, and a textured mesh costs
+    #   **$0.60**; PBR maps and the choice of texture model are included at no
+    #   extra charge."
+    pricing:
+      base_cost_usd: 0.60
+      variable_pricing:
+        - { when: { texture: false }, usd: 0.20 }
+    capabilities: { text_to_3d: true, image_to_3d: true }
+    prompt: { required: false, max_length: 600 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container, in `model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.20." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      target_polycount: { kind: int, min: 100, max: 30000, default: 15000, label: Target polycount, description: The triangle count to make the mesh at. }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [pose_mode]
+    extra_params:
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+    tags: [3d, mesh, meshy, low-poly]
+
+  - id: fal/meshy-t2
+    provider: fal
+    media_type: model3d
+    display_name: Meshy T2 (Fal)
+    description: >-
+      Meshy T2 via Fal, its fastest low-poly model: a triangle mesh with
+      separate parts from a prompt or one image, 4,000 faces unless you set a
+      count. A prompt beside an image guides the texture.
+    docs_url: https://fal.ai/models/meshy/t2/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2/image-to-3d (2026-12-23)
+    #   (T2TextTo3dInput / T2ImageTo3dInput): as T2.5, with target_polycount
+    #   100–15000 (default 4000).
+    # @see https://fal.ai/models/meshy/t2/image-to-3d/llms.txt (2026-12-23)
+    #   "An untextured mesh costs **$0.20**, and a textured mesh costs
+    #   **$0.60**; PBR maps and the choice of texture model are included at no
+    #   extra charge."
+    # @see https://docs.meshy.ai/api/v2/models.md (2026-12-23) "The fastest Smart
+    #   Topology model, with 4,000 faces by default and separate parts."
+    pricing:
+      base_cost_usd: 0.60
+      variable_pricing:
+        - { when: { texture: false }, usd: 0.20 }
+    capabilities: { text_to_3d: true, image_to_3d: true }
+    prompt: { required: false, max_length: 600 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container, in `model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.20." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
+      target_polycount: { kind: int, min: 100, max: 15000, default: 4000, label: Target polycount, description: The triangle count to make the mesh at. }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [pose_mode]
+    extra_params:
+      pose_mode: { kind: string, enum_values: ["a-pose", "t-pose"] }
+    tags: [3d, mesh, meshy, low-poly]
+
+  - id: fal/tripo-h3.5
+    provider: fal
+    media_type: model3d
+    display_name: Tripo H3.5 (Fal)
+    description: >-
+      Tripo H3.5 via Fal, from a prompt, one image, or two to four views of
+      one subject read by position: front, left, back, right (view-right needs
+      view-back). litegen always sends a face limit: left to itself H3.5 makes
+      about five million faces, more than litegen reads.
+    docs_url: https://fal.ai/models/tripo3d/h3.5/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.5/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.5/image-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.5/multiview-to-3d (2026-12-23)
+    #   (H35TextTo3dInput / H35ImageTo3dInput / H35MultiviewTo3dInput): prompt
+    #   (text only, at most 1024); image_url; image_urls "2 to 4 image URLs of
+    #   the same object from different angles. Order: [front, left, back,
+    #   right]. Front view is required."; texture and pbr (both default true:
+    #   "If true, texture is also enabled."); face_limit 1000–5000000 "Up to
+    #   2,000,000 with standard geometry and 5,000,000 with detailed
+    #   geometry"; model_seed, texture_seed; texture_quality standard |
+    #   detailed | extreme ("'extreme' produces 8K textures"); geometry_quality
+    #   standard | detailed; auto_size; upscale. Left out, as only some of the
+    #   three take them: negative_prompt and image_seed (text),
+    #   texture_alignment and orientation (images).
+    # @see https://fal.ai/models/tripo3d/h3.5/image-to-3d/llms.txt (2026-12-23), the
+    #   same on the text and multiview endpoints: "Your request will cost $0.30
+    #   without textures, $0.40 with standard textures, $0.50 with detailed
+    #   textures, or $0.60 with extreme textures. Detailed geometry adds $0.15."
+    pricing:
+      base_cost_usd: 0.40
+      variable_pricing:
+        - { when: { extra.texture_quality: detailed }, usd: 0.50 }
+        - { when: { extra.texture_quality: extreme }, usd: 0.60 }
+        # pbr "If true, texture is also enabled", so only both off is untextured.
+        - { when: { texture: false, pbr: false }, usd: 0.30 }
+        - { when: { extra.geometry_quality: detailed }, add_usd: 0.15 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # The image endpoints have no prompt field: one sent beside an image is
+    # refused (dropped with `strict: false`).
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb here; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "With `pbr` off too, Tripo makes the mesh alone, for $0.30." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: Sends `pbr`; PBR also turns textures on. }
+      target_polycount:
+        kind: int
+        min: 1000
+        # What standard geometry takes; detailed geometry goes to 5,000,000,
+        # past what litegen reads.
+        max: 2000000
+        default: 2000000
+        label: Target polycount
+        description: Sends `face_limit`, the most faces the mesh may have.
+      # model_seed is an integer with no stated bounds; u32 is the range fal
+      # documents elsewhere.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      provider_format: { form: url }
+      view_order: [front, left, back, right]
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_quality, geometry_quality, texture_seed, auto_size, upscale]
+    extra_params:
+      # The same on all three endpoints' schemas (above).
+      texture_quality: { kind: string, enum_values: ["standard", "detailed", "extreme"], default: "standard" }
+      geometry_quality: { kind: string, enum_values: ["standard", "detailed"], default: "standard" }
+      texture_seed: { kind: int }
+      auto_size: { kind: bool, default: false }
+      upscale: { kind: bool, default: false }
+    tags: [3d, mesh, tripo, multiview]
+
+  - id: fal/tripo-p2
+    provider: fal
+    media_type: model3d
+    display_name: Tripo P2 (Fal)
+    description: >-
+      Tripo P2 via Fal: a clean low-poly mesh of at most 50,000 faces from a
+      prompt or one image, with PBR textures.
+    docs_url: https://fal.ai/models/tripo3d/p2/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/p2/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/p2/image-to-3d (2026-12-23)
+    #   (P2TextTo3dInput / P2ImageTo3dInput): prompt (text only, at most 1024),
+    #   texture and pbr (both default true: "Enabling PBR also enables
+    #   textures."), face_limit 48–50000, model_seed, texture_seed,
+    #   texture_quality fast | standard | detailed | extreme, delight,
+    #   auto_size, export_uv, texture_version, export_orientation. Left out:
+    #   quad, whose container fal does not say ("May be GLB or FBX depending on
+    #   Tripo output"), and what only the text endpoint takes
+    #   (negative_prompt, image_seed).
+    # @see https://fal.ai/models/tripo3d/p2/image-to-3d/llms.txt (2026-12-23) "Each
+    #   request costs **$1.00** without textures, **$1.10** with fast or
+    #   standard textures, **$1.20** with detailed textures, or **$1.30** with
+    #   extreme textures. PBR enables textures and uses the selected texture
+    #   rate."
+    pricing:
+      base_cost_usd: 1.10
+      variable_pricing:
+        - { when: { extra.texture_quality: detailed }, usd: 1.20 }
+        - { when: { extra.texture_quality: extreme }, usd: 1.30 }
+        # "Enabling PBR also enables textures", so only both off is untextured.
+        - { when: { texture: false, pbr: false }, usd: 1.00 }
+    capabilities: { text_to_3d: true, image_to_3d: true }
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb here; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "With `pbr` off too, Tripo makes the mesh alone, for $1.00." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: Sends `pbr`; PBR also turns textures on. }
+      target_polycount: { kind: int, min: 48, max: 50000, label: Target polycount, description: "Sends `face_limit`, the most faces the mesh may have. Left out, Tripo picks the count." }
+      # model_seed, as on fal/tripo-h3.5.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_quality, texture_seed, delight, auto_size]
+    extra_params:
+      # The same on both endpoints' schemas (above).
+      texture_quality: { kind: string, enum_values: ["fast", "standard", "detailed", "extreme"], default: "standard" }
+      texture_seed: { kind: int }
+      delight: { kind: bool, default: true }
+      auto_size: { kind: bool, default: false }
+    tags: [3d, mesh, tripo, low-poly]
+
+  - id: fal/tripo-h3.1
+    provider: fal
+    media_type: model3d
+    display_name: Tripo H3.1 (Fal)
+    description: >-
+      Tripo H3.1 via Fal, from a prompt (its cheapest mode) or one image; its
+      multiview endpoint is fal/tripo-h3.1-multiview.
+    docs_url: https://fal.ai/models/tripo3d/h3.1/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.1/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.1/image-to-3d (2026-12-23)
+    #   (H31TextTo3dInput / H31ImageTo3dInput): prompt (text only, at most
+    #   1024), texture and pbr (both default true: "If true, texture is also
+    #   enabled."), face_limit 1000–2000000, model_seed, texture_seed,
+    #   texture_quality and geometry_quality standard | detailed, auto_size.
+    #   Left out: quad, which can return an FBX instead of the promised glb,
+    #   and what only one of the two takes (negative_prompt and image_seed;
+    #   texture_alignment and orientation).
+    # @see https://fal.ai/models/tripo3d/h3.1/text-to-3d/llms.txt (2026-12-23)
+    #   "Your request will cost **$0.10** (without textures), **$0.20** (with
+    #   standard textures), or **$0.30** (with HD textures), plus an additional
+    #   **$0.20** for detailed geometry"
+    # @see https://fal.ai/models/tripo3d/h3.1/image-to-3d/llms.txt (2026-12-23)
+    #   "Your request will cost **$0.20** (without textures), **$0.30** (with
+    #   standard textures), or **$0.40** (with HD textures), plus an additional
+    #   **$0.20** for detailed geometry"
+    pricing:
+      base_cost_usd: 0.20
+      variable_pricing:
+        - { when: { extra.texture_quality: detailed }, usd: 0.30 }
+        # pbr "If true, texture is also enabled", so only both off is untextured.
+        - { when: { texture: false, pbr: false }, usd: 0.10 }
+        - { when: { references: "*" }, add_usd: 0.10 }
+        - { when: { extra.geometry_quality: detailed }, add_usd: 0.20 }
+    capabilities: { text_to_3d: true, image_to_3d: true }
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb here; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "With `pbr` off too, Tripo makes the mesh alone, for $0.10 less." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: Sends `pbr`; PBR also turns textures on. }
+      target_polycount: { kind: int, min: 1000, max: 2000000, label: Target polycount, description: "Sends `face_limit`. Left out, Tripo picks the count." }
+      # model_seed, as on fal/tripo-h3.5.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_quality, geometry_quality, texture_seed, auto_size]
+    extra_params:
+      # The same on both endpoints' schemas (above).
+      texture_quality: { kind: string, enum_values: ["standard", "detailed"], default: "standard" }
+      geometry_quality: { kind: string, enum_values: ["standard", "detailed"], default: "standard" }
+      texture_seed: { kind: int }
+      auto_size: { kind: bool, default: false }
+    tags: [3d, mesh, tripo]
+
+  - id: fal/tripo-p1
+    provider: fal
+    media_type: model3d
+    display_name: Tripo P1 (Fal)
+    description: Tripo P1 via Fal, a low-poly mesh of at most 20,000 faces from one image. fal publishes no price for its text endpoint, so tripo/p1 is the route for prompts.
+    docs_url: https://fal.ai/models/tripo3d/p1/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/p1/image-to-3d (2026-12-23)
+    #   (P1ImageTo3dInput): image_url, texture (default true), face_limit
+    #   48–20000, model_seed. No prompt, no pbr.
+    # @see https://fal.ai/models/tripo3d/p1/image-to-3d/llms.txt (2026-12-23) "Your
+    #   request will cost **$0.40** (without textures) or **$0.50** (with
+    #   textures)."
+    pricing:
+      base_cost_usd: 0.50
+      variable_pricing:
+        - { when: { texture: false }, usd: 0.40 }
+    capabilities: { image_to_3d: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb here; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.40." }
+      target_polycount: { kind: int, min: 48, max: 20000, label: Target polycount, description: "Sends `face_limit`. Left out, Tripo picks the count." }
+      # model_seed, as on fal/tripo-h3.5.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [3d, mesh, tripo, low-poly]
+
+  - id: fal/hyper3d-rodin-v2.5
+    provider: fal
+    media_type: model3d
+    display_name: Hyper3D Rodin Gen-2.5 (Fal)
+    description: >-
+      Deemos Rodin Gen-2.5 via Fal, from a prompt or from up to five images of
+      one object (the first makes the material), with a prompt to guide it.
+      Delivers the container you pick, of meshes up to two million triangles.
+    docs_url: https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5 (2026-12-23)
+    #   (Hyper3dRodinV25TextTo3dInput / Hyper3dRodinV25Input): prompt (at most
+    #   1024, "Optional for Image-to-3D mode"), image_urls ("Up to 5 images"),
+    #   geometry_file_format glb | usdz | fbx | obj | stl, material PBR |
+    #   Shaded | All (the default: two meshes, of which litegen would deliver
+    #   one) | None ("geometry only with no textures"), seed 0–65535, tier,
+    #   quality_mesh_option, texture_mode, hd_texture, texture_delight, TAPose,
+    #   enable_creative_mode, is_micro, bbox_condition. Left out: addons (an
+    #   object, {high_pack}, which adds $0.80 and multiplies a quad mesh's
+    #   faces 16 times, past what litegen reads), and what only the image
+    #   endpoint takes (use_original_alpha, preview_render). Output:
+    #   model_mesh, textures.
+    # @see https://docs.hyper3d.ai/en/api-specification/rodin-gen2-5 (2026-12-23)
+    #   "The first image is used for material generation"; an image's
+    #   direction is unknown unless labelled, and fal takes no labels, so
+    #   view-* references go front first, unlabelled.
+    # @see https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/llms.txt (2026-12-23), the
+    #   same on the text endpoint: "Your request will cost **$0.4** per
+    #   generation."
+    pricing: { base_cost_usd: 0.40 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        # geometry_file_format is a scalar: one container per job (see
+        # fal/hyper3d-rodin).
+        enum_values: [glb, usdz, fbx, obj, stl]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+      texture: { kind: bool, default: true, label: Textures, description: "Off sends `material: None`, geometry with no textures." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: "Off sends `material: Shaded`, textures with the light baked in." }
+      # "ranging from 0 to 65535".
+      seed: { kind: seed, min: 0, max: 65535 }
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 5 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-back-right: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [tier, quality_mesh_option, texture_mode, hd_texture, texture_delight, TAPose, enable_creative_mode, is_micro, bbox_condition]
+    extra_params:
+      # The same on both endpoints' schemas (above); bbox_condition (an object
+      # of width, height and length) stays untyped.
+      tier: { kind: string, enum_values: ["Gen-2.5-Minimum", "Gen-2.5-Extreme-Low", "Gen-2.5-Low", "Gen-2.5-Medium", "Gen-2.5-High", "Gen-2.5-Extreme-High"], default: "Gen-2.5-High" }
+      quality_mesh_option: { kind: string, enum_values: ["Auto", "4K Quad", "8K Quad", "18K Quad", "50K Quad", "100K Quad", "200K Quad", "2K Triangle", "20K Triangle", "50K Triangle", "150K Triangle", "500K Triangle", "1M Triangle", "2M Triangle"], default: "Auto" }
+      texture_mode: { kind: string, enum_values: ["legacy", "extreme-low", "low", "medium", "high"] }
+      hd_texture: { kind: bool, default: false }
+      texture_delight: { kind: bool, default: false }
+      TAPose: { kind: bool, default: false }
+      enable_creative_mode: { kind: bool, default: false }
+      # "Only effective with `tier="Gen-2.5-Extreme-High"`."
+      is_micro: { kind: bool, default: false }
+    tags: [3d, mesh, rodin, multiview]
+
+  - id: fal/hyper3d-rodin-v2.5-fast
+    provider: fal
+    media_type: model3d
+    display_name: Hyper3D Rodin Gen-2.5 Fast (Fal)
+    description: >-
+      Rodin Gen-2.5's fast mode via Fal, a quarter of its price: meshes of at
+      most 20,000 faces unless the Minimum tier picks its own 50,000, from a
+      prompt or up to five images of one object.
+    docs_url: https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/fast/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5/fast (2026-12-23)
+    #   (Hyper3dRodinV25TextTo3dFastInput / Hyper3dRodinV25FastInput): as
+    #   fal/hyper3d-rodin-v2.5 with three tiers (default
+    #   Gen-2.5-Extreme-Low), smaller meshes, no addons, and material
+    #   Shaded by default.
+    # @see https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/fast/llms.txt
+    #   (2026-12-23), the same on the text endpoint: "Your request will cost
+    #   **$0.1** per generation."
+    pricing: { base_cost_usd: 0.10 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb, usdz, fbx, obj, stl]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+      texture: { kind: bool, default: true, label: Textures, description: "Off sends `material: None`, geometry with no textures." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: "Off sends `material: Shaded`, textures with the light baked in." }
+      seed: { kind: seed, min: 0, max: 65535 }
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 5 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-back-right: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [tier, quality_mesh_option, texture_mode, hd_texture, texture_delight, TAPose, enable_creative_mode, bbox_condition]
+    extra_params:
+      # The same on both endpoints' schemas (above); bbox_condition (an object
+      # of width, height and length) stays untyped.
+      tier: { kind: string, enum_values: ["Gen-2.5-Minimum", "Gen-2.5-Extreme-Low", "Gen-2.5-Low"], default: "Gen-2.5-Extreme-Low" }
+      quality_mesh_option: { kind: string, enum_values: ["Auto", "1K Quad", "4K Quad", "8K Quad", "18K Quad", "20K Quad", "2K Triangle", "4K Triangle", "8K Triangle", "10K Triangle", "20K Triangle"], default: "Auto" }
+      texture_mode: { kind: string, enum_values: ["legacy", "extreme-low", "low", "medium", "high"] }
+      hd_texture: { kind: bool, default: false }
+      texture_delight: { kind: bool, default: false }
+      TAPose: { kind: bool, default: false }
+      enable_creative_mode: { kind: bool, default: false }
+    tags: [3d, mesh, rodin, multiview]
+
+  - id: fal/hyper3d-lowpoly
+    provider: fal
+    media_type: model3d
+    display_name: Hyper3D Low-Poly (Fal)
+    description: >-
+      Deemos's low-poly generator via Fal: a mesh of 200 to 10,000 faces from
+      a prompt or up to five images, each view named for it, in the container
+      you pick.
+    docs_url: https://fal.ai/models/hyper3d/lowpoly/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/lowpoly/text-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/lowpoly/image-to-3d (2026-12-23)
+    #   (LowpolyTextTo3dInput / LowpolyImageTo3dInput): prompt (at most 1024,
+    #   optional beside images), image_urls "One to five images of the object",
+    #   image_labels "F front, FL front-left, FR front-right, B back, BL
+    #   back-left, BR back-right, L left, R right, U top, D bottom, ? unknown",
+    #   mesh_mode Quad (default) | Raw ("Raw uses triangles") | NGon,
+    #   face_count 200–10000 (default 4000), geometry_file_format fbx | glb |
+    #   obj | stl | usdz, material PBR | Shaded (default) | Hybrid | All |
+    #   None, resolution "Basic gives 2K textures and High gives 4K textures",
+    #   texture_mode, uhd_texture. No seed. Left out: rigging, which returns a
+    #   second model and whose price fal does not state; NGon, which litegen's
+    #   topology does not name. Output: model_mesh, textures.
+    # @see https://fal.ai/models/hyper3d/lowpoly/image-to-3d/llms.txt (2026-12-23),
+    #   the same on the text endpoint: "Your request will cost $0.20 per
+    #   generation."
+    pricing: { base_cost_usd: 0.20 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        # geometry_file_format is a scalar: one container per job (see
+        # fal/hyper3d-rodin).
+        enum_values: [glb, usdz, fbx, obj, stl]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+      texture: { kind: bool, default: true, label: Textures, description: "Off sends `material: None`, geometry with no textures." }
+      pbr: { kind: bool, default: false, label: PBR materials, description: "Off sends `material: Shaded`, textures with the light baked in." }
+      topology: { kind: string, enum_values: [quad, triangle], default: quad, label: Topology, description: Sends `mesh_mode` Quad or Raw. A glb holds each quad as two triangles. }
+      target_polycount: { kind: int, min: 200, max: 10000, default: 4000, label: Target polycount, description: "Sends `face_count`, the faces of the chosen topology." }
+      texture_resolution: { kind: int, values: [2048, 4096], default: 2048, label: Texture resolution, description: "Each texture's size in pixels (`resolution` Basic or High); the extras uhd_texture and texture_mode extreme-high make larger ones." }
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 5 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-front-left: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-back-right: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-front-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_mode, uhd_texture]
+    extra_params:
+      # The same on both endpoints' schemas (above).
+      texture_mode: { kind: string, enum_values: ["extreme-low", "low", "medium", "high", "extreme-high", "legacy"], default: "medium" }
+      uhd_texture: { kind: bool, default: false }
+    tags: [3d, mesh, hyper3d, multiview, low-poly]
+
+  - id: fal/seed3d-v3
+    provider: fal
+    media_type: model3d
+    display_name: Seed3D 3.0 (Fal)
+    description: >-
+      ByteDance Seed3D 3.0 via Fal: a PBR-textured mesh of about 300,000 to
+      2.5 million faces from one image, or from a front view with up to five
+      more.
+    docs_url: https://fal.ai/models/bytedance/seed3d/v3/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seed3d/v3 (2026-12-23)
+    #   (Seed3dV3Input): image_url "Front view image of the object. JPEG, PNG,
+    #   WEBP, BMP, TIFF or GIF, 300-6000 px per side, aspect ratio 0.4-2.5,
+    #   under 30 MB", back_, left_, right_, top_ and bottom_image_url, texture
+    #   (default true), geometry_quality "low (about 300K faces), medium
+    #   (500K), high (1.5M), xhigh (2M) or ultra (2.5M)", geometry_detail
+    #   smooth | micro ("Only for high, xhigh and ultra geometry quality"),
+    #   output_format "glb, usdz, 3mf and stl are single files; obj, fbx and
+    #   usd are returned as a zip". No prompt, no seed. Left out:
+    #   texture_resolution, which stays at its default 4k (an 8K pair of PNGs
+    #   beside a high-quality mesh passes the 128 MiB litegen reads); stl,
+    #   which "requires texture false"; and face_count, which "Must be within
+    #   the range of the selected geometry quality tier" that fal does not
+    #   publish. Output: model_mesh.
+    # Whose left `left_image_url` means is not documented (unverified): litegen
+    # sends the subject's left side, yaw 90.
+    # @see https://fal.ai/models/bytedance/seed3d/v3/llms.txt (2026-12-23)
+    #   "Geometry costs **$0.168** (low), **$0.216** (medium), **$0.408**
+    #   (high), **$0.504** (xhigh) or **$2.184** (ultra); textures add
+    #   **$0.288** at 4K or **$0.432** at 8K."
+    #   medium $0.216 + 4K textures $0.288 = $0.504.
+    pricing:
+      base_cost_usd: 0.504
+      variable_pricing:
+        - { when: { extra.geometry_quality: low }, usd: 0.456 }
+        - { when: { extra.geometry_quality: high }, usd: 0.696 }
+        - { when: { extra.geometry_quality: xhigh }, usd: 0.792 }
+        - { when: { extra.geometry_quality: ultra }, usd: 2.472 }
+        - { when: { texture: false }, add_usd: -0.288 }
+    capabilities: { image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb, usdz, 3mf]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Seed3D's fbx comes as a zip, so litegen makes one from the glb.
+      texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.288 less." }
+    ref_inputs:
+      max_total: 6
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+        view-top: { required: false, min_count: 0, max_count: 1 }
+        view-bottom: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [geometry_quality, geometry_detail]
+    extra_params:
+      # From the endpoint's schema (above).
+      geometry_quality: { kind: string, enum_values: ["low", "medium", "high", "xhigh", "ultra"], default: "medium" }
+      geometry_detail: { kind: string, enum_values: ["smooth", "micro"] }
+    tags: [3d, mesh, seed3d, multiview]
+
+  - id: fal/trellis-2
+    provider: fal
+    media_type: model3d
+    display_name: TRELLIS.2 (Fal)
+    description: >-
+      Microsoft TRELLIS.2 via Fal: a PBR-textured mesh of about 500,000
+      triangles from one image. GLB out; litegen derives the other containers.
+    docs_url: https://fal.ai/models/fal-ai/trellis-2/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis-2 (2026-12-23)
+    #   (Trellis2Input): image_url (REQUIRED), seed, resolution 512 | 1024 |
+    #   1536 (default 1024), decimation_target 5000–2000000 (default 500000),
+    #   texture_size 1024 | 2048 | 4096 (default 2048), remesh (default true),
+    #   guidance strengths and sampling steps for three stages, and 18 finer
+    #   sampling and UV settings left out here. No prompt. Output: model_glb,
+    #   which requires EXT_texture_webp (litegen writes the textures as PNG).
+    #   decimation_target is a "Target number of vertices" by its description,
+    #   so it stays an extra rather than target_polycount.
+    # @see https://fal.ai/models/fal-ai/trellis-2/llms.txt (2026-12-23) "Your
+    #   request will cost **$0.25** for 512p resolution, **$0.30** for 1024p
+    #   resolution and **$0.35** for 1536p resolution."
+    pricing:
+      base_cost_usd: 0.30
+      variable_pricing:
+        - { when: { extra.resolution: 512 }, usd: 0.25 }
+        - { when: { extra.resolution: 1536 }, usd: 0.35 }
+    capabilities: { image_to_3d: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: TRELLIS.2 emits glb; litegen derives the other containers.
+      texture_resolution: { kind: int, values: [1024, 2048, 4096], default: 2048, label: Texture resolution, description: Each baked texture's size in pixels (`texture_size`). }
+      # An unbounded integer in the schema; u32 is the range every other fal
+      # endpoint documents.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [resolution, decimation_target, remesh, ss_guidance_strength, ss_sampling_steps, shape_slat_guidance_strength, shape_slat_sampling_steps, tex_slat_guidance_strength, tex_slat_sampling_steps]
+    extra_params:
+      # From the endpoint's schema (above).
+      resolution: { kind: int, values: [512, 1024, 1536], default: 1024 }
+      decimation_target: { kind: int, min: 5000, max: 2000000, default: 500000 }
+      remesh: { kind: bool, default: true }
+      ss_guidance_strength: { kind: float, min: 0, max: 10, default: 7.5 }
+      ss_sampling_steps: { kind: int, min: 1, max: 50, default: 12 }
+      shape_slat_guidance_strength: { kind: float, min: 0, max: 10, default: 7.5 }
+      shape_slat_sampling_steps: { kind: int, min: 1, max: 50, default: 12 }
+      tex_slat_guidance_strength: { kind: float, min: 0, max: 10, default: 1 }
+      tex_slat_sampling_steps: { kind: int, min: 1, max: 50, default: 12 }
+    tags: [3d, mesh, trellis]
+
+  - id: fal/hi3d-v3
+    provider: fal
+    media_type: model3d
+    display_name: Hi3D 3.0 (Fal)
+    description: >-
+      Hitem3D's Hi3D 3.0 via Fal: a high-resolution PBR-textured mesh from one
+      image, or from a front view with a back, left or right one, in the
+      container you pick.
+    docs_url: https://fal.ai/models/hitem3d/hi3d/v3.0/image-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/v3.0/image-to-3d (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/v3.0/multi-view-to-3d (2026-12-23)
+    #   (Hi3dV30ImageTo3dInput / Hi3dV30MultiViewTo3dInput): image_url, or
+    #   front_, back_, left_ and right_image_url ("PNG/JPEG/WebP, up to 20MB");
+    #   resolution 2048quality (default) | 2048master; face_count
+    #   100000–5000000 ("The partner recommends 2,000,000 for 2048quality and
+    #   5,000,000 for 2048master"); enable_texture and enable_pbr (default
+    #   true; PBR "Only supported (and billed) … when enable_texture is
+    #   true"); export_format glb | obj | stl | fbx | usdz | 3mf; shading
+    #   (de-shading strength); remove_background. No prompt, no seed. Left
+    #   out: resolution 2048flash, which has no published price and is on the
+    #   image endpoint only. Output: model_mesh. Whose left `left_image_url`
+    #   means is not documented (unverified): litegen sends the subject's left
+    #   side, yaw 90.
+    # @see https://fal.ai/models/hitem3d/hi3d/v3.0/image-to-3d/llms.txt
+    #   (2026-12-23), the same on the multi-view endpoint: "Your request is
+    #   billed at **$0.02** per credit. Total cost is a sum of geometry,
+    #   texture, and PBR credits, where geometry credits scale with resolution,
+    #   texture is fixed at 10 credits, and PBR is fixed at 5 credits. On v3.0,
+    #   your request will cost **$2.10** (2048³quality) or **$9.10**
+    #   (2048³master)." Those totals are the default request's, textured with
+    #   PBR; without PBR it is 5 credits ($0.10) less, untextured 15 ($0.30).
+    pricing:
+      base_cost_usd: 2.10
+      variable_pricing:
+        - { when: { extra.resolution: 2048master }, usd: 9.10 }
+        - { when: { texture: true, pbr: false }, add_usd: -0.10 }
+        - { when: { texture: false }, add_usd: -0.30 }
+    capabilities: { image_to_3d: true, multiview_to_3d: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_formats:
+        kind: string_array
+        # export_format is a scalar: one container per job.
+        enum_values: [glb, obj, stl, fbx, usdz, 3mf]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+      texture: { kind: bool, default: true, label: Textures, description: "Sends `enable_texture`. Off makes the mesh alone, for $0.30 less." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: "Sends `enable_pbr`. Off costs $0.10 less." }
+      target_polycount:
+        kind: int
+        min: 100000
+        # Hi3D takes 5,000,000; litegen reads 4,000,000 triangles at most.
+        max: 3000000
+        default: 2000000
+        label: Target polycount
+        description: Sends `face_count`. Hi3D recommends 2,000,000 for its default resolution.
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [resolution, shading, remove_background]
+    extra_params:
+      # The same on both endpoints' schemas (above).
+      resolution: { kind: string, enum_values: ["2048quality", "2048master"], default: "2048quality" }
+      shading: { kind: float, min: 0, max: 1, default: 0.5 }
+      remove_background: { kind: bool, default: true }
+    tags: [3d, mesh, hi3d, multiview]
+
+  - id: fal/idol-max
+    provider: fal
+    media_type: model3d
+    display_name: Idol Max (Fal)
+    description: >-
+      Sperid Labs' Idol Max via Fal: a game-ready mesh of 30,000 triangles
+      with a base colour and a normal map, from one image.
+    docs_url: https://fal.ai/models/speridlabs/idol/max/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=speridlabs/idol/max (2026-12-23)
+    #   (IdolMaxInput / IdolMaxOutput): image_url (REQUIRED), seed,
+    #   guidance_scale, num_inference_steps, image_type synthetic | real,
+    #   mesh_resolution, enable_pbr (default false: "Add roughness and metallic
+    #   maps"), enable_usdz, num_gaussians, rig and animations. litegen
+    #   delivers game_glb ("30k triangles, UVs, base color and normal map at
+    #   2048 px"), not model_glb, the raw vertex-coloured mesh behind it. Left
+    #   out: rig, billed only when it succeeds, which a quote cannot say;
+    #   enable_usdz, as litegen derives the same usdz.
+    # @see https://fal.ai/models/speridlabs/idol/max/llms.txt (2026-12-23) "Your
+    #   request will cost **$0.20** per generation. Enabling PBR materials
+    #   (`enable_pbr`) adds **$0.10**"
+    pricing:
+      base_cost_usd: 0.20
+      variable_pricing:
+        - { when: { pbr: true }, add_usd: 0.10 }
+    capabilities: { image_to_3d: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Idol emits glb; litegen derives the other containers.
+      pbr: { kind: bool, default: false, label: PBR materials, description: "Adds roughness and metallic maps (`enable_pbr`), for $0.10 and up to two minutes more." }
+      # An unbounded integer in the schema; u32 is the range every other fal
+      # endpoint documents.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [guidance_scale, num_inference_steps, image_type, mesh_resolution]
+    extra_params:
+      # From the endpoint's schema (above).
+      guidance_scale: { kind: float, min: 0, max: 10, default: 3 }
+      num_inference_steps: { kind: int, min: 1, max: 50, default: 50 }
+      image_type: { kind: string, enum_values: ["synthetic", "real"], default: "synthetic" }
+      mesh_resolution: { kind: int, values: [128, 256, 512, 768, 1024, 1536], default: 1024 }
+    tags: [3d, mesh, idol, low-poly]
+
+  - id: fal/idol-max-turbo
+    provider: fal
+    media_type: model3d
+    display_name: Idol Max Turbo (Fal)
+    description: >-
+      Idol Max's faster half-price mode via Fal: the same game-ready mesh of
+      30,000 triangles from one image, its base colour projected instead of
+      repainted.
+    docs_url: https://fal.ai/models/speridlabs/idol/max/turbo/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=speridlabs/idol/max/turbo (2026-12-23)
+    #   (IdolMaxTurboInput / IdolMaxTurboOutput): the fields of fal/idol-max. "On
+    #   /max the base color is repainted from the image; on /max/turbo it is
+    #   projected from the splat."
+    # @see https://fal.ai/models/speridlabs/idol/max/turbo/llms.txt (2026-12-23)
+    #   "Your request will cost **$0.10** per generation. Enabling PBR
+    #   materials (`enable_pbr`) adds **$0.10**"
+    pricing:
+      base_cost_usd: 0.10
+      variable_pricing:
+        - { when: { pbr: true }, add_usd: 0.10 }
+    capabilities: { image_to_3d: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Idol emits glb; litegen derives the other containers.
+      pbr: { kind: bool, default: false, label: PBR materials, description: "Adds roughness and metallic maps (`enable_pbr`), for $0.10 and up to two minutes more." }
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [guidance_scale, num_inference_steps, image_type, mesh_resolution]
+    extra_params:
+      # From the endpoint's schema (above).
+      guidance_scale: { kind: float, min: 0, max: 10, default: 3 }
+      num_inference_steps: { kind: int, min: 1, max: 50, default: 50 }
+      image_type: { kind: string, enum_values: ["synthetic", "real"], default: "synthetic" }
+      mesh_resolution: { kind: int, values: [128, 256, 512, 768, 1024, 1536], default: 1024 }
+    tags: [3d, mesh, idol, low-poly]
+
   # ─── 3D operations (PixelGenie 3D doc §3A, §3B) ────────────────────────────
   - id: fal/meshy-rig
     provider: fal
@@ -2287,9 +4401,8 @@ models:
     #   forwards: "100 MB as a data URI"; "The model can have at most 380,000
     #   triangles (a quad counts as 2), and a model with more returns `400`."
     #   (max_faces below stays at 320,000, the limit Meshy published before;
-    #   a test pins it); "Rigging isn't suitable for these models: -
-    #   Untextured meshes - Non-humanoid assets - Humanoid assets with an
-    #   unclear limb and body structure".
+    #   a test pins it). fal's own schema: "The model must be a humanoid
+    #   character with clearly defined limbs."
     # @see https://fal.ai/models/fal-ai/meshy/rigging (2026-11-09)
     #   "$0.20 per request. +$0.12 when enable_animation=true".
     pricing: { base_cost_usd: 0.20 }
@@ -2340,28 +4453,499 @@ models:
     extra_allowlist: []
     tags: [3d, rig, meshy, 3d-operation]
 
+  # FLUX 3.1 Image on fal and its fast mode ("the fast mode of Black Forest
+  # Labs' newest image model, at a lower price for high-volume work"), each a
+  # text-to-image endpoint and its /edit-image twin, which the adapter calls when
+  # images are attached (image_urls, at most 10; "Each must be at least 256
+  # pixels per dimension"). They take prompt, resolution, aspect_ratio,
+  # bounding_boxes, output_format, safety_tolerance (0-4, default 2) and
+  # enable_prompt_expansion (default false); no seed and no size.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/text-to-image (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/edit-image (2026-12-23)
+  # @see https://fal.ai/models/blackforestlabs/flux-3.1/fast/text-to-image/llms.txt (2026-12-23)
+  - id: fal/flux-3.1-image
+    provider: fal
+    media_type: image
+    display_name: FLUX 3.1 Image (fal)
+    description: Black Forest Labs FLUX 3.1 Image on fal — text-to-image with layout boxes, or edits from up to 10 images, at 1K, 2K or 4K.
+    docs_url: https://fal.ai/models/blackforestlabs/flux-3.1/text-to-image/api
+    # "Your request will cost $0.03 at 1K, $0.06 at 2K, and $0.28 at 4K per
+    # image", generations and edits alike: "aspect ratio and the number of
+    # reference images (up to 10) do not change it".
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/text-to-image/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/edit-image/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.03
+      variable_pricing:
+        - { when: { resolution: 2K }, usd: 0.06 }
+        - { when: { resolution: 4K }, usd: 0.28 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      # Sent as 1k, 2k, 4k (default 1k).
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
+      # Unset is fal's auto, which follows the first image on an edit.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2"]
+      output_format: { kind: string, enum_values: [jpeg, png], default: jpeg }
+      # Sent as bounding_boxes, as on fal/flux-3-image below.
+      layout:
+        kind: layout
+        kinds: [object, text]
+        max_items: 32
+        label: Layout
+        description: Objects and lines of text to place, as fractions of the canvas.
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [safety_tolerance, enable_prompt_expansion]
+    extra_params:
+      # From the comment above (safety_tolerance 0-4, an integer).
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+      enable_prompt_expansion: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image]
+
+  # The same pair under …/flux-3.1/fast, with the same fields.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/text-to-image (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/edit-image (2026-12-23)
+  - id: fal/flux-3.1-image-fast
+    provider: fal
+    media_type: image
+    display_name: FLUX 3.1 Image Fast (fal)
+    description: The fast, lower-priced mode of FLUX 3.1 Image on fal — text-to-image with layout boxes, or edits from up to 10 images, at 1K, 2K or 4K.
+    docs_url: https://fal.ai/models/blackforestlabs/flux-3.1/fast/text-to-image/api
+    # "Your request will cost $0.015 at 1K, $0.04 at 2K, and $0.11 at 4K per
+    # image", generations and edits alike.
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/fast/text-to-image/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3.1/fast/edit-image/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.015
+      variable_pricing:
+        - { when: { resolution: 2K }, usd: 0.04 }
+        - { when: { resolution: 4K }, usd: 0.11 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    params:
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2"]
+      output_format: { kind: string, enum_values: [jpeg, png], default: jpeg }
+      layout:
+        kind: layout
+        kinds: [object, text]
+        max_items: 32
+        label: Layout
+        description: Objects and lines of text to place, as fractions of the canvas.
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [safety_tolerance, enable_prompt_expansion]
+    extra_params:
+      # As on fal/flux-3.1-image.
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+      enable_prompt_expansion: { kind: bool, default: false }
+    tags: [text-to-image, image-to-image, fast]
+
+  - id: fal/hyper3d-rig
+    provider: fal
+    media_type: model3d
+    task: rig
+    native_orientation:
+      up: source
+      front: source
+      evidence: "fal's schema for hyper3d/rigging: \"Rigging centers and uniformly scales the model, but does not automatically rotate it to face forward.\""
+    display_name: Hyper3D Auto Rig (Fal)
+    description: >-
+      Deemos's auto-rigger via Fal: a skeleton for a person, a four-legged
+      animal, a bird, a dragon or a kaiju, picked from a render of the model
+      unless you name one. The model must face +Z. litegen sends no
+      animation.
+    docs_url: https://fal.ai/models/hyper3d/rigging/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/rigging (2026-12-23)
+    #   (RiggingInput / RiggingOutput): model_url "URL of a self-contained mesh
+    #   with embedded resources: OBJ, GLB, STL, FBX, USD, USDA, USDZ, or
+    #   USDC", "+Y up and +Z forward"; bone_template auto (default) | human |
+    #   quadruped | bird | dragon | kaiju | custom; skinning_method shell |
+    #   core; geometry_file_format "Choose one output format for the rigged
+    #   mesh: GLB, FBX, or USDZ". Left out: a custom skeleton (hierarchy,
+    #   skeleton_description) and stock animations (animation_presets,
+    #   animation_urls), which need ids or files litegen's animate task does
+    #   not name yet. Output: model_mesh, in the format chosen.
+    # @see https://fal.ai/models/hyper3d/rigging/llms.txt (2026-12-23) "Your
+    #   request will cost $0.2 per request."
+    pricing: { base_cost_usd: 0.20 }
+    capabilities: {}
+    prompt: { required: false, max_length: 0 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        # litegen's own bound for a file sent inline: fal states none.
+        max_bytes: 100000000
+        label: Source mesh
+        description: The model to rig, facing +Z, sent to fal inline (at most 100 MB).
+      skeleton:
+        kind: string
+        enum_values: [humanoid, quadruped, avian]
+        label: Skeleton
+        description: "The skeleton to rig with (`bone_template` human, quadruped or bird). Omitted, Hyper3D picks one, a dragon or a kaiju too."
+      output_formats:
+        kind: string_array
+        enum_values: [glb, fbx, usdz]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Hyper3D exports the one container it is asked for; litegen derives the rest.
+    extra_allowlist: [skinning_method]
+    extra_params:
+      # "shell favors smooth weights on the visible mesh for general use; core
+      # concentrates influences around the structure for precise humanoid joints."
+      skinning_method: { kind: string, enum_values: ["shell", "core"], default: "shell" }
+    tags: [3d, rig, hyper3d, 3d-operation]
+
+  # ─── Retexture (3D doc §3F: task texture) ──────────────────────────────────
+  # A mesh goes in, and comes back painted from a prompt or a `style` image.
+  - id: fal/meshy-v7-retexture
+    provider: fal
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: in fal's own sample every source vertex sits on a vertex of the result, centred and scaled but not turned (compared 2026-12-23)
+    display_name: Meshy 7 Retexture (Fal)
+    description: >-
+      Paints a mesh with Meshy 7 via Fal, from a prompt or a style image (one
+      or the other), with PBR maps and textures up to 8K. The mesh comes back
+      centred and two units across; `height_m` sets its size.
+    docs_url: https://fal.ai/models/meshy/v7/retexture/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7/retexture (2026-12-23)
+    #   (V7RetextureInput / V7RetextureOutput): model_url (glb, gltf, obj, fbx
+    #   or stl, by URL or data URI), text_style_prompt (at most 800) or
+    #   image_style_url: "If both are provided, image_style_url takes
+    #   precedence", so litegen refuses both; enable_pbr (default false),
+    #   texture_resolution 2k | 4k | 8k, enable_original_uv (default true).
+    #   Output: model_glb, model_urls.
+    # @see https://docs.meshy.ai/api/v2/retexture.md (2026-12-23): "100 MB as a
+    #   data URI". litegen takes 60 MB, so the mesh and its 8K maps (about 68
+    #   MB in Meshy's samples) stay within the 128 MiB it reads.
+    # @see https://fal.ai/models/meshy/v7/retexture/llms.txt (2026-12-23) "Your
+    #   request will cost **$0.30** per retextured model at 2K or 4K
+    #   resolution, or **$0.45** at 8K resolution. PBR maps are included at no
+    #   extra cost."
+    pricing:
+      base_cost_usd: 0.30
+      variable_pricing:
+        - { when: { texture_resolution: 8192 }, usd: 0.45 }
+    capabilities: {}
+    prompt: { required: false, max_length: 800 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        max_bytes: 60000000
+        label: Source mesh
+        description: The mesh to paint, sent to fal inline (at most 60 MB). Anything litegen reads is converted to glb.
+      pbr: { kind: bool, default: false, label: PBR maps, description: "Metallic, roughness and normal maps besides the base colour. No extra charge." }
+      texture_resolution:
+        kind: int
+        values: [2048, 4096, 8192]
+        default: 2048
+        label: Texture resolution
+        description: The base colour map's size in pixels. 8192 costs $0.15 more.
+      keep_uvs: { kind: bool, default: true, label: Keep UVs, description: Paint the source's own UV layout (`enable_original_uv`) rather than a new one. }
+      output_formats:
+        kind: string_array
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container, in `model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.
+    ref_inputs:
+      max_total: 1
+      default_role: style
+      provider_format: { form: url }
+      roles:
+        style: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: []
+    tags: [3d, texture, meshy, 3d-operation]
+
+  - id: fal/meshy-n1-retexture
+    provider: fal
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: in fal's own sample every source vertex sits on a vertex of the result, centred and scaled but not turned (compared 2026-12-23)
+    display_name: Meshy N1 Retexture (Fal)
+    description: >-
+      Paints a mesh with Meshy N1 via Fal from one to four style images, the
+      front view first: a clean 2K base colour with few seams, no PBR maps and
+      no prompt. The mesh comes back centred and two units across; `height_m`
+      sets its size.
+    docs_url: https://fal.ai/models/meshy/n1/retexture/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/n1/retexture (2026-12-23)
+    #   (N1RetextureInput / N1RetextureOutput): model_url, image_style_url
+    #   ("Single reference image, treated as the front view") or
+    #   multiview_image_urls ("1 to 4 reference views of the target texture
+    #   (first is the front view, order of the rest is irrelevant)"),
+    #   enable_original_uv (default true). Output: model_glb, model_urls.
+    # @see https://docs.meshy.ai/api/v2/retexture.md (2026-12-23): "100 MB as a
+    #   data URI".
+    # @see https://fal.ai/models/meshy/n1/retexture/llms.txt (2026-12-23) "Your
+    #   request will cost **$0.30** per retextured model."
+    pricing: { base_cost_usd: 0.30 }
+    capabilities: {}
+    prompt: { required: false, max_length: 0 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        max_bytes: 100000000
+        label: Source mesh
+        description: The mesh to paint, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.
+      keep_uvs: { kind: bool, default: true, label: Keep UVs, description: Paint the source's own UV layout (`enable_original_uv`) rather than a new one. }
+      output_formats:
+        kind: string_array
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container, in `model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.
+    ref_inputs:
+      max_total: 4
+      default_role: style
+      provider_format: { form: url }
+      roles:
+        style: { required: true, min_count: 1, max_count: 4 }
+    extra_allowlist: []
+    tags: [3d, texture, meshy, 3d-operation]
+
+  - id: fal/meshy-v6-lite-retexture
+    provider: fal
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: in fal's own sample every source vertex sits on a vertex of the result, centred and scaled but not turned (compared 2026-12-23)
+    display_name: Meshy 6 Lite Retexture (Fal)
+    description: >-
+      Paints a mesh with Meshy 6 Lite via Fal, from a prompt or a style image
+      (one or the other), at 2K with PBR maps. The mesh comes back centred and
+      two units across; `height_m` sets its size.
+    docs_url: https://fal.ai/models/meshy/v6-lite/retexture/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v6-lite/retexture (2026-12-23)
+    #   (V6LiteRetextureInput / V6LiteRetextureOutput): the fields of
+    #   fal/meshy-v7-retexture; texture_resolution "4k and 8k require Meshy 6
+    #   or 7", so 2k alone.
+    # @see https://docs.meshy.ai/api/deprecations.md (2026-12-23) "`meshy-6-lite`
+    #   is a separate model, and this retirement doesn't affect it."
+    # @see https://fal.ai/models/meshy/v6-lite/retexture/llms.txt (2026-12-23)
+    #   "Your request will cost **$0.30** per retextured model. PBR maps are
+    #   included at no extra cost."
+    pricing: { base_cost_usd: 0.30 }
+    capabilities: {}
+    prompt: { required: false, max_length: 800 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        max_bytes: 100000000
+        label: Source mesh
+        description: The mesh to paint, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.
+      pbr: { kind: bool, default: false, label: PBR maps, description: "Metallic, roughness and normal maps besides the base colour. No extra charge." }
+      texture_resolution: { kind: int, values: [2048], default: 2048, label: Texture resolution, description: The base colour map's size in pixels; this model makes 2K only. }
+      keep_uvs: { kind: bool, default: true, label: Keep UVs, description: Paint the source's own UV layout (`enable_original_uv`) rather than a new one. }
+      output_formats:
+        kind: string_array
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container, in `model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: Meshy returns all five; litegen downloads its glb, and its own fbx or usdz when one is promised, and derives the rest.
+    ref_inputs:
+      max_total: 1
+      default_role: style
+      provider_format: { form: url }
+      roles:
+        style: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: []
+    tags: [3d, texture, meshy, 3d-operation]
+
+  - id: fal/seed3d-v3-texture
+    provider: fal
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: in fal's own sample the result's vertices are the source's, neither moved, scaled nor turned (compared 2026-12-23)
+    display_name: Seed3D 3.0 Texture (Fal)
+    description: >-
+      Paints a mesh with ByteDance Seed3D 3.0 via Fal from one style image of
+      its front: 4K PBR maps, the geometry left as it is.
+    docs_url: https://fal.ai/models/bytedance/seed3d/v3/texture/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seed3d/v3/texture (2026-12-23)
+    #   (Seed3dV3TextureInput / Seed3dV3TextureOutput): mesh_url (REQUIRED)
+    #   "Untextured GLB model of the object to texture … Under 100 MB",
+    #   image_url (REQUIRED) "Front view image of the object", preserve_uv
+    #   (default false: "A new layout is generated when this is false or the
+    #   model has no valid UVs"), texture_resolution 4k | 8k, output_format as
+    #   fal/seed3d-v3. No prompt, no seed. Left out: 8k, whose maps beside a
+    #   large mesh pass the 128 MiB litegen reads, and the other five views,
+    #   which litegen's texture task has no roles for. Output: model_mesh.
+    # @see https://fal.ai/models/bytedance/seed3d/v3/texture/llms.txt (2026-12-23)
+    #   "Texturing a mesh uses about 24,000 tokens at 4K (**$0.288**) or 36,000
+    #   tokens at 8K (**$0.432**)."
+    pricing: { base_cost_usd: 0.288 }
+    capabilities: {}
+    prompt: { required: false, max_length: 0 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        max_bytes: 100000000
+        label: Source mesh
+        description: The mesh to paint, sent to fal inline (under 100 MB). Anything litegen reads is converted to glb.
+      texture_resolution: { kind: int, values: [4096], default: 4096, label: Texture resolution, description: Each map's size in pixels; litegen offers 4K only. }
+      keep_uvs: { kind: bool, default: false, label: Keep UVs, description: Paint the source's own UV layout (`preserve_uv`) rather than a new one. }
+      output_formats:
+        kind: string_array
+        enum_values: [glb, usdz, 3mf]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Seed3D's fbx comes as a zip, so litegen makes one from the glb.
+    ref_inputs:
+      max_total: 1
+      default_role: style
+      provider_format: { form: url }
+      roles:
+        style: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [3d, texture, seed3d, 3d-operation]
+
+  - id: fal/trellis-2-retexture
+    provider: fal
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: "Microsoft's texturing pipeline turns the source Z-up to paint it and back again before it returns it (github.com/microsoft/TRELLIS.2, trellis2/pipelines/trellis2_texturing.py, read 2026-12-23)"
+    display_name: TRELLIS.2 Retexture (Fal)
+    description: >-
+      Paints a mesh with Microsoft TRELLIS.2 via Fal from one style image: PBR
+      maps on a new UV layout. The mesh comes back centred and one unit
+      across; `height_m` sets its size.
+    docs_url: https://fal.ai/models/fal-ai/trellis-2/retexture/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis-2/retexture (2026-12-23)
+    #   (Trellis2RetextureInput / Trellis2RetextureOutput): mesh_url (REQUIRED)
+    #   "URL of the untextured 3D mesh to retexture. Supports GLB, OBJ, PLY,
+    #   and STL formats.", image_url (REQUIRED), seed, resolution 512 | 1024
+    #   (default 1024), texture_size 1024 | 2048 | 4096 (default 2048),
+    #   tex_slat_* sampler settings. No prompt. Output: model_glb.
+    # @see https://fal.ai/models/fal-ai/trellis-2/retexture/llms.txt (2026-12-23)
+    #   "Your request will cost **$0.20** for 512p resolution, **$0.24** for
+    #   1024p resolution and above."
+    pricing:
+      base_cost_usd: 0.24
+      variable_pricing:
+        - { when: { extra.resolution: 512 }, usd: 0.20 }
+    capabilities: {}
+    prompt: { required: false, max_length: 0 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        # litegen's own bound for a file sent inline: fal states none.
+        max_bytes: 100000000
+        label: Source mesh
+        description: The mesh to paint, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.
+      texture_resolution: { kind: int, values: [1024, 2048, 4096], default: 2048, label: Texture resolution, description: Each baked texture's size in pixels (`texture_size`). }
+      # An unbounded integer in the schema; u32 is the range every other fal
+      # endpoint documents.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: TRELLIS.2 emits glb; litegen derives the other containers.
+    ref_inputs:
+      max_total: 1
+      default_role: style
+      provider_format: { form: url }
+      roles:
+        style: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: [resolution, tex_slat_guidance_strength, tex_slat_sampling_steps]
+    extra_params:
+      # From the endpoint's schema (above).
+      resolution: { kind: int, values: [512, 1024], default: 1024 }
+      tex_slat_guidance_strength: { kind: float, min: 0, max: 10, default: 1 }
+      tex_slat_sampling_steps: { kind: int, min: 1, max: 50, default: 12 }
+    tags: [3d, texture, trellis, 3d-operation]
+
   # FLUX 3 on fal, carried as fal routes beside bfl/flux-3-* and
   # replicate/flux-3-image (the user, 2026-11-04: "like how litellm can still
   # use openrouter"). Each model is two endpoints: text-to-image, and its
   # /edit-image twin, which the adapter calls when images are attached
   # ("image_urls … maxItems 10").
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-image (2026-11-04)
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/edit-image (2026-11-04)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-image (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/edit-image (2026-12-23)
   - id: fal/flux-3-image
     provider: fal
     media_type: image
     display_name: FLUX 3 Image (fal)
-    description: Black Forest Labs FLUX 3 Image on fal — text-to-image, or edits from up to 10 images, at 1K.
+    description: Black Forest Labs FLUX 3 Image on fal — text-to-image with layout boxes, or edits from up to 10 images, from 768 px square to 2K.
     docs_url: https://fal.ai/models/blackforestlabs/flux-3/text-to-image/api
-    # "Image pricing varies by resolution. A 1K (1 MP) image costs $0.048." — fal
-    # prices no other tier, so only 1K is offered.
-    # @see https://fal.ai/models/blackforestlabs/flux-3/text-to-image/llms.txt (2026-11-04)
-    pricing: { base_cost_usd: 0.048 }
+    # "Your request will cost $0.041 at 768×768, $0.048 at 1K, $0.07 at 1.5K,
+    # $0.10 at 2K, and $0.607 at 4K per image", generations and edits alike:
+    # "aspect ratio and the number of reference images (up to 10) do not change
+    # it". 4K isn't offered (below).
+    # @see https://fal.ai/models/blackforestlabs/flux-3/text-to-image/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3/edit-image/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.048
+      variable_pricing:
+        - { when: { resolution: 0.75K }, usd: 0.041 }
+        - { when: { resolution: 1.5K }, usd: 0.07 }
+        - { when: { resolution: 2K }, usd: 0.10 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true }
     params:
-      # "resolution … 768sq, 1k, 1.5k, 2k, 4k (default 1k)": 1k, the priced one.
-      resolution: { kind: string, enum_values: ["1K"], default: "1K" }
+      # resolution is 768sq, 1k, 1.5k, 2k or 4k (default 1k). "4k can take
+      # several minutes": litegen waits on fal's synchronous call, 120 s unless
+      # the operator allows more, and a call it gives up on is still billed, so
+      # the row stops at 2k.
+      resolution: { kind: string, enum_values: ["0.75K", "1K", "1.5K", "2K"], default: "1K" }
+      # Sent as bounding_boxes: at most 32, each described in at most 500
+      # characters, as fractions of the image; the adapter names each one in
+      # the prompt by its label. Text-to-image only (an edit's boxes need a
+      # source box in each image).
+      layout:
+        kind: layout
+        kinds: [object, text]
+        max_items: 32
+        label: Layout
+        description: Objects and lines of text to place, as fractions of the canvas.
       # "aspect_ratio … auto, 21:9, 2:1, 16:9, 3:2, 7:5, 4:3, 5:4, 1:1, 4:5, 3:4, 5:7,
       # 2:3, 9:16, 1:2" (unset is auto).
       aspect_ratio:
@@ -2394,10 +4978,10 @@ models:
     description: Black Forest Labs FLUX 3 Klein on fal — fast text-to-image, or edits from up to 10 images, 256 to 4096 px.
     docs_url: https://fal.ai/models/blackforestlabs/flux-3/klein/text-to-image/api
     # "Pricing per output image is $0.008 at 768 × 768, $0.009 at 1K, $0.011 at 1.5K,
-    # $0.014 at 2K, and $0.036 at 4K. The same planned rates apply to generation and
+    # $0.014 at 2K, and $0.036 at 4K. The same rates apply to generation and
     # editing" — by output pixels, the bands bfl/flux-3-image-klein uses; the
     # default square_hd (1024²) is $0.009.
-    # @see https://fal.ai/models/blackforestlabs/flux-3/klein/text-to-image/llms.txt (2026-11-04)
+    # @see https://fal.ai/models/blackforestlabs/flux-3/klein/text-to-image/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.009
       variable_pricing:
@@ -2420,15 +5004,20 @@ models:
         max_pixels: 16777216
       seed: { kind: seed, min: 0, max: 4294967295 }
       output_format: { kind: string, enum_values: [png, jpeg, webp], default: png }
+      # bounding_boxes, as on fal/flux-3-image.
+      layout:
+        kind: layout
+        kinds: [object, text]
+        max_items: 32
+        label: Layout
+        description: Objects and lines of text to place, as fractions of the canvas.
     ref_inputs:
       max_total: 10
       default_role: init
       provider_format: { form: url }
       roles:
         init: { required: false, min_count: 0, max_count: 10 }
-    # enable_prompt_expansion (default true). Not bounding_boxes (litegen's
-    # layout maps to BFL's in-prompt boxes, not this field) nor
-    # enable_safety_checker.
+    # enable_prompt_expansion (default true). Not enable_safety_checker.
     extra_allowlist: [enable_prompt_expansion]
     extra_params:
       # From the comment above.
@@ -2448,23 +5037,24 @@ models:
     provider: fal
     media_type: image
     display_name: FLUX 3 Image Klein Base (fal)
-    description: Black Forest Labs FLUX 3 Klein base (undistilled) on fal — text-to-image, or edits from up to 10 images, up to 4.2 megapixels.
+    description: Black Forest Labs FLUX 3 Klein base (undistilled) on fal — text-to-image, or edits from up to 10 images, 256 to 4096 px.
     docs_url: https://fal.ai/models/blackforestlabs/flux-3/klein/base/text-to-image/lora/api
-    # "Your request will cost $0.035 per megapixel of output … Billed per output
-    # image by size: up to 1024x1024 counts as 1 megapixel, 2048x2048 as 1.56":
-    # $0.035 up to 1 MP (the default square_hd is 1024²), and 1.56 × $0.035 =
-    # $0.0546 above it. fal gives no price past 2048², so the row stops at
-    # 4,194,304 pixels. Both sentences still stand on 2026-11-16, and neither
-    # prices a size between 1 MP and 2048², so the $0.0546 band is inferred (the
-    # plain per-megapixel reading makes 2048² about $0.147). An edit with no
-    # size takes its reference's size ("scaled to at most 4 megapixels"), which
-    # the row bills as 1 MP.
-    # @see https://fal.ai/models/blackforestlabs/flux-3/klein/base/text-to-image/lora/llms.txt (2026-11-16)
-    # @see https://fal.ai/models/blackforestlabs/flux-3/klein/base/edit-image/lora/llms.txt (2026-11-16)
+    # "Pricing per output image is $0.0311 at 768 × 768, $0.035 at 1K, $0.0428
+    # at 1.5K, $0.0544 at 2K, and $0.14 at 4K. The same rates apply to
+    # generation and editing" — by output pixels, the bands of the distilled
+    # Klein above; the default square_hd (1024²) is $0.035. An edit with no size
+    # takes its reference's size ("scaled to at most 4 megapixels"), which the
+    # row bills as 1K.
+    # @see https://fal.ai/models/blackforestlabs/flux-3/klein/base/text-to-image/lora/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/blackforestlabs/flux-3/klein/base/edit-image/lora/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.035
       variable_pricing:
-        - { when: { size: '*', megapixels: { gt: 1.048576 } }, usd: 0.0546 }
+        - { when: { size: '*', megapixels: { lte: 0.589824 } }, usd: 0.0311 }
+        - { when: { size: '*', megapixels: { gt: 0.589824, lte: 1.048576 } }, usd: 0.035 }
+        - { when: { size: '*', megapixels: { gt: 1.048576, lte: 2.359296 } }, usd: 0.0428 }
+        - { when: { size: '*', megapixels: { gt: 2.359296, lte: 4.194304 } }, usd: 0.0544 }
+        - { when: { size: '*', megapixels: { gt: 4.194304 } }, usd: 0.14 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true }
     params:
@@ -2476,9 +5066,16 @@ models:
         min_height: 256
         max_height: 4096
         multiple_of: 16
-        max_pixels: 4194304
+        max_pixels: 16777216
       seed: { kind: seed, min: 0, max: 4294967295 }
       output_format: { kind: string, enum_values: [png, jpeg, webp], default: png }
+      # bounding_boxes, as on fal/flux-3-image.
+      layout:
+        kind: layout
+        kinds: [object, text]
+        max_items: 32
+        label: Layout
+        description: Objects and lines of text to place, as fractions of the canvas.
       # Classifier-free guidance, on both endpoints: guidance_scale "minimum": 0,
       # "maximum": 20, "default": 3.5 ("How closely the model should stick to your
       # prompt (classifier-free guidance)."); num_inference_steps "minimum": 4,

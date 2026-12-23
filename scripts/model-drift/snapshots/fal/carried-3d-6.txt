@@ -1,0 +1,497 @@
+## bytedance/seed3d/v3/texture — active 3d-to-3d (spec written for fal-ai/myth3d/texture)
+{
+  "POST /fal-ai/myth3d/texture (application/json)": {
+    "properties": {
+      "back_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "bottom_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "left_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "mesh_url": {
+        "type": "string"
+      },
+      "output_format": {
+        "default": "glb",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "usd",
+          "usdz",
+          "3mf"
+        ],
+        "type": "string"
+      },
+      "preserve_uv": {
+        "default": false,
+        "type": "boolean"
+      },
+      "right_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "texture_resolution": {
+        "default": "4k",
+        "enum": [
+          "4k",
+          "8k"
+        ],
+        "type": "string"
+      },
+      "top_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url",
+      "mesh_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/trellis-2/retexture — active 3d-to-3d
+{
+  "POST /fal-ai/trellis-2/retexture (application/json)": {
+    "properties": {
+      "image_url": {
+        "type": "string"
+      },
+      "mesh_url": {
+        "type": "string"
+      },
+      "resolution": {
+        "default": 1024,
+        "enum": [
+          512,
+          1024
+        ],
+        "type": "integer"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "tex_slat_guidance_interval_end": {
+        "default": 0.9,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "tex_slat_guidance_interval_start": {
+        "default": 0.6,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "tex_slat_guidance_rescale": {
+        "default": 0,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "tex_slat_guidance_strength": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 0,
+        "type": "number"
+      },
+      "tex_slat_rescale_t": {
+        "default": 3,
+        "maximum": 6,
+        "minimum": 1,
+        "type": "number"
+      },
+      "tex_slat_sampling_steps": {
+        "default": 12,
+        "maximum": 50,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "texture_size": {
+        "default": 2048,
+        "enum": [
+          1024,
+          2048,
+          4096
+        ],
+        "type": "integer"
+      }
+    },
+    "required": [
+      "image_url",
+      "mesh_url"
+    ],
+    "type": "object"
+  }
+}
+
+## hyper3d/rigging — active 3d-to-3d (spec written for fal-ai/hyper3d/rigging)
+{
+  "POST /fal-ai/hyper3d/rigging (application/json)": {
+    "properties": {
+      "animation_presets": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "animation_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "bone_template": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "human",
+          "quadruped",
+          "bird",
+          "dragon",
+          "kaiju",
+          "custom"
+        ],
+        "type": "string"
+      },
+      "geometry_file_format": {
+        "default": "fbx",
+        "enum": [
+          "glb",
+          "fbx",
+          "usdz"
+        ],
+        "type": "string"
+      },
+      "hierarchy": {
+        "anyOf": [
+          {
+            "items": {
+              "properties": {
+                "length": {
+                  "anyOf": [
+                    {
+                      "exclusiveMinimum": 0,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "name": {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                "parent": {
+                  "minimum": -1,
+                  "type": "integer"
+                },
+                "transform": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "parent"
+              ],
+              "type": "object"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "anyOf": [
+          {
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "in_place": {
+        "default": false,
+        "type": "boolean"
+      },
+      "model_url": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "skeleton_description": {
+        "anyOf": [
+          {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "skinning_method": {
+        "default": "shell",
+        "enum": [
+          "shell",
+          "core"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "model_url"
+    ],
+    "type": "object"
+  }
+}
+
+## meshy/n1/retexture — active 3d-to-3d (spec written for fal-ai/meshy/n1/retexture)
+{
+  "POST /fal-ai/meshy/n1/retexture (application/json)": {
+    "properties": {
+      "enable_original_uv": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_style_url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "max_file_size": 20971520,
+        "max_pixels": 178956970
+      },
+      "model_url": {
+        "type": "string"
+      },
+      "multiview_image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "image",
+              "type": "string",
+              "ui": {
+                "field": "image"
+              }
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "max_file_size": 20971520,
+        "max_pixels": 178956970
+      }
+    },
+    "required": [
+      "model_url"
+    ],
+    "type": "object"
+  }
+}
+
+## meshy/v6-lite/retexture — active 3d-to-3d (spec written for fal-ai/meshy/v6-lite/retexture)
+{
+  "POST /fal-ai/meshy/v6-lite/retexture (application/json)": {
+    "properties": {
+      "enable_original_uv": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_style_url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "max_file_size": 20971520,
+        "max_pixels": 178956970
+      },
+      "model_url": {
+        "type": "string"
+      },
+      "text_style_prompt": {
+        "anyOf": [
+          {
+            "maxLength": 800,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "texture_resolution": {
+        "default": "2k",
+        "enum": [
+          "2k",
+          "4k",
+          "8k"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "model_url"
+    ],
+    "type": "object"
+  }
+}
+
+## meshy/v7/retexture — active 3d-to-3d (spec written for fal-ai/meshy/v7/retexture)
+{
+  "POST /fal-ai/meshy/v7/retexture (application/json)": {
+    "properties": {
+      "enable_original_uv": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_style_url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "max_file_size": 20971520,
+        "max_pixels": 178956970
+      },
+      "model_url": {
+        "type": "string"
+      },
+      "text_style_prompt": {
+        "anyOf": [
+          {
+            "maxLength": 800,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "texture_resolution": {
+        "default": "2k",
+        "enum": [
+          "2k",
+          "4k",
+          "8k"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "model_url"
+    ],
+    "type": "object"
+  }
+}

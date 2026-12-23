@@ -1,7 +1,5 @@
 first-and-last-frame-video-43051213e0
-get-image-generation-result-43150036e0
-image-template-generation-43150035e0
-image-to-video-and-video-templates-13016633e0
+image-to-video-13016633e0
 multi-transition-video-43051215e0
 reference-to-video-fusion-43051214e0
 text-to-video-13016634e0

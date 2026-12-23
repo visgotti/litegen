@@ -4,6 +4,7 @@
 
 pub mod budget;
 pub mod enforce;
+pub mod key_import;
 pub mod reservations;
 mod reservations_sql;
 pub mod runtime;

@@ -210,6 +210,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/providers/import-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/admin/providers/import-keys — Copy provider API keys from a file
+         *     on the server's disk into its database, encrypted, without showing them.
+         *     The file is a `.env` file, a YAML or JSON file of variables, or a
+         *     litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
+         *     whose key each is, with the region or api_base set beside them. Only files
+         *     the operator listed in `provider_key_files` can be read. The answer names
+         *     each provider, the variables used and a key's last four characters, never
+         *     a key. Start with `dry_run` to see what would change.
+         */
+        post: operations["admin_import_provider_keys"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/providers/{name}": {
         parameters: {
             query?: never;
@@ -3332,6 +3358,66 @@ export interface components {
          * @enum {string}
          */
         ImageView: "front" | "front-left" | "left" | "back-left" | "back" | "back-right" | "right" | "front-right" | "top" | "bottom";
+        /** @description Request body for `POST /v1/admin/providers/import-keys`. */
+        ImportProviderKeysRequest: {
+            /** @description Say what an import would do, and store nothing. */
+            dry_run?: boolean;
+            /**
+             * @description The file to read, on the server's own disk: one the operator listed in
+             *     `provider_key_files`, or one in a directory listed there. Leave it out
+             *     when only one file is listed.
+             */
+            file?: string | null;
+            /** @description Replace a different key that is already stored. Default: keep it. */
+            overwrite?: boolean;
+            /**
+             * @description Import only these providers' keys. Default: every provider the file has
+             *     a key for.
+             */
+            providers?: string[] | null;
+            /**
+             * @description Whose key a variable of the file holds, when its name doesn't say:
+             *     `{"MY_IMAGE_KEY": "fal"}`, or `"bedrock.key_id"` and
+             *     `"bedrock.key_secret"` for a key pair.
+             */
+            variables?: {
+                [key: string]: string;
+            };
+        };
+        /** @description Response for `POST /v1/admin/providers/import-keys`. It holds no key. */
+        ImportProviderKeysResponse: {
+            /** @description Each provider the file has a key for, by name. */
+            data: components["schemas"]["ImportedProviderKey"][];
+            dry_run: boolean;
+            /** @description The file read, symlinks resolved. */
+            file: string;
+            /**
+             * Format: int32
+             * @description How many other variables the file has; their names aren't shown.
+             */
+            other_variables: number;
+            /**
+             * @description Variables whose name mentions a provider without being one litegen
+             *     knows. Say whose they are in `variables` to import them.
+             */
+            unmatched: string[];
+            /**
+             * Format: int32
+             * @description Lines that couldn't be read as a variable.
+             */
+            unreadable_lines: number;
+            warnings: string[];
+        };
+        /** @description One provider's outcome in an import. Never its key. */
+        ImportedProviderKey: {
+            detail?: string | null;
+            /** @description Last 4 characters of the file's key, e.g. `…a1b2`. */
+            key_hint?: string | null;
+            provider: string;
+            status: components["schemas"]["ProviderKeyImportStatus"];
+            /** @description The file's variables it was read from. */
+            variables: string[];
+        };
         /**
          * @description Who keeps a clip in place.
          * @enum {string}
@@ -5141,6 +5227,11 @@ export interface components {
             provider: string;
         };
         /**
+         * @description What an import did, or on a dry run would do, with one provider's key.
+         * @enum {string}
+         */
+        ProviderKeyImportStatus: "imported" | "replaced" | "unchanged" | "kept" | "incomplete";
+        /**
          * @description The part of a runtime provider config that isn't a key. Unset fields fall
          *     back to the provider's env/YAML config. `extra_headers` values may carry a
          *     gateway's own auth: they are never shown back, and the audit log keeps
@@ -5356,6 +5447,11 @@ export interface components {
             timing?: null | components["schemas"]["KeyframeTiming"];
         };
         ReferenceImage: {
+            /**
+             * @description What the model uses the image for, such as `init` (the image to edit),
+             *     `mask` or `first_frame`: one of the model's `ref_inputs.roles`. Left
+             *     out, the model's default role.
+             */
             role?: string | null;
             /**
              * Format: double
@@ -5363,7 +5459,14 @@ export interface components {
              *     §5): the video shows this image at that time.
              */
             time_s?: number | null;
+            /**
+             * @description Where the image comes from. `generation`: a stored litegen image, by its
+             *     generation id; this is how to edit or animate one litegen just made.
+             *     `url`: a public http(s) URL. `base64`: the image itself. `blob`: a part
+             *     of a multipart request.
+             */
             type: components["schemas"]["RefImageKind"];
+            /** @description The generation id, URL, base64 data or part name that `type` says it is. */
             value: string;
         };
         /**
@@ -6667,6 +6770,48 @@ export interface operations {
                 };
             };
             /** @description Gateway admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_import_provider_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportProviderKeysRequest"];
+            };
+        };
+        responses: {
+            /** @description What was imported, provider by provider. A provider's new key serves the next request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportProviderKeysResponse"];
+                };
+            };
+            /** @description Nothing was imported. `key_file_required`: several files are listed, so name one. `key_file_unreadable`: a directory, over 1 MiB, or not text, JSON or YAML as its name says. `unknown_provider`, `unknown_provider_field`, `variable_not_found`: `providers` or `variables` names something that isn't there. `variable_not_importable`: `variables` names a setting of litegen's own. `secrets_key_missing`: litegen has no key to encrypt with. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `key_import_disabled`: the operator listed no file. `key_file_not_allowed`: not a file they listed. Also when the caller isn't the gateway's admin. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10017,10 +10162,12 @@ export interface operations {
     list_models: {
         parameters: {
             query?: {
-                /** @description Filter by media type */
+                /** @description Only this medium: `image`, `video` or `model3d`. */
                 media_type?: string;
-                /** @description true: every model the gateway serves, including those outside the caller's org pool and app access, which generations still enforce. Default: only the models the caller may use. */
+                /** @description true: every model the gateway serves, including those the caller's org pool, app access or limits leave out, which generations still enforce. Default: only the models the caller may use. */
                 all?: boolean;
+                /** @description true: only the models whose provider is set up for the caller (`is_available`), so a generation would reach a vendor. Default: those whose provider isn't set up too. */
+                available?: boolean;
             };
             header?: never;
             path?: never;
@@ -10035,6 +10182,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelListResponse"];
+                };
+            };
+            /** @description `invalid_media_type`: `media_type` names no medium */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };

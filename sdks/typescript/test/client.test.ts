@@ -341,6 +341,8 @@ describe("LiteGenClient.models.list", () => {
     expect(urls[0]).toMatch(/\/v1\/models\?all=true$/);
     expect(urls[1]).toMatch(/\/v1\/models\?media_type=video&all=true$/);
     expect(urls[2]).toMatch(/\/v1\/models\?media_type=video$/);
+    await client.models.list({ available: true, media_type: "image" });
+    expect(urls[3]).toMatch(/\/v1\/models\?media_type=image&available=true$/);
   });
 });
 

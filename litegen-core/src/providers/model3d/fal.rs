@@ -9,7 +9,7 @@
 //! ```text
 //! POST {queue}/{endpoint}                   submit → request_id, status_url, response_url, cancel_url
 //! GET  {queue}/{app}/requests/{id}/status   IN_QUEUE | IN_PROGRESS | COMPLETED (+ error, error_type)
-//! GET  {queue}/{app}/requests/{id}          the stored result: model_mesh (+ textures, on Rodin)
+//! GET  {queue}/{app}/requests/{id}          the stored result: model_mesh or model_glb (+ textures, on Rodin)
 //! PUT  {queue}/{app}/requests/{id}/cancel   202 CANCELLATION_REQUESTED | 400 ALREADY_COMPLETED | 404 NOT_FOUND
 //! ```
 //!
@@ -94,7 +94,31 @@ const PROGRESS_RUNNING: u8 = 50;
 /// Every litegen model id this adapter serves — the arms of `resolve_spec`. A
 /// test ties it to the catalog in both directions, so a fal 3D row cannot
 /// reach `models/fal.yaml` without an endpoint here, or the reverse.
-pub const MODELS: &[&str] = &["fal/hyper3d-rodin", "fal/trellis", "fal/hunyuan3d-v2", "fal/tripo-h3.1-multiview", "fal/hunyuan3d-v3.1-pro"];
+pub const MODELS: &[&str] = &[
+    "fal/hyper3d-rodin",
+    "fal/trellis",
+    "fal/hunyuan3d-v2",
+    "fal/tripo-h3.1-multiview",
+    "fal/hunyuan3d-v3.1-pro",
+    "fal/hunyuan3d-v3.6",
+    "fal/meshy-v7.5",
+    "fal/meshy-v7.1",
+    "fal/meshy-t3-preview",
+    "fal/meshy-t2.5",
+    "fal/meshy-t2",
+    "fal/tripo-h3.5",
+    "fal/tripo-p2",
+    "fal/tripo-h3.1",
+    "fal/tripo-p1",
+    "fal/hyper3d-rodin-v2.5",
+    "fal/hyper3d-rodin-v2.5-fast",
+    "fal/hyper3d-lowpoly",
+    "fal/seed3d-v3",
+    "fal/trellis-2",
+    "fal/hi3d-v3",
+    "fal/idol-max",
+    "fal/idol-max-turbo",
+];
 
 /// What one fal 3D endpoint's input schema accepts.
 ///
@@ -115,8 +139,8 @@ struct EndpointSpec {
     /// Queue endpoint for a request with `view-*` references; `None` when the
     /// model takes no views.
     multiview_to_3d: Option<&'static str>,
-    /// Whether the input schema defines `prompt` at all.
-    prompt: bool,
+    /// Which arms' input schemas define a prompt, and by what name.
+    prompt: Prompt,
     /// The field carrying the reference image(s).
     image_field: &'static str,
     /// Whether `image_field` takes every image (an array) or one.
@@ -127,19 +151,154 @@ struct EndpointSpec {
     format_field: Option<&'static str>,
     /// The containers `format_field` accepts.
     format_values: &'static [&'static str],
+    /// `(container, place in the result)` for every container one job returns
+    /// together; empty when a job returns one mesh.
+    outputs: &'static [(&'static str, &'static str)],
+    /// The list naming which `outputs` to make, when the endpoint takes one.
+    outputs_field: Option<&'static str>,
     /// Where canonical `seed` goes.
     seed_field: &'static str,
     /// The largest seed the endpoint accepts.
     seed_max: Option<i64>,
     /// Where canonical `texture` goes.
     texture: Option<Toggle>,
-    /// `PBR | Shaded` field — where canonical `pbr` goes.
-    material_field: Option<&'static str>,
+    /// The text arm's own spelling of `texture`, when it is not the others'.
+    text_texture: Option<Toggle>,
+    /// A material choice — where canonical `pbr` goes, and on some endpoints
+    /// `texture` too.
+    material: Option<Material>,
     /// A boolean PBR field — where canonical `pbr` goes on an endpoint
-    /// without `material_field`.
+    /// without a `material`.
     pbr_field: Option<&'static str>,
+    /// Whether PBR turns textures back on (Tripo: "If true, texture is also
+    /// enabled."), so that only both off is an untextured mesh.
+    pbr_textures: bool,
     /// Where canonical `target_polycount` goes, and the range it takes.
     polycount: Option<(&'static str, u32, u32)>,
+    /// Sent `true` when the endpoint would otherwise ignore the face count and
+    /// the topology.
+    remesh_field: Option<&'static str>,
+    /// Where canonical `topology` goes: `(field, triangle, quad)`.
+    topology: Option<(&'static str, &'static str, &'static str)>,
+    /// Where canonical `symmetry` goes, in its own words.
+    symmetry_field: Option<&'static str>,
+    /// Where canonical `texture_resolution` goes, and how it is spelled.
+    texture_resolution: Option<(&'static str, Sizes)>,
+    /// The mesh in the result, on an endpoint that returns more than one.
+    mesh_field: Option<&'static str>,
+    /// Whether a param the request leaves out goes out as the row's default,
+    /// which is what its quote charges for. The five arms from before
+    /// 2026-12-23 leave it to fal, whose defaults their rows repeat.
+    row_defaults: bool,
+}
+
+/// What an arm sends unless its own schema says otherwise: one image by URL
+/// in, `model_mesh` or `model_glb` out.
+const BASE: EndpointSpec = EndpointSpec {
+    text_to_3d: None,
+    image_to_3d: None,
+    multiview_to_3d: None,
+    prompt: Prompt::None,
+    image_field: "image_url",
+    image_is_array: false,
+    views: Views::None,
+    format_field: None,
+    format_values: &[],
+    outputs: &[],
+    outputs_field: None,
+    seed_field: "seed",
+    seed_max: None,
+    texture: None,
+    text_texture: None,
+    material: None,
+    pbr_field: None,
+    pbr_textures: false,
+    polycount: None,
+    remesh_field: None,
+    topology: None,
+    symmetry_field: None,
+    texture_resolution: None,
+    mesh_field: None,
+    row_defaults: true,
+};
+
+/// Meshy's models on fal: every container at once in `model_urls`, a texture
+/// switch spelled one way for text and another for images, and a prompt that
+/// guides the texture when an image makes the mesh.
+const MESHY: EndpointSpec = EndpointSpec {
+    prompt: Prompt::TextureGuide("texture_prompt"),
+    outputs: &MESHY_OUTPUTS,
+    texture: Some(Toggle::Bool("should_texture")),
+    text_texture: Some(Toggle::Choice { field: "mode", on: "full", off: "preview" }),
+    pbr_field: Some("enable_pbr"),
+    ..BASE
+};
+
+/// Where Meshy's endpoints on fal name each container they made.
+const MESHY_OUTPUTS: [(&str, &str); 5] = [
+    ("glb", "model_glb"),
+    ("obj", "model_urls.obj"),
+    ("fbx", "model_urls.fbx"),
+    ("stl", "model_urls.stl"),
+    ("usdz", "model_urls.usdz"),
+];
+
+/// Tripo's models on fal.
+const TRIPO: EndpointSpec = EndpointSpec {
+    prompt: Prompt::TextOnly,
+    seed_field: "model_seed",
+    seed_max: Some(U32),
+    texture: Some(Toggle::Bool("texture")),
+    pbr_field: Some("pbr"),
+    pbr_textures: true,
+    ..BASE
+};
+
+/// The ceiling fal documents for a seed elsewhere, for an endpoint whose
+/// schema leaves it unbounded.
+const U32: i64 = u32::MAX as i64;
+
+/// Which arms of a model take a prompt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Prompt {
+    /// No schema has one; the validator refuses it.
+    None,
+    /// `prompt`, on every arm.
+    Every,
+    /// `prompt` on the text arm; the image schemas define none.
+    TextOnly,
+    /// `prompt` on the text arm; an image arm reads one in this field, as
+    /// guidance for the texture.
+    TextureGuide(&'static str),
+}
+
+/// A choice of material: `PBR` or `Shaded`, and where the endpoint has it, a
+/// value for no texture at all (where canonical `texture: false` goes).
+#[derive(Debug, Clone, Copy)]
+struct Material {
+    field: &'static str,
+    untextured: Option<&'static str>,
+}
+
+/// How an endpoint spells a texture size.
+#[derive(Debug, Clone, Copy)]
+enum Sizes {
+    /// `2k`, `4k`, `8k`.
+    K,
+    /// The pixels themselves.
+    Pixels,
+    /// A word per size.
+    Named(&'static [(u32, &'static str)]),
+}
+
+impl Sizes {
+    fn value(self, pixels: u32) -> Option<Value> {
+        match self {
+            Sizes::K => pixels.is_multiple_of(1024).then(|| json!(format!("{}k", pixels / 1024))),
+            Sizes::Pixels => Some(json!(pixels)),
+            Sizes::Named(names) => names.iter().find(|(size, _)| *size == pixels).map(|(_, name)| json!(name)),
+        }
+    }
 }
 
 /// How an endpoint takes the views of a multiview request (3D doc §3E).
@@ -154,7 +313,16 @@ enum Views {
     /// One unlabelled array the vendor reads as views of one object in any
     /// order: sent in this order (front first), skipping views not sent.
     Unordered { field: &'static str, views: &'static [&'static str] },
+    /// That array beside one of labels, `(view, label)`.
+    Labelled { field: &'static str, labels: &'static str, views: &'static [(&'static str, &'static str)] },
+    /// The front in a field of its own, and the others in an array of
+    /// `{view, image_url}`: `(view, name)`.
+    Objects { front: &'static str, field: &'static str, views: &'static [(&'static str, &'static str)] },
 }
+
+/// The ten canonical views, front first, the sides by yaw, then top and
+/// bottom.
+const ALL_VIEWS: &[&str] = &["front", "front-left", "left", "back-left", "back", "back-right", "right", "front-right", "top", "bottom"];
 
 /// A canonical boolean as an endpoint spells it.
 #[derive(Debug, Clone, Copy)]
@@ -187,15 +355,21 @@ impl EndpointSpec {
     /// enforces — failing the generation after it was billed.
     fn mapped_fields(&self) -> Vec<&'static str> {
         let mut out = vec!["prompt", self.seed_field, self.image_field];
-        out.extend(self.format_field);
-        out.extend(self.texture.map(Toggle::field));
-        out.extend(self.material_field);
-        out.extend(self.pbr_field);
+        if let Prompt::TextureGuide(field) = self.prompt {
+            out.push(field);
+        }
+        out.extend([self.texture, self.text_texture].into_iter().flatten().map(Toggle::field));
+        out.extend(self.material.map(|m| m.field));
         out.extend(self.polycount.map(|(field, ..)| field));
+        out.extend(self.topology.map(|(field, ..)| field));
+        out.extend(self.texture_resolution.map(|(field, _)| field));
+        out.extend([self.format_field, self.outputs_field, self.pbr_field, self.remesh_field, self.symmetry_field].into_iter().flatten());
         match self.views {
             Views::None => {}
             Views::Ordered { field, .. } | Views::Unordered { field, .. } => out.push(field),
             Views::Named(fields) => out.extend(fields.iter().map(|(_, field)| *field)),
+            Views::Labelled { field, labels, .. } => out.extend([field, labels]),
+            Views::Objects { front, field, .. } => out.extend([front, field]),
         }
         out
     }
@@ -228,7 +402,7 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
         //
         // @see <https://fal.ai/models/fal-ai/hyper3d/rodin/api>
         // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin>
-        // @see <https://fal.ai/models/fal-ai/hyper3d/rodin/llms.txt> — "$0.4 per generations"
+        // @see <https://fal.ai/models/fal-ai/hyper3d/rodin/llms.txt> — "| generations | $0.4 |" (2026-12-23)
         // Multiview too (3D doc §3E): `condition_mode` "concat", the default,
         // takes "multiple multi-view images of the same object … in any
         // order, regardless of the order of view".
@@ -236,21 +410,23 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
             text_to_3d: Some("fal-ai/hyper3d/rodin"),
             image_to_3d: Some("fal-ai/hyper3d/rodin"),
             multiview_to_3d: Some("fal-ai/hyper3d/rodin"),
-            prompt: true,
+            prompt: Prompt::Every,
             image_field: "input_image_urls",
             image_is_array: true,
             views: Views::Unordered {
                 field: "input_image_urls",
-                views: &["front", "front-left", "left", "back-left", "back", "back-right", "right", "front-right", "top", "bottom"],
+                views: ALL_VIEWS,
             },
             format_field: Some("geometry_file_format"),
             format_values: &["glb", "usdz", "fbx", "obj", "stl"],
             seed_field: "seed",
             seed_max: Some(65_535),
             texture: None,
-            material_field: Some("material"),
+            material: Some(Material { field: "material", untextured: None }),
             pbr_field: None,
             polycount: None,
+            row_defaults: false,
+            ..BASE
         }),
         // Microsoft TRELLIS. Image-to-3D only, GLB only.
         //
@@ -261,12 +437,12 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
         //
         // @see <https://fal.ai/models/fal-ai/trellis/api>
         // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis>
-        // @see <https://fal.ai/models/fal-ai/trellis/llms.txt> — "$0.02 per generations"
+        // @see <https://fal.ai/models/fal-ai/trellis/llms.txt> — "| generations | $0.02 |" (2026-12-23)
         "fal/trellis" => Some(EndpointSpec {
             text_to_3d: None,
             image_to_3d: Some("fal-ai/trellis"),
             multiview_to_3d: None,
-            prompt: false,
+            prompt: Prompt::None,
             image_field: "image_url",
             image_is_array: false,
             views: Views::None,
@@ -277,9 +453,10 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
             // everywhere else.
             seed_max: Some(i64::from(u32::MAX)),
             texture: None,
-            material_field: None,
             pbr_field: None,
             polycount: None,
+            row_defaults: false,
+            ..BASE
         }),
         // Tencent Hunyuan3D v2. Image-to-3D only, GLB only.
         //
@@ -291,12 +468,12 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
         //
         // @see <https://fal.ai/models/fal-ai/hunyuan3d/v2/api>
         // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hunyuan3d/v2>
-        // @see <https://fal.ai/models/fal-ai/hunyuan3d/v2/llms.txt> — "$0.16 per generations"
+        // @see <https://fal.ai/models/fal-ai/hunyuan3d/v2/llms.txt> — "| generations | $0.16 |" (2026-12-23)
         "fal/hunyuan3d-v2" => Some(EndpointSpec {
             text_to_3d: None,
             image_to_3d: Some("fal-ai/hunyuan3d/v2"),
             multiview_to_3d: None,
-            prompt: false,
+            prompt: Prompt::None,
             image_field: "input_image_url",
             image_is_array: false,
             views: Views::None,
@@ -305,9 +482,10 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
             seed_field: "seed",
             seed_max: Some(i64::from(u32::MAX)),
             texture: Some(Toggle::Bool("textured_mesh")),
-            material_field: None,
             pbr_field: None,
             polycount: None,
+            row_defaults: false,
+            ..BASE
         }),
         // Tripo H3.1, multiview only: two to four views in ONE ordered list.
         //
@@ -329,7 +507,7 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
             text_to_3d: None,
             image_to_3d: None,
             multiview_to_3d: Some("tripo3d/h3.1/multiview-to-3d"),
-            prompt: false,
+            prompt: Prompt::None,
             image_field: "image_urls",
             image_is_array: true,
             views: Views::Ordered { field: "image_urls", order: &["front", "left", "back", "right"] },
@@ -338,9 +516,11 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
             seed_field: "model_seed",
             seed_max: Some(i64::from(u32::MAX)),
             texture: Some(Toggle::Bool("texture")),
-            material_field: None,
             pbr_field: Some("pbr"),
             polycount: Some(("face_limit", 1_000, 2_000_000)),
+            pbr_textures: true,
+            row_defaults: false,
+            ..BASE
         }),
         // Tencent Hunyuan3D 3.1 Pro: one image, or a front view with up to
         // seven more, each in its own field. One endpoint serves both arms.
@@ -364,7 +544,7 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
             text_to_3d: None,
             image_to_3d: Some("fal-ai/hunyuan-3d/v3.1/pro/image-to-3d"),
             multiview_to_3d: Some("fal-ai/hunyuan-3d/v3.1/pro/image-to-3d"),
-            prompt: false,
+            prompt: Prompt::None,
             image_field: "input_image_url",
             image_is_array: false,
             views: Views::Named(&[
@@ -382,18 +562,282 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
             seed_field: "seed",
             seed_max: None,
             texture: Some(Toggle::Choice { field: "generate_type", on: "Normal", off: "Geometry" }),
-            material_field: None,
             pbr_field: Some("enable_pbr"),
             polycount: Some(("face_count", 40_000, 1_500_000)),
+            row_defaults: false,
+            ..BASE
         }),
+        // The arms below were read 2026-12-23. Each cites its schemas and its
+        // price on its row in models/fal.yaml, field by field, with what it
+        // leaves out and why.
+        //
+        // Tencent Hunyuan3D 3.6: text, or the front view with up to seven more
+        // as `{view, image_url}`.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hunyuan-3d/v3.6/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hunyuan-3d/v3.6/image-to-3d>
+        "fal/hunyuan3d-v3.6" => Some(EndpointSpec {
+            text_to_3d: Some("hunyuan-3d/v3.6/text-to-3d"),
+            image_to_3d: Some("hunyuan-3d/v3.6/image-to-3d"),
+            multiview_to_3d: Some("hunyuan-3d/v3.6/image-to-3d"),
+            prompt: Prompt::TextOnly,
+            views: Views::Objects {
+                front: "image_url",
+                field: "view_images",
+                views: &[
+                    ("back", "back"),
+                    ("left", "left"),
+                    ("right", "right"),
+                    ("top", "top"),
+                    ("bottom", "bottom"),
+                    ("front-left", "left_front"),
+                    ("front-right", "right_front"),
+                ],
+            },
+            texture: Some(Toggle::Choice { field: "generate_type", on: "Normal", off: "Geometry" }),
+            pbr_field: Some("enable_pbr"),
+            polycount: Some(("face_count", 1_000, 2_000_000)),
+            texture_resolution: Some(("texture_resolution", Sizes::K)),
+            ..BASE
+        }),
+        // Meshy 7.5: "Defaults to false on Meshy 7.5 to preserve full high-poly
+        // mesh detail", of should_remesh, without which topology and
+        // target_polycount do nothing.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.5/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.5/image-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.5/multi-image-to-3d>
+        "fal/meshy-v7.5" => Some(EndpointSpec {
+            text_to_3d: Some("meshy/v7.5/text-to-3d"),
+            image_to_3d: Some("meshy/v7.5/image-to-3d"),
+            multiview_to_3d: Some("meshy/v7.5/multi-image-to-3d"),
+            views: Views::Unordered { field: "image_urls", views: ALL_VIEWS },
+            outputs_field: Some("target_formats"),
+            polycount: Some(("target_polycount", 100, 300_000)),
+            remesh_field: Some("should_remesh"),
+            topology: Some(("topology", "triangle", "quad")),
+            texture_resolution: Some(("texture_resolution", Sizes::K)),
+            ..MESHY
+        }),
+        // Meshy 7.1: remeshed by default, and every container comes back.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.1/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.1/image-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.1/multi-image-to-3d>
+        "fal/meshy-v7.1" => Some(EndpointSpec {
+            text_to_3d: Some("meshy/v7.1/text-to-3d"),
+            image_to_3d: Some("meshy/v7.1/image-to-3d"),
+            multiview_to_3d: Some("meshy/v7.1/multi-image-to-3d"),
+            // The sides alone: top and bottom views are 7.5's.
+            views: Views::Unordered { field: "image_urls", views: &["front", "front-left", "left", "back-left", "back", "back-right", "right", "front-right"] },
+            polycount: Some(("target_polycount", 100, 300_000)),
+            topology: Some(("topology", "triangle", "quad")),
+            symmetry_field: Some("symmetry_mode"),
+            ..MESHY
+        }),
+        // Meshy T3 Preview: `should_texture` on both arms.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t3-preview/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t3-preview/image-to-3d>
+        "fal/meshy-t3-preview" => Some(EndpointSpec {
+            text_to_3d: Some("meshy/t3-preview/text-to-3d"),
+            image_to_3d: Some("meshy/t3-preview/image-to-3d"),
+            outputs_field: Some("target_formats"),
+            text_texture: None,
+            polycount: Some(("target_polycount", 100, 15_000)),
+            topology: Some(("topology", "triangle", "quad")),
+            texture_resolution: Some(("texture_resolution", Sizes::K)),
+            ..MESHY
+        }),
+        // Meshy T2.5 and T2: triangles only, at the face count asked for.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2.5/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2.5/image-to-3d>
+        "fal/meshy-t2.5" => Some(EndpointSpec {
+            text_to_3d: Some("meshy/t2.5/text-to-3d"),
+            image_to_3d: Some("meshy/t2.5/image-to-3d"),
+            polycount: Some(("target_polycount", 100, 30_000)),
+            ..MESHY
+        }),
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2/image-to-3d>
+        "fal/meshy-t2" => Some(EndpointSpec {
+            text_to_3d: Some("meshy/t2/text-to-3d"),
+            image_to_3d: Some("meshy/t2/image-to-3d"),
+            polycount: Some(("target_polycount", 100, 15_000)),
+            ..MESHY
+        }),
+        // Tripo H3.5. The face limit is standard geometry's.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.5/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.5/image-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.5/multiview-to-3d>
+        "fal/tripo-h3.5" => Some(EndpointSpec {
+            text_to_3d: Some("tripo3d/h3.5/text-to-3d"),
+            image_to_3d: Some("tripo3d/h3.5/image-to-3d"),
+            multiview_to_3d: Some("tripo3d/h3.5/multiview-to-3d"),
+            views: Views::Ordered { field: "image_urls", order: &["front", "left", "back", "right"] },
+            polycount: Some(("face_limit", 1_000, 2_000_000)),
+            ..TRIPO
+        }),
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/p2/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/p2/image-to-3d>
+        "fal/tripo-p2" => Some(EndpointSpec {
+            text_to_3d: Some("tripo3d/p2/text-to-3d"),
+            image_to_3d: Some("tripo3d/p2/image-to-3d"),
+            polycount: Some(("face_limit", 48, 50_000)),
+            ..TRIPO
+        }),
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.1/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.1/image-to-3d>
+        "fal/tripo-h3.1" => Some(EndpointSpec {
+            text_to_3d: Some("tripo3d/h3.1/text-to-3d"),
+            image_to_3d: Some("tripo3d/h3.1/image-to-3d"),
+            polycount: Some(("face_limit", 1_000, 2_000_000)),
+            ..TRIPO
+        }),
+        // Tripo P1: no PBR switch, and no text arm, whose price fal does not
+        // publish.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/p1/image-to-3d>
+        "fal/tripo-p1" => Some(EndpointSpec {
+            image_to_3d: Some("tripo3d/p1/image-to-3d"),
+            prompt: Prompt::None,
+            pbr_field: None,
+            pbr_textures: false,
+            polycount: Some(("face_limit", 48, 20_000)),
+            ..TRIPO
+        }),
+        // Deemos Rodin Gen-2.5: one material by name, never `All` (its
+        // default), which answers with two meshes.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5>
+        "fal/hyper3d-rodin-v2.5" => Some(EndpointSpec {
+            text_to_3d: Some("fal-ai/hyper3d/rodin/v2.5/text-to-3d"),
+            image_to_3d: Some("fal-ai/hyper3d/rodin/v2.5"),
+            multiview_to_3d: Some("fal-ai/hyper3d/rodin/v2.5"),
+            ..RODIN_2_5
+        }),
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5/fast>
+        "fal/hyper3d-rodin-v2.5-fast" => Some(EndpointSpec {
+            text_to_3d: Some("fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast"),
+            image_to_3d: Some("fal-ai/hyper3d/rodin/v2.5/fast"),
+            multiview_to_3d: Some("fal-ai/hyper3d/rodin/v2.5/fast"),
+            ..RODIN_2_5
+        }),
+        // Deemos low-poly: the same material choice, and a label per view.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/lowpoly/text-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/lowpoly/image-to-3d>
+        "fal/hyper3d-lowpoly" => Some(EndpointSpec {
+            text_to_3d: Some("hyper3d/lowpoly/text-to-3d"),
+            image_to_3d: Some("hyper3d/lowpoly/image-to-3d"),
+            multiview_to_3d: Some("hyper3d/lowpoly/image-to-3d"),
+            views: Views::Labelled {
+                field: "image_urls",
+                labels: "image_labels",
+                views: &[
+                    ("front", "F"),
+                    ("front-left", "FL"),
+                    ("left", "L"),
+                    ("back-left", "BL"),
+                    ("back", "B"),
+                    ("back-right", "BR"),
+                    ("right", "R"),
+                    ("front-right", "FR"),
+                    ("top", "U"),
+                    ("bottom", "D"),
+                ],
+            },
+            seed_max: None,
+            polycount: Some(("face_count", 200, 10_000)),
+            topology: Some(("mesh_mode", "Raw", "Quad")),
+            texture_resolution: Some(("resolution", Sizes::Named(&[(2048, "Basic"), (4096, "High")]))),
+            ..RODIN_2_5
+        }),
+        // ByteDance Seed3D 3.0. Its obj, fbx and usd come zipped, so those are
+        // never asked for; texture_resolution stays at its default 4k.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seed3d/v3>
+        "fal/seed3d-v3" => Some(EndpointSpec {
+            image_to_3d: Some("bytedance/seed3d/v3"),
+            multiview_to_3d: Some("bytedance/seed3d/v3"),
+            views: Views::Named(&[
+                ("front", "image_url"),
+                ("back", "back_image_url"),
+                ("left", "left_image_url"),
+                ("right", "right_image_url"),
+                ("top", "top_image_url"),
+                ("bottom", "bottom_image_url"),
+            ]),
+            format_field: Some("output_format"),
+            format_values: &["glb", "usdz", "3mf"],
+            texture: Some(Toggle::Bool("texture")),
+            ..BASE
+        }),
+        // Microsoft TRELLIS.2.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis-2>
+        "fal/trellis-2" => Some(EndpointSpec {
+            image_to_3d: Some("fal-ai/trellis-2"),
+            seed_max: Some(U32),
+            texture_resolution: Some(("texture_size", Sizes::Pixels)),
+            ..BASE
+        }),
+        // Hitem3D Hi3D 3.0. It takes up to 5,000,000 faces; the row stops at
+        // what litegen reads.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/v3.0/image-to-3d>
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/v3.0/multi-view-to-3d>
+        "fal/hi3d-v3" => Some(EndpointSpec {
+            image_to_3d: Some("hitem3d/hi3d/v3.0/image-to-3d"),
+            multiview_to_3d: Some("hitem3d/hi3d/v3.0/multi-view-to-3d"),
+            views: Views::Named(&[
+                ("front", "front_image_url"),
+                ("back", "back_image_url"),
+                ("left", "left_image_url"),
+                ("right", "right_image_url"),
+            ]),
+            format_field: Some("export_format"),
+            format_values: &["glb", "obj", "stl", "fbx", "usdz", "3mf"],
+            texture: Some(Toggle::Bool("enable_texture")),
+            pbr_field: Some("enable_pbr"),
+            polycount: Some(("face_count", 100_000, 3_000_000)),
+            ..BASE
+        }),
+        // Sperid Labs Idol Max: `game_glb` is the textured mesh it sells,
+        // `model_glb` the vertex-coloured surface that was made from.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=speridlabs/idol/max>
+        "fal/idol-max" => Some(EndpointSpec { image_to_3d: Some("speridlabs/idol/max"), ..IDOL }),
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=speridlabs/idol/max/turbo>
+        "fal/idol-max-turbo" => Some(EndpointSpec { image_to_3d: Some("speridlabs/idol/max/turbo"), ..IDOL }),
         _ => None,
     }
 }
 
+/// Rodin Gen-2.5, both speeds.
+const RODIN_2_5: EndpointSpec = EndpointSpec {
+    prompt: Prompt::Every,
+    image_field: "image_urls",
+    image_is_array: true,
+    views: Views::Unordered { field: "image_urls", views: ALL_VIEWS },
+    format_field: Some("geometry_file_format"),
+    format_values: &["glb", "usdz", "fbx", "obj", "stl"],
+    seed_max: Some(65_535),
+    material: Some(Material { field: "material", untextured: Some("None") }),
+    ..BASE
+};
+
+/// Idol Max, both speeds.
+const IDOL: EndpointSpec = EndpointSpec {
+    seed_max: Some(U32),
+    pbr_field: Some("enable_pbr"),
+    mesh_field: Some("game_glb"),
+    ..BASE
+};
+
 /// The litegen operations this adapter serves (models whose task is not
 /// `generate`) — the arms of `resolve_operation`, tied to the catalog by the
 /// same test as `MODELS`.
-pub const OPERATIONS: &[&str] = &["fal/meshy-rig"];
+pub const OPERATIONS: &[&str] = &[
+    "fal/meshy-rig",
+    "fal/hyper3d-rig",
+    "fal/meshy-v7-retexture",
+    "fal/meshy-n1-retexture",
+    "fal/meshy-v6-lite-retexture",
+    "fal/seed3d-v3-texture",
+    "fal/trellis-2-retexture",
+];
 
 /// What one fal 3D operation endpoint takes and returns: a mesh in, by URL.
 #[derive(Debug, Clone, Copy)]
@@ -410,9 +854,68 @@ struct OperationSpec {
     requires_texture: bool,
     /// Where canonical `height_m` goes.
     height_field: Option<&'static str>,
-    /// `(container, result field)` for every container the endpoint returns.
+    /// Where canonical `skeleton` goes, and the endpoint's name for each. Left
+    /// out of a request that names none.
+    skeletons: Option<(&'static str, &'static [(&'static str, &'static str)])>,
+    /// Where the prompt a texture is painted from goes.
+    prompt_field: Option<&'static str>,
+    /// Where the `style` image goes.
+    style_field: Option<&'static str>,
+    /// The list several `style` images go to instead.
+    styles_field: Option<&'static str>,
+    /// Where canonical `pbr` goes.
+    pbr_field: Option<&'static str>,
+    /// Where canonical `texture_resolution` goes, and how it is spelled.
+    texture_resolution: Option<(&'static str, Sizes)>,
+    /// Where canonical `keep_uvs` goes.
+    keep_uvs_field: Option<&'static str>,
+    /// Where canonical `seed` goes, and the largest it takes.
+    seed: Option<(&'static str, i64)>,
+    /// The endpoint's own name for the output container, when it makes the
+    /// one it is asked for.
+    format_field: Option<&'static str>,
+    /// The containers `format_field` accepts.
+    format_values: &'static [&'static str],
+    /// `(container, place in the result)` for every container one job returns
+    /// together; empty when it returns one mesh.
     outputs: &'static [(&'static str, &'static str)],
+    /// The `extra` keys that go with the job: the row's `extra_allowlist`, and
+    /// nothing a caller adds to it, since an endpoint's other fields include
+    /// paid add-ons litegen would not charge for (`enable_animation`).
+    extras: &'static [&'static str],
 }
+
+/// What an operation sends unless its own schema says otherwise: the source,
+/// a glb of at most 100 MB inline.
+const OPERATION: OperationSpec = OperationSpec {
+    endpoint: "",
+    source_field: "model_url",
+    source_formats: &["glb"],
+    source_max_bytes: 100_000_000,
+    source_max_faces: None,
+    requires_texture: false,
+    height_field: None,
+    skeletons: None,
+    prompt_field: None,
+    style_field: None,
+    styles_field: None,
+    pbr_field: None,
+    texture_resolution: None,
+    keep_uvs_field: None,
+    seed: None,
+    format_field: None,
+    format_values: &[],
+    outputs: &[],
+    extras: &[],
+};
+
+/// Meshy's retexture on fal: every container at once, as its models return.
+const MESHY_RETEXTURE: OperationSpec = OperationSpec {
+    style_field: Some("image_style_url"),
+    keep_uvs_field: Some("enable_original_uv"),
+    outputs: &MESHY_OUTPUTS,
+    ..OPERATION
+};
 
 /// Resolve a litegen operation id to its fal endpoint.
 fn resolve_operation(model: &str) -> Option<OperationSpec> {
@@ -441,13 +944,71 @@ fn resolve_operation(model: &str) -> Option<OperationSpec> {
         // @see <https://fal.ai/models/fal-ai/meshy/rigging> — "$0.20 per request"
         "fal/meshy-rig" => Some(OperationSpec {
             endpoint: "fal-ai/meshy/rigging",
-            source_field: "model_url",
-            source_formats: &["glb"],
-            source_max_bytes: 100_000_000,
             source_max_faces: Some(320_000),
             requires_texture: true,
             height_field: Some("height_meters"),
             outputs: &[("glb", "rigged_character_glb"), ("fbx", "rigged_character_fbx")],
+            ..OPERATION
+        }),
+        // Deemos's auto-rigger: any mesh, a bone template, one container out.
+        // Read 2026-12-23, as the operations below.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/rigging>
+        // @see <https://fal.ai/models/hyper3d/rigging/llms.txt> — "Your request will cost $0.2 per request."
+        "fal/hyper3d-rig" => Some(OperationSpec {
+            endpoint: "hyper3d/rigging",
+            skeletons: Some(("bone_template", &[("humanoid", "human"), ("quadruped", "quadruped"), ("avian", "bird")])),
+            format_field: Some("geometry_file_format"),
+            format_values: &["glb", "fbx", "usdz"],
+            extras: &["skinning_method"],
+            ..OPERATION
+        }),
+        // Meshy retexture. "If both are provided, image_style_url takes
+        // precedence", so `submit_operation` refuses a prompt beside an image.
+        // 60 MB in, so the mesh and its 8K maps stay within MAX_ASSET_BYTES.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7/retexture>
+        "fal/meshy-v7-retexture" => Some(OperationSpec {
+            endpoint: "meshy/v7/retexture",
+            source_max_bytes: 60_000_000,
+            prompt_field: Some("text_style_prompt"),
+            pbr_field: Some("enable_pbr"),
+            texture_resolution: Some(("texture_resolution", Sizes::K)),
+            ..MESHY_RETEXTURE
+        }),
+        // N1 paints from images alone, one or up to four views.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/n1/retexture>
+        "fal/meshy-n1-retexture" => Some(OperationSpec {
+            endpoint: "meshy/n1/retexture",
+            styles_field: Some("multiview_image_urls"),
+            ..MESHY_RETEXTURE
+        }),
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v6-lite/retexture>
+        "fal/meshy-v6-lite-retexture" => Some(OperationSpec {
+            endpoint: "meshy/v6-lite/retexture",
+            prompt_field: Some("text_style_prompt"),
+            pbr_field: Some("enable_pbr"),
+            texture_resolution: Some(("texture_resolution", Sizes::K)),
+            ..MESHY_RETEXTURE
+        }),
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seed3d/v3/texture>
+        "fal/seed3d-v3-texture" => Some(OperationSpec {
+            endpoint: "bytedance/seed3d/v3/texture",
+            source_field: "mesh_url",
+            style_field: Some("image_url"),
+            texture_resolution: Some(("texture_resolution", Sizes::K)),
+            keep_uvs_field: Some("preserve_uv"),
+            format_field: Some("output_format"),
+            format_values: &["glb", "usdz", "3mf"],
+            ..OPERATION
+        }),
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis-2/retexture>
+        "fal/trellis-2-retexture" => Some(OperationSpec {
+            endpoint: "fal-ai/trellis-2/retexture",
+            source_field: "mesh_url",
+            style_field: Some("image_url"),
+            texture_resolution: Some(("texture_size", Sizes::Pixels)),
+            seed: Some(("seed", U32)),
+            extras: &["resolution", "tex_slat_guidance_strength", "tex_slat_sampling_steps"],
+            ..OPERATION
         }),
         _ => None,
     }
@@ -473,7 +1034,12 @@ fn model3d_content_type_or(format: &str, declared: &str, served: &str) -> String
 /// Otherwise GLB: the conversion source carrying the most.
 fn vendor_format(spec: &EndpointSpec, requested: &[String], source: Option<crate::types::Model3dFormatSource>) -> Option<String> {
     spec.format_field?;
-    let offers = |f: &str| spec.format_values.iter().any(|v| v.eq_ignore_ascii_case(f));
+    one_container(spec.format_values, requested, source)
+}
+
+/// [`vendor_format`] for an endpoint that makes one of `values`.
+fn one_container(values: &[&str], requested: &[String], source: Option<crate::types::Model3dFormatSource>) -> Option<String> {
+    let offers = |f: &str| values.iter().any(|v| v.eq_ignore_ascii_case(f));
     if let Some(native) = requested
         .iter()
         .find(|r| model3d_convert::asks_vendor_for(r, source) && offers(r))
@@ -489,7 +1055,70 @@ fn vendor_format(spec: &EndpointSpec, requested: &[String], source: Option<crate
         .iter()
         .find(|r| offers(r))
         .map(|r| r.to_ascii_lowercase())
-        .or_else(|| spec.format_values.first().map(|s| s.to_string()))
+        .or_else(|| values.first().map(|s| s.to_string()))
+}
+
+/// Which of the containers one job returns together to download: the glb, plus
+/// a promised one only the vendor's own export carries in full
+/// (`asks_vendor_for`: fbx and usdz, unless `format_source: glb` has litegen
+/// make them from the glb).
+fn wanted(outputs: &[(&'static str, &'static str)], extras: &Model3dExtras) -> Vec<&'static str> {
+    let promised = |format: &str| extras.output_formats.iter().any(|f| f.eq_ignore_ascii_case(format));
+    let mut want = vec![DEFAULT_MODEL3D_FORMAT];
+    want.extend(
+        outputs
+            .iter()
+            .map(|(format, _)| *format)
+            .filter(|f| *f != DEFAULT_MODEL3D_FORMAT && promised(f) && model3d_convert::asks_vendor_for(f, extras.format_source)),
+    );
+    want
+}
+
+/// Each reference image by role, as fal takes a file: the caller's URL, or an
+/// inline `data:` URI built from an upload. The catalog declares
+/// `provider_format: url`; a catalog saying `base64` still works, as a data
+/// URI, and multipart has no form in a JSON body at all.
+/// @see <https://fal.ai/docs/documentation/model-apis/fal-cdn>
+fn image_urls<'a>(model: &ModelSchema, materialized: &'a MaterializedRequest) -> Result<Vec<(&'a str, String)>, ProviderError> {
+    materialized
+        .refs
+        .iter()
+        .map(|r| match &r.form {
+            MaterializedRefForm::Url(u) => Ok((r.role.as_str(), u.clone())),
+            MaterializedRefForm::Base64(b64) => Ok((r.role.as_str(), crate::proxy::materializer::base64_data_uri(b64, None))),
+            MaterializedRefForm::MultipartField { .. } => Err(ProviderError::InvalidRequest(format!(
+                "'{}' takes reference images as URLs; its catalog entry must not declare multipart",
+                model.id
+            ))),
+        })
+        .collect()
+}
+
+/// `seed` where the endpoint takes one up to `max`. Refused, not clamped: a
+/// clamped seed stops meaning "reproducible".
+fn seed_within(model: &ModelSchema, seed: i64, max: i64) -> Result<i64, ProviderError> {
+    if (0..=max).contains(&seed) {
+        Ok(seed)
+    } else {
+        Err(ProviderError::InvalidRequest(format!("'{}' accepts a seed in 0..={max}; got {seed}", model.id)))
+    }
+}
+
+/// The endpoint's field and value for a texture size: the request's, or else
+/// the row's default.
+fn texture_size(model: &ModelSchema, spelled: Option<(&'static str, Sizes)>, sent: Option<u32>) -> Result<Option<(&'static str, Value)>, ProviderError> {
+    let (Some((field, sizes)), Some(pixels)) = (spelled, super::int_or_default(model, "texture_resolution", sent)) else {
+        return Ok(None);
+    };
+    match sizes.value(pixels) {
+        Some(value) => Ok(Some((field, value))),
+        None => Err(ProviderError::InvalidRequest(format!("'{}' paints at no {pixels} pixel texture size", model.id))),
+    }
+}
+
+/// A value in fal's result by its dotted place (`model_urls.fbx`).
+fn at<'a>(result: &'a Value, place: &str) -> Option<&'a Value> {
+    place.split('.').try_fold(result, |v, key| v.get(key))
 }
 
 /// Whether asking again can help: a server-side failure, a timeout, or fal's
@@ -956,16 +1585,19 @@ impl FalModel3dProvider {
         ))
     }
 
-    /// Submit an operation on an existing mesh (Meshy rigging). The source
-    /// goes inline as a base64 `data:` URI, which fal takes as a file input:
-    /// a mesh litegen stores is not reachable from fal in every deployment.
+    /// Submit an operation on an existing mesh: a rig, or a texture painted
+    /// from a prompt or `style` images. The source goes inline as a base64
+    /// `data:` URI, which fal takes as a file input: a mesh litegen stores is
+    /// not reachable from fal in every deployment.
     ///
     /// @see <https://fal.ai/docs/documentation/model-apis/fal-cdn>
     async fn submit_operation(
         &self,
         model: &ModelSchema,
         op: &OperationSpec,
+        base: &BaseGenerationRequest,
         extras: &Model3dExtras,
+        materialized: &MaterializedRequest,
         api_key: &str,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
         use base64::Engine;
@@ -1003,26 +1635,81 @@ impl FalModel3dProvider {
         if let (Some(field), Some(h)) = (op.height_field, extras.height_m) {
             body.insert(field.into(), json!(h));
         }
-        // `extra` is not merged: these rows allow none, and a key added to
-        // their allowlist later must not slip in here — `enable_animation`
-        // alone is a billed add-on litegen would not charge for.
-        //
-        // The endpoint returns every container it makes; the job records the
-        // ones to download: glb, plus a promised one only the vendor's own
-        // export carries in full (`asks_vendor_for`: fbx, unless
-        // `format_source: glb` has litegen make it from the glb).
-        let mut want = vec![DEFAULT_MODEL3D_FORMAT.to_string()];
-        for (format, _) in op.outputs {
-            if *format != DEFAULT_MODEL3D_FORMAT
-                && extras.output_formats.iter().any(|f| f.eq_ignore_ascii_case(format))
-                && model3d_convert::asks_vendor_for(format, extras.format_source)
-            {
-                want.push(format.to_string());
+        if let (Some((field, names)), Some(skeleton)) = (op.skeletons, extras.skeleton.as_deref()) {
+            let (_, name) = names.iter().find(|(s, _)| *s == skeleton).ok_or_else(|| {
+                ProviderError::InvalidRequest(format!("'{}' rigs no '{skeleton}' skeleton", model.id))
+            })?;
+            body.insert(field.into(), json!(name));
+        }
+        // What a texture is painted from: a prompt, or images of the look.
+        let refs = image_urls(model, materialized)?;
+        let styles: Vec<&str> = refs.iter().filter(|(role, _)| *role == "style").map(|(_, url)| url.as_str()).collect();
+        let prompt = Some(base.prompt.as_str()).filter(|p| !p.trim().is_empty());
+        if let Some(field) = op.prompt_field {
+            match prompt {
+                // Meshy: "If both are provided, image_style_url takes
+                // precedence", so the prompt would go nowhere.
+                Some(_) if !styles.is_empty() && base.strict => {
+                    return Err(ProviderError::InvalidRequest(format!(
+                        "'{}' paints from a prompt or a style image, not both; send one",
+                        model.id
+                    )));
+                }
+                Some(_) if !styles.is_empty() => {
+                    tracing::warn!(model = %model.id, "fal 3d: dropping the prompt sent beside a style image, which the endpoint would ignore");
+                }
+                Some(p) => {
+                    body.insert(field.into(), json!(p));
+                }
+                None => {}
+            }
+        }
+        match (styles.as_slice(), op.style_field, op.styles_field) {
+            ([], _, _) => {
+                if op.style_field.is_some() && (op.prompt_field.is_none() || prompt.is_none()) {
+                    return Err(ProviderError::InvalidRequest(format!(
+                        "'{}' paints a mesh from {}; send one",
+                        model.id,
+                        if op.prompt_field.is_some() { "a prompt or a style image" } else { "a style image" }
+                    )));
+                }
+            }
+            ([one], Some(field), _) => {
+                body.insert(field.into(), json!(one));
+            }
+            (several, _, Some(field)) => {
+                body.insert(field.into(), json!(several));
+            }
+            _ => return Err(ProviderError::InvalidRequest(format!("'{}' does not take {} style images", model.id, styles.len()))),
+        }
+        if let (Some(field), Some(pbr)) = (op.pbr_field, super::bool_or_default(model, "pbr", extras.pbr)) {
+            body.insert(field.into(), json!(pbr));
+        }
+        if let Some((field, value)) = texture_size(model, op.texture_resolution, extras.texture_resolution)? {
+            body.insert(field.into(), value);
+        }
+        if let (Some(field), Some(keep)) = (op.keep_uvs_field, super::bool_or_default(model, "keep_uvs", extras.keep_uvs)) {
+            body.insert(field.into(), json!(keep));
+        }
+        if let (Some((field, max)), Some(seed)) = (op.seed, base.seed) {
+            body.insert(field.into(), json!(seed_within(model, seed, max)?));
+        }
+        if let (Some(field), Some(format)) = (op.format_field, one_container(op.format_values, &extras.output_formats, extras.format_source)) {
+            body.insert(field.into(), json!(format));
+        }
+        for (key, value) in crate::providers::extra_fields(extras.extra.as_ref(), |_| false) {
+            if op.extras.contains(&key.as_str()) {
+                body.insert(key.clone(), value.clone());
+            } else {
+                tracing::warn!(model = %model.id, field = %key, "fal 3d: ignoring an extra field this operation does not send");
             }
         }
         let (request_id, mut queue) = self.queue_submit(op.endpoint, Value::Object(body), api_key).await?;
         source.record(crate::providers::SourceDelivery::DataUri);
-        queue["want"] = json!(want);
+        // The containers to download, of those one job returns together.
+        if !op.outputs.is_empty() {
+            queue["want"] = json!(wanted(op.outputs, extras));
+        }
         Ok(Model3dGenerationHandle {
             provider_job_id: request_id,
             provider: "fal".to_string(),
@@ -1031,13 +1718,13 @@ impl FalModel3dProvider {
         })
     }
 
-    /// The containers an operation's result names that the job wants,
+    /// The containers one job returned together that it was made for,
     /// downloaded. glb is the deliverable; a wanted fbx that will not download
     /// is derived from it instead. For a job that keeps nothing (`links_only`)
     /// each link is only checked, and nothing is derived: a dead one fails it.
-    async fn collect_operation(
+    async fn collect_outputs(
         &self,
-        op: &OperationSpec,
+        outputs: &[(&'static str, &'static str)],
         handle: &Model3dGenerationHandle,
         result: &Value,
         mut meta: HashMap<String, Value>,
@@ -1051,12 +1738,12 @@ impl FalModel3dProvider {
             .filter(|w: &Vec<String>| !w.is_empty())
             .unwrap_or_else(|| vec![DEFAULT_MODEL3D_FORMAT.to_string()]);
         let mut files = Vec::new();
-        for (format, field) in op.outputs {
+        for (format, field) in outputs {
             if !want.iter().any(|w| w == format) {
                 continue;
             }
             let primary = *format == DEFAULT_MODEL3D_FORMAT;
-            let Some((url, declared_ct)) = result.get(*field).and_then(file_url) else {
+            let Some((url, declared_ct)) = at(result, field).and_then(file_url) else {
                 if primary {
                     return Ok(finished(
                         GenerationStatus::Failed,
@@ -1167,34 +1854,23 @@ impl Model3dProvider for FalModel3dProvider {
     ) -> Result<Model3dGenerationHandle, ProviderError> {
         let api_key = self.api_key()?;
         if let Some(op) = resolve_operation(&model.id) {
-            return self.submit_operation(model, &op, extras, &api_key).await;
+            return self.submit_operation(model, &op, base, extras, materialized, &api_key).await;
         }
         let spec = resolve_spec(&model.id).ok_or_else(|| ProviderError::ModelNotSupported {
             model: model.id.clone(),
             provider: "fal".into(),
         })?;
 
-        // The catalog declares `provider_format: url`, so every ref arrives as
-        // the caller's URL or an inline `data:` URI built from an upload — and
-        // fal takes both as a file input. A catalog saying `base64` still works,
-        // as a data URI; multipart has no form in a JSON body at all.
-        // @see <https://fal.ai/docs/documentation/model-apis/fal-cdn>
-        let refs = materialized
-            .refs
-            .iter()
-            .map(|r| match &r.form {
-                MaterializedRefForm::Url(u) => Ok((r.role.as_str(), u.clone())),
-                MaterializedRefForm::Base64(b64) => {
-                    Ok((r.role.as_str(), crate::proxy::materializer::base64_data_uri(b64, None)))
-                }
-                MaterializedRefForm::MultipartField { .. } => Err(ProviderError::InvalidRequest(format!(
-                    "'{}' takes reference images as URLs; its catalog entry must not declare multipart",
-                    model.id
-                ))),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let views: Vec<(&str, &str)> = refs.iter().filter_map(|(role, u)| Some((role.strip_prefix("view-")?, u.as_str()))).collect();
+        let refs = image_urls(model, materialized)?;
+        let mut views: Vec<(&str, &str)> = refs.iter().filter_map(|(role, u)| Some((role.strip_prefix("view-")?, u.as_str()))).collect();
         let images: Vec<&str> = refs.iter().map(|(_, u)| u.as_str()).collect();
+        // A lone front view is one image, and the quote charges it as one
+        // (`added_views`): it goes to the image arm where there is one, since a
+        // multiview endpoint may want two at least. A labelled view keeps its
+        // label instead.
+        if matches!(views.as_slice(), [("front", _)]) && refs.len() == 1 && spec.image_to_3d.is_some() && !matches!(spec.views, Views::Labelled { .. }) {
+            views.clear();
+        }
 
         // Mode is inferred from the references, exactly as the trait documents:
         // views mean multiview, other images mean image-to-3D, none means text.
@@ -1236,9 +1912,39 @@ impl Model3dProvider for FalModel3dProvider {
         // (whichever mode the refs chose), and the job records it for polls.
         let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint);
 
+        // What the request leaves out goes out as the row's default, where the
+        // arm says so: the quote charges for it.
+        let (texture, pbr) = if spec.row_defaults {
+            (super::bool_or_default(model, "texture", extras.texture), super::bool_or_default(model, "pbr", extras.pbr))
+        } else {
+            (extras.texture, extras.pbr)
+        };
+        let textured = texture != Some(false) || (spec.pbr_textures && pbr == Some(true));
+        // PBR maps belong to a texture: a mesh made without one asks for none.
+        let pbr = if spec.row_defaults && !textured { pbr.map(|_| false) } else { pbr };
+
         let mut body = serde_json::Map::new();
-        if spec.prompt && !base.prompt.trim().is_empty() {
-            body.insert("prompt".into(), json!(base.prompt));
+        if !base.prompt.trim().is_empty() {
+            let field = match spec.prompt {
+                Prompt::None => None,
+                Prompt::Every => Some("prompt"),
+                _ if images.is_empty() => Some("prompt"),
+                Prompt::TextureGuide(field) if textured => Some(field),
+                // The endpoint has nowhere for it: said, rather than lost.
+                Prompt::TextOnly | Prompt::TextureGuide(_) if base.strict => {
+                    return Err(ProviderError::InvalidRequest(match spec.prompt {
+                        Prompt::TextureGuide(_) => format!("'{}' reads a prompt beside an image as guidance for the texture, and this mesh has none; leave the prompt out", model.id),
+                        _ => format!("'{}' takes a prompt or an image, not both; leave the prompt out", model.id),
+                    }));
+                }
+                Prompt::TextOnly | Prompt::TextureGuide(_) => {
+                    tracing::warn!(model = %model.id, "fal 3d: dropping a prompt this endpoint has no field for");
+                    None
+                }
+            };
+            if let Some(field) = field {
+                body.insert(field.into(), json!(base.prompt));
+            }
         }
         if !views.is_empty() {
             let url = |view: &str| views.iter().find(|(v, _)| *v == view).map(|(_, u)| *u);
@@ -1273,6 +1979,21 @@ impl Model3dProvider for FalModel3dProvider {
                     body.insert(field.into(), json!(sent.iter().filter_map(|v| url(v)).collect::<Vec<_>>()));
                     sent
                 }
+                Views::Labelled { field, labels, views: taken } => {
+                    let sent: Vec<(&str, &str)> = taken.iter().copied().filter(|(v, _)| url(v).is_some()).collect();
+                    body.insert(field.into(), json!(sent.iter().filter_map(|(v, _)| url(v)).collect::<Vec<_>>()));
+                    body.insert(labels.into(), json!(sent.iter().map(|(_, label)| *label).collect::<Vec<_>>()));
+                    sent.iter().map(|(v, _)| *v).collect()
+                }
+                Views::Objects { front, field, views: taken } => {
+                    let others: Vec<(&str, Value)> = taken
+                        .iter()
+                        .filter_map(|(v, name)| Some((*v, json!({ "view": name, "image_url": url(v)? }))))
+                        .collect();
+                    body.insert(front.into(), json!(url("front")));
+                    body.insert(field.into(), json!(others.iter().map(|(_, view)| view).collect::<Vec<_>>()));
+                    std::iter::once("front").chain(others.iter().map(|(v, _)| *v)).collect()
+                }
             };
             if let Some((view, _)) = views.iter().find(|(v, _)| !placed.contains(v)) {
                 return Err(ProviderError::InvalidRequest(format!("'{}' takes no view-{view} image", model.id)));
@@ -1285,34 +2006,54 @@ impl Model3dProvider for FalModel3dProvider {
         if let (Some(field), Some(fmt)) = (spec.format_field, vendor_format(&spec, &extras.output_formats, extras.format_source)) {
             body.insert(field.into(), json!(fmt));
         }
-        if let Some(seed) = base.seed {
-            match spec.seed_max {
-                // Refused, not clamped: a clamped seed stops meaning "reproducible".
-                Some(max) if !(0..=max).contains(&seed) => {
-                    return Err(ProviderError::InvalidRequest(format!(
-                        "'{}' accepts a seed in 0..={max}; got {seed}",
-                        model.id
-                    )));
-                }
-                Some(_) => {
-                    body.insert(spec.seed_field.into(), json!(seed));
-                }
-                None => {}
-            }
+        // Or every container at once: which of them to make, where the
+        // endpoint asks, and to download in any case.
+        let want = wanted(spec.outputs, extras);
+        if let Some(field) = spec.outputs_field {
+            body.insert(field.into(), json!(want));
         }
-        if let (Some(toggle), Some(texture)) = (spec.texture, extras.texture) {
+        if let (Some(max), Some(seed)) = (spec.seed_max, base.seed) {
+            body.insert(spec.seed_field.into(), json!(seed_within(model, seed, max)?));
+        }
+        let toggle = if images.is_empty() { spec.text_texture.or(spec.texture) } else { spec.texture };
+        if let (Some(toggle), Some(texture)) = (toggle, texture) {
             body.insert(toggle.field().into(), toggle.value(texture));
         }
-        if let (Some(field), Some(pbr)) = (spec.material_field, extras.pbr) {
+        if let Some(material) = spec.material {
             // `pbr: false` is flat shading, not "no material": Shaded is the
-            // endpoint's own word for it.
-            body.insert(field.into(), json!(if pbr { "PBR" } else { "Shaded" }));
+            // endpoint's own word for it, and None, where it has it, is bare
+            // geometry.
+            let value = match (material.untextured, pbr) {
+                (Some(none), _) if !textured => Some(none),
+                (_, Some(true)) => Some("PBR"),
+                (_, Some(false)) => Some("Shaded"),
+                (_, None) => None,
+            };
+            if let Some(value) = value {
+                body.insert(material.field.into(), json!(value));
+            }
         }
-        if let (Some(field), Some(pbr)) = (spec.pbr_field, extras.pbr) {
+        if let (Some(field), Some(pbr)) = (spec.pbr_field, pbr) {
             body.insert(field.into(), json!(pbr));
         }
-        // Sent only when asked for: on Hunyuan any face count is a paid add-on.
-        if let (Some((field, min, max)), Some(polycount)) = (spec.polycount, extras.target_polycount) {
+        if textured {
+            if let Some((field, value)) = texture_size(model, spec.texture_resolution, extras.texture_resolution)? {
+                body.insert(field.into(), value);
+            }
+        }
+        if let (Some((field, triangle, quad)), Some(topology)) = (spec.topology, extras.topology.as_deref().or(model.string_default("topology"))) {
+            body.insert(field.into(), json!(if topology == "quad" { quad } else { triangle }));
+        }
+        if let (Some(field), Some(symmetry)) = (spec.symmetry_field, extras.symmetry.as_deref().or(model.string_default("symmetry"))) {
+            body.insert(field.into(), json!(symmetry));
+        }
+        if let Some(field) = spec.remesh_field {
+            body.insert(field.into(), json!(true));
+        }
+        // On the older arms sent only when asked for: on Hunyuan 3.1 any face
+        // count is a paid add-on.
+        let polycount = if spec.row_defaults { super::int_or_default(model, "target_polycount", extras.target_polycount) } else { extras.target_polycount };
+        if let (Some((field, min, max)), Some(polycount)) = (spec.polycount, polycount) {
             if !(min..=max).contains(&polycount) {
                 return Err(ProviderError::InvalidRequest(format!(
                     "'{}' takes a target_polycount in {min}..={max}; got {polycount}",
@@ -1333,7 +2074,10 @@ impl Model3dProvider for FalModel3dProvider {
             body.insert(k.clone(), v.clone());
         }
 
-        let (request_id, queue) = self.queue_submit(endpoint, Value::Object(body), &api_key).await?;
+        let (request_id, mut queue) = self.queue_submit(endpoint, Value::Object(body), &api_key).await?;
+        if !spec.outputs.is_empty() {
+            queue["want"] = json!(want);
+        }
         Ok(Model3dGenerationHandle {
             provider_job_id: request_id,
             provider: "fal".to_string(),
@@ -1484,17 +2228,19 @@ impl Model3dProvider for FalModel3dProvider {
             });
         };
 
-        if let Some(op) = resolve_operation(&handle.model) {
-            return self.collect_operation(&op, handle, &result, meta, links_only).await;
+        let spec = resolve_spec(&handle.model);
+        let outputs = resolve_operation(&handle.model).map(|op| op.outputs).or(spec.map(|s| s.outputs)).unwrap_or_default();
+        if !outputs.is_empty() {
+            return self.collect_outputs(outputs, handle, &result, meta, links_only).await;
         }
 
-        // Every endpoint here names it `model_mesh`; some fal 3D variants say
-        // `model_glb`, so both are read rather than assumed.
-        let Some((mesh_url, mesh_ct)) = result
-            .get("model_mesh")
-            .or_else(|| result.get("model_glb"))
-            .and_then(file_url)
-        else {
+        // Some endpoints name it `model_mesh` and some `model_glb`, so both are
+        // read rather than assumed; one that returns two meshes says which.
+        let mesh = match spec.and_then(|s| s.mesh_field) {
+            Some(field) => result.get(field),
+            None => result.get("model_mesh").or_else(|| result.get("model_glb")),
+        };
+        let Some((mesh_url, mesh_ct)) = mesh.and_then(file_url) else {
             return Ok(finished(
                 GenerationStatus::Failed,
                 Some("fal 3d completed without a mesh in its result".into()),
@@ -2869,12 +3615,57 @@ mod tests {
             assert!(src.max_bytes.is_some_and(|b| b <= op.source_max_bytes), "{id}: source size");
             assert_eq!(src.max_faces, op.source_max_faces, "{id}: face limit");
             assert_eq!(src.requires_texture, op.requires_texture, "{id}: texture");
-            assert_eq!(m.params.contains_key("height_m"), op.height_field.is_some(), "{id}: height_m");
-            let formats = m.output_formats_spec().expect("output_formats");
-            assert_eq!(formats.enum_values, op.outputs.iter().map(|(f, _)| *f).collect::<Vec<_>>(), "{id}: native containers");
-            assert!(m.ref_inputs.is_none() && m.prompt.max_length == Some(0), "{id}: a mesh in, nothing else");
+            for (param, taken) in [
+                ("height_m", op.height_field.is_some()),
+                ("pbr", op.pbr_field.is_some()),
+                ("keep_uvs", op.keep_uvs_field.is_some()),
+                ("texture_resolution", op.texture_resolution.is_some()),
+                ("seed", op.seed.is_some()),
+            ] {
+                assert_eq!(m.params.contains_key(param), taken, "{id}: {param}");
+            }
+            // Meshy on fal has no field for the one skeleton it rigs.
+            if let Some((_, names)) = op.skeletons {
+                let Some(ParamSpec::String(s)) = m.params.get("skeleton") else { panic!("{id}: skeleton") };
+                assert_eq!(s.enum_values, names.iter().map(|(s, _)| *s).collect::<Vec<_>>(), "{id}: skeletons");
+            }
+            for size in sizes_of(&m) {
+                assert!(op.texture_resolution.unwrap().1.value(size).is_some(), "{id}: no name for {size}");
+            }
+            assert_containers(&m, op.format_values, op.outputs);
+            assert_eq!(m.extra_allowlist, op.extras, "{id}: the extras the adapter sends");
+            assert_eq!(m.prompt.max_length != Some(0), op.prompt_field.is_some(), "{id}: prompt");
+            let style = m.ref_inputs.as_ref().and_then(|r| r.roles.get("style"));
+            assert_eq!(style.is_some(), op.style_field.is_some(), "{id}: style images");
+            if let Some(style) = style {
+                assert_eq!(style.required, op.prompt_field.is_none(), "{id}: an image is required iff no prompt can stand in");
+                assert_eq!(style.max_count > 1, op.styles_field.is_some(), "{id}: several images iff there is a list for them");
+            }
             assert!(m.docs_url.as_deref().is_some_and(|u| u.contains(op.endpoint)), "{id}: docs_url");
         }
+    }
+
+    /// The texture sizes a row offers.
+    fn sizes_of(m: &ModelSchema) -> Vec<u32> {
+        match m.params.get("texture_resolution") {
+            Some(ParamSpec::Int(s)) => s.values.iter().map(|v| u32::try_from(*v).unwrap()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A row's `output_formats` are what its endpoint makes: the containers
+    /// one job returns together, the one it is asked for, or glb.
+    fn assert_containers(m: &ModelSchema, format_values: &[&str], outputs: &[(&str, &str)]) {
+        let together: Vec<&str> = outputs.iter().map(|(f, _)| *f).collect();
+        let native = match (together.as_slice(), format_values) {
+            ([], []) => vec!["glb"],
+            ([], one) => one.to_vec(),
+            (all, _) => all.to_vec(),
+        };
+        let formats = m.output_formats_spec().expect("every fal 3D row declares output_formats");
+        assert_eq!(formats.enum_values, native, "{}: output_formats must be what the endpoint emits", m.id);
+        assert_eq!(formats.returned_together, together, "{}: what one job returns together", m.id);
+        assert_eq!(formats.max_items, Some(1), "{}: one job per generation", m.id);
     }
 
     #[test]
@@ -2887,20 +3678,32 @@ mod tests {
             assert_eq!(m.capabilities.image_to_3d, s.image_to_3d.is_some(), "{id}: image_to_3d");
             assert_eq!(m.capabilities.multiview_to_3d, s.multiview_to_3d.is_some(), "{id}: multiview_to_3d");
             assert_eq!(s.multiview_to_3d.is_some(), !matches!(s.views, Views::None), "{id}: a multiview arm says where its views go");
-            assert_eq!(m.prompt.max_length == Some(0), !s.prompt, "{id}: prompt is declared iff the endpoint has one");
-
-            let formats = m.output_formats_spec().expect("every fal 3D row declares output_formats");
-            let native: Vec<&str> = if s.format_values.is_empty() { vec!["glb"] } else { s.format_values.to_vec() };
-            assert_eq!(formats.enum_values, native, "{id}: output_formats must be what the endpoint emits");
-            assert_eq!(formats.max_items, Some(1), "{id}: one container per fal job");
+            assert_eq!(m.prompt.max_length == Some(0), s.prompt == Prompt::None, "{id}: prompt is declared iff the endpoint has one");
+            assert_containers(&m, s.format_values, s.outputs);
 
             match (m.params.get("seed"), s.seed_max) {
                 (Some(ParamSpec::Seed(seed)), Some(max)) => assert_eq!((seed.min, seed.max), (0, max), "{id}: seed range"),
                 (None, None) => {}
                 other => panic!("{id}: seed declared {:?} but endpoint max is {:?}", other.0.is_some(), other.1),
             }
-            assert_eq!(m.params.contains_key("texture"), s.texture.is_some(), "{id}: texture");
-            assert_eq!(m.params.contains_key("pbr"), s.material_field.is_some() || s.pbr_field.is_some(), "{id}: pbr");
+            let textured = s.texture.is_some() || s.material.is_some_and(|m| m.untextured.is_some());
+            assert_eq!(m.params.contains_key("texture"), textured, "{id}: texture");
+            assert_eq!(m.params.contains_key("pbr"), s.material.is_some() || s.pbr_field.is_some(), "{id}: pbr");
+            assert_eq!(m.params.contains_key("texture_resolution"), s.texture_resolution.is_some(), "{id}: texture_resolution");
+            for size in sizes_of(&m) {
+                assert!(s.texture_resolution.unwrap().1.value(size).is_some(), "{id}: no name for {size}");
+            }
+            assert_eq!(m.params.contains_key("topology"), s.topology.is_some(), "{id}: topology");
+            assert_eq!(m.params.contains_key("symmetry"), s.symmetry_field.is_some(), "{id}: symmetry");
+            // A row whose default goes out must have one wherever the price or
+            // the readable size depends on it.
+            if s.row_defaults {
+                for param in ["texture", "pbr", "texture_resolution", "topology", "symmetry"] {
+                    let has_default = |p: &ParamSpec| crate::capabilities::pricing::param_default(p).is_some();
+                    assert!(m.params.get(param).is_none_or(has_default), "{id}: {param} has no default to send");
+                }
+            }
+            assert!(s.remesh_field.is_none() || super::super::int_or_default(&m, "target_polycount", None).is_some(), "{id}: remeshed to what");
             match (m.params.get("target_polycount"), s.polycount) {
                 (Some(ParamSpec::Int(p)), Some((_, min, max))) => {
                     assert_eq!((p.min, p.max), (Some(i64::from(min)), Some(i64::from(max))), "{id}: target_polycount range")
@@ -2908,8 +3711,8 @@ mod tests {
                 (None, None) => {}
                 other => panic!("{id}: target_polycount declared {:?} but the endpoint's is {:?}", other.0.is_some(), other.1),
             }
-            for unmapped in ["topology", "symmetry", "rig", "negative_prompt"] {
-                assert!(!m.params.contains_key(unmapped), "{id} declares {unmapped}, which no fal 3D endpoint takes");
+            for unmapped in ["rig", "negative_prompt"] {
+                assert!(!m.params.contains_key(unmapped), "{id} declares {unmapped}, which litegen sends to no fal 3D endpoint");
             }
 
             let reserved = s.mapped_fields();
@@ -2936,6 +3739,8 @@ mod tests {
                 Views::Ordered { order, .. } => (order.iter().copied().collect(), order),
                 Views::Named(fields) => (fields.iter().map(|(v, _)| *v).collect(), &[]),
                 Views::Unordered { views, .. } => (views.iter().copied().collect(), &[]),
+                Views::Labelled { views, .. } => (views.iter().map(|(v, _)| *v).collect(), &[]),
+                Views::Objects { views, .. } => (views.iter().map(|(v, _)| *v).chain(["front"]).collect(), &[]),
             };
             assert_eq!(declared, taken, "{id}: a view-* role for exactly the views the endpoint takes");
             assert_eq!(refs.view_order, order, "{id}: view_order is the endpoint's list order");
@@ -3026,5 +3831,503 @@ mod tests {
             assert!(r.healthy && r.message.contains("isn't checked"), "{}", r.message);
         }
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    // ─── The 2026-12-23 arms: each endpoint's own body, whole ───────────────
+    //
+    // Every body below is compared whole, so a field the endpoint does not
+    // define, or a paid add-on nobody asked for, fails the test. Where a
+    // request leaves a param out, the row's own default is sent: it is what
+    // the quote charges for.
+
+    const IMG: &str = "https://example.com/robot.png";
+
+    /// The body fal receives at `endpoint` for one request on `id`.
+    async fn sent_to(id: &str, endpoint: &str, b: BaseGenerationRequest, x: Model3dExtras, refs: MaterializedRequest) -> Value {
+        let server = MockServer::start().await;
+        mount_submit(&server, endpoint, "job-1").await;
+        let h = provider(&server).generate(&schema(id), &b, &x, &refs).await.unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(h.stage_context.as_ref().unwrap()["endpoint"], endpoint, "{id}");
+        submitted_body(&server).await
+    }
+
+    fn view_url(view: &str) -> String {
+        format!("https://example.com/view-{view}.png")
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hunyuan-3d/v3.6/text-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hunyuan-3d/v3.6/image-to-3d>
+    #[tokio::test]
+    async fn hunyuan_3_6_sends_text_one_image_or_labelled_views() {
+        let id = "fal/hunyuan3d-v3.6";
+        let (text, image) = ("hunyuan-3d/v3.6/text-to-3d", "hunyuan-3d/v3.6/image-to-3d");
+        let body = sent_to(id, text, base("a red fox", id), extras(&["glb"]), no_images()).await;
+        assert_eq!(body, json!({ "prompt": "a red fox", "generate_type": "Normal", "enable_pbr": false, "face_count": 2_000_000, "texture_resolution": "4k" }));
+
+        // Untextured: "Geometry … ignores every texture option", so none is sent.
+        let mut x = extras(&["glb"]);
+        x.texture = Some(false);
+        x.pbr = Some(true);
+        x.target_polycount = Some(50_000);
+        let body = sent_to(id, image, base("", id), x, images(&[IMG])).await;
+        assert_eq!(body, json!({ "image_url": IMG, "generate_type": "Geometry", "enable_pbr": false, "face_count": 50_000 }));
+
+        let mut x = extras(&["glb"]);
+        x.texture_resolution = Some(8192);
+        let body = sent_to(id, image, base("", id), x, views(&["view-front-left", "view-top", "view-front", "view-left"])).await;
+        assert_eq!(body["image_url"], view_url("front"));
+        assert_eq!(
+            body["view_images"],
+            json!([
+                { "view": "left", "image_url": view_url("left") },
+                { "view": "top", "image_url": view_url("top") },
+                { "view": "left_front", "image_url": view_url("front-left") },
+            ])
+        );
+        assert_eq!(body["texture_resolution"], "8k");
+
+        // A lone front view is the plain image input, at the plain image price.
+        let body = sent_to(id, image, base("", id), extras(&["glb"]), views(&["view-front"])).await;
+        assert_eq!(body["image_url"], view_url("front"));
+        assert!(body.get("view_images").is_none(), "{body}");
+    }
+
+    /// The image endpoints of Hunyuan3D, Tripo and the rest define no prompt:
+    /// one sent beside an image is refused, not silently ignored, and a
+    /// caller that says `strict: false` gets its image made without it.
+    #[tokio::test]
+    async fn a_prompt_beside_an_image_the_endpoint_cannot_read_is_refused() {
+        for (id, endpoint) in [("fal/hunyuan3d-v3.6", "hunyuan-3d/v3.6/image-to-3d"), ("fal/tripo-h3.5", "tripo3d/h3.5/image-to-3d")] {
+            let server = MockServer::start().await;
+            let err = provider(&server).generate(&schema(id), &base("make it blue", id), &extras(&["glb"]), &images(&[IMG])).await.unwrap_err();
+            assert!(matches!(err, ProviderError::InvalidRequest(ref m) if m.contains("prompt")), "{id}: {err}");
+            assert!(server.received_requests().await.unwrap().is_empty(), "{id}");
+            let mut lax = base("make it blue", id);
+            lax.strict = false;
+            let body = sent_to(id, endpoint, lax, extras(&["glb"]), images(&[IMG])).await;
+            assert!(body.get("prompt").is_none(), "{id}: {body}");
+        }
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.5/text-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.5/image-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.5/multi-image-to-3d>
+    #[tokio::test]
+    async fn meshy_7_5_always_remeshes_and_names_the_containers_it_wants() {
+        let id = "fal/meshy-v7.5";
+        let body = sent_to(id, "meshy/v7.5/text-to-3d", base("a brass owl", id), extras(&["glb", "obj"]), no_images()).await;
+        assert_eq!(
+            body,
+            json!({
+                "prompt": "a brass owl", "mode": "full", "enable_pbr": false, "should_remesh": true, "topology": "triangle",
+                "target_polycount": 300_000, "texture_resolution": "2k", "target_formats": ["glb"],
+            }),
+            "a mesh left at Meshy's own count can be larger than litegen reads"
+        );
+
+        let mut x = extras(&["glb"]);
+        x.texture = Some(false);
+        let body = sent_to(id, "meshy/v7.5/text-to-3d", base("a brass owl", id), x, no_images()).await;
+        assert_eq!((&body["mode"], &body["enable_pbr"]), (&json!("preview"), &json!(false)));
+        assert!(body.get("texture_resolution").is_none(), "{body}");
+
+        // An image arm spells the toggle its own way, and reads a prompt as
+        // guidance for the texture.
+        let mut x = extras(&["glb", "fbx"]);
+        x.pbr = Some(true);
+        x.topology = Some("quad".into());
+        x.target_polycount = Some(20_000);
+        x.texture_resolution = Some(4096);
+        let server = MockServer::start().await;
+        mount_submit(&server, "meshy/v7.5/image-to-3d", "m-1").await;
+        let h = provider(&server).generate(&schema(id), &base("aged brass", id), &x, &images(&[IMG])).await.expect("submit");
+        assert_eq!(
+            submitted_body(&server).await,
+            json!({
+                "image_url": IMG, "texture_prompt": "aged brass", "should_texture": true, "enable_pbr": true, "should_remesh": true,
+                "topology": "quad", "target_polycount": 20_000, "texture_resolution": "4k", "target_formats": ["glb", "fbx"],
+            })
+        );
+        assert_eq!(h.stage_context.as_ref().unwrap()["want"], json!(["glb", "fbx"]));
+
+        // `format_source: glb`: litegen makes the fbx, so only the glb is asked for.
+        let mut x = extras(&["glb", "fbx", "usdz"]);
+        x.format_source = Some(crate::types::Model3dFormatSource::Glb);
+        let body = sent_to(id, "meshy/v7.5/image-to-3d", base("", id), x, images(&[IMG])).await;
+        assert_eq!(body["target_formats"], json!(["glb"]));
+
+        let body = sent_to(id, "meshy/v7.5/multi-image-to-3d", base("", id), extras(&["glb"]), views(&["view-back", "view-front", "view-left"])).await;
+        assert_eq!(body["image_urls"], json!([view_url("front"), view_url("left"), view_url("back")]), "front first");
+        assert!(body.get("image_url").is_none(), "{body}");
+        let body = sent_to(id, "meshy/v7.5/image-to-3d", base("", id), extras(&["glb"]), views(&["view-front"])).await;
+        assert_eq!(body["image_url"], view_url("front"), "one view is one image");
+    }
+
+    /// An untextured Meshy mesh has no texture to guide, so a prompt beside
+    /// its image has nowhere to go.
+    #[tokio::test]
+    async fn a_texture_prompt_for_an_untextured_mesh_is_refused() {
+        let server = MockServer::start().await;
+        let mut x = extras(&["glb"]);
+        x.texture = Some(false);
+        let id = "fal/meshy-v7.5";
+        let err = provider(&server).generate(&schema(id), &base("aged brass", id), &x, &images(&[IMG])).await.unwrap_err();
+        assert!(matches!(err, ProviderError::InvalidRequest(ref m) if m.contains("texture")), "{err}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.1/image-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t3-preview/text-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2.5/text-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/t2/image-to-3d>
+    #[tokio::test]
+    async fn the_other_meshy_models_take_their_own_fields() {
+        let id = "fal/meshy-v7.1";
+        let mut x = extras(&["glb"]);
+        x.symmetry = Some("on".into());
+        let body = sent_to(id, "meshy/v7.1/image-to-3d", base("", id), x, images(&[IMG])).await;
+        assert_eq!(
+            body,
+            json!({ "image_url": IMG, "should_texture": true, "enable_pbr": false, "topology": "triangle", "target_polycount": 30_000, "symmetry_mode": "on" }),
+            "7.1 remeshes by default, and returns every container without being asked"
+        );
+        let body = sent_to(id, "meshy/v7.1/text-to-3d", base("an owl", id), extras(&["glb"]), no_images()).await;
+        assert_eq!((&body["mode"], &body["symmetry_mode"]), (&json!("full"), &json!("auto")));
+
+        let id = "fal/meshy-t3-preview";
+        let body = sent_to(id, "meshy/t3-preview/text-to-3d", base("an owl", id), extras(&["glb"]), no_images()).await;
+        assert_eq!(
+            body,
+            json!({ "prompt": "an owl", "should_texture": true, "enable_pbr": false, "topology": "quad", "texture_resolution": "2k", "target_formats": ["glb"] }),
+            "its own face count when none is asked for: it depends on the topology"
+        );
+
+        for (id, text, image, faces) in [
+            ("fal/meshy-t2.5", "meshy/t2.5/text-to-3d", "meshy/t2.5/image-to-3d", 15_000),
+            ("fal/meshy-t2", "meshy/t2/text-to-3d", "meshy/t2/image-to-3d", 4_000),
+        ] {
+            let body = sent_to(id, text, base("an owl", id), extras(&["glb"]), no_images()).await;
+            assert_eq!(body, json!({ "prompt": "an owl", "mode": "full", "enable_pbr": false, "target_polycount": faces }), "{id}");
+            let mut x = extras(&["glb"]);
+            x.texture = Some(false);
+            x.target_polycount = Some(900);
+            let body = sent_to(id, image, base("", id), x, images(&[IMG])).await;
+            assert_eq!(body, json!({ "image_url": IMG, "should_texture": false, "enable_pbr": false, "target_polycount": 900 }), "{id}");
+        }
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.5/text-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.5/multiview-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/p2/image-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/h3.1/text-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=tripo3d/p1/image-to-3d>
+    #[tokio::test]
+    async fn tripo_sends_a_face_limit_litegen_can_read_and_both_texture_switches() {
+        let id = "fal/tripo-h3.5";
+        let mut b = base("a small house", id);
+        b.seed = Some(7);
+        let body = sent_to(id, "tripo3d/h3.5/text-to-3d", b, extras(&["glb"]), no_images()).await;
+        assert_eq!(
+            body,
+            json!({ "prompt": "a small house", "texture": true, "pbr": true, "face_limit": 2_000_000, "model_seed": 7 }),
+            "left to itself H3.5 makes about 5 million faces, more than litegen reads"
+        );
+        // pbr "If true, texture is also enabled": only both off is untextured,
+        // so a texture switched off alone goes out beside the row's pbr.
+        let mut x = extras(&["glb"]);
+        x.texture = Some(false);
+        let body = sent_to(id, "tripo3d/h3.5/image-to-3d", base("", id), x, images(&[IMG])).await;
+        assert_eq!((&body["texture"], &body["pbr"]), (&json!(false), &json!(true)), "as the quote charges it");
+        let mut x = extras(&["glb"]);
+        x.texture = Some(false);
+        x.pbr = Some(false);
+        x.extra = Some(json!({ "geometry_quality": "detailed" }));
+        let body = sent_to(id, "tripo3d/h3.5/image-to-3d", base("", id), x, images(&[IMG])).await;
+        assert_eq!(body, json!({ "image_url": IMG, "texture": false, "pbr": false, "face_limit": 2_000_000, "geometry_quality": "detailed" }));
+        let body = sent_to(id, "tripo3d/h3.5/multiview-to-3d", base("", id), extras(&["glb"]), views(&["view-left", "view-front"])).await;
+        assert_eq!(body["image_urls"], json!([view_url("front"), view_url("left")]));
+        let body = sent_to(id, "tripo3d/h3.5/image-to-3d", base("", id), extras(&["glb"]), views(&["view-front"])).await;
+        assert_eq!(body["image_url"], view_url("front"), "multiview takes 2 to 4 images; one is an image");
+
+        for (id, endpoint) in [("fal/tripo-p2", "tripo3d/p2/image-to-3d"), ("fal/tripo-h3.1", "tripo3d/h3.1/image-to-3d")] {
+            let body = sent_to(id, endpoint, base("", id), extras(&["glb"]), images(&[IMG])).await;
+            assert_eq!(body, json!({ "image_url": IMG, "texture": true, "pbr": true }), "{id}");
+        }
+        let body = sent_to("fal/tripo-h3.1", "tripo3d/h3.1/text-to-3d", base("a key", "fal/tripo-h3.1"), extras(&["glb"]), no_images()).await;
+        assert_eq!(body["prompt"], "a key");
+        let body = sent_to("fal/tripo-p1", "tripo3d/p1/image-to-3d", base("", "fal/tripo-p1"), extras(&["glb"]), images(&[IMG])).await;
+        assert_eq!(body, json!({ "image_url": IMG, "texture": true }), "P1 has no pbr field");
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast>
+    #[tokio::test]
+    async fn rodin_2_5_takes_one_material_and_its_images_beside_a_prompt() {
+        for (id, text, image) in [
+            ("fal/hyper3d-rodin-v2.5", "fal-ai/hyper3d/rodin/v2.5/text-to-3d", "fal-ai/hyper3d/rodin/v2.5"),
+            ("fal/hyper3d-rodin-v2.5-fast", "fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast", "fal-ai/hyper3d/rodin/v2.5/fast"),
+        ] {
+            let body = sent_to(id, text, base("a lamp", id), extras(&["glb"]), no_images()).await;
+            assert_eq!(body, json!({ "prompt": "a lamp", "geometry_file_format": "glb", "material": "PBR" }), "{id}: never All, which returns two meshes");
+            let mut x = extras(&["fbx"]);
+            x.pbr = Some(false);
+            let body = sent_to(id, image, base("brushed steel", id), x, images(&[IMG, "https://example.com/back.png"])).await;
+            assert_eq!(
+                body,
+                json!({ "prompt": "brushed steel", "image_urls": [IMG, "https://example.com/back.png"], "geometry_file_format": "fbx", "material": "Shaded" }),
+                "{id}"
+            );
+            let mut x = extras(&["glb"]);
+            x.texture = Some(false);
+            let body = sent_to(id, image, base("", id), x, views(&["view-left", "view-front"])).await;
+            assert_eq!(body["material"], "None", "{id}: geometry only");
+            assert_eq!(body["image_urls"], json!([view_url("front"), view_url("left")]), "{id}: the first image makes the material");
+        }
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/lowpoly/image-to-3d>
+    #[tokio::test]
+    async fn hyper3d_low_poly_labels_each_view_and_names_its_polygons() {
+        let id = "fal/hyper3d-lowpoly";
+        let body = sent_to(id, "hyper3d/lowpoly/image-to-3d", base("", id), extras(&["glb"]), views(&["view-top", "view-front", "view-back-right"])).await;
+        assert_eq!(
+            body,
+            json!({
+                "image_urls": [view_url("front"), view_url("back-right"), view_url("top")], "image_labels": ["F", "BR", "U"],
+                "geometry_file_format": "glb", "material": "Shaded", "mesh_mode": "Quad", "face_count": 4000, "resolution": "Basic",
+            })
+        );
+        let mut x = extras(&["usdz"]);
+        x.topology = Some("triangle".into());
+        x.pbr = Some(true);
+        x.texture_resolution = Some(4096);
+        x.target_polycount = Some(800);
+        let body = sent_to(id, "hyper3d/lowpoly/image-to-3d", base("rusty", id), x, images(&[IMG])).await;
+        assert_eq!(
+            body,
+            json!({
+                "prompt": "rusty", "image_urls": [IMG], "geometry_file_format": "usdz", "material": "PBR", "mesh_mode": "Raw",
+                "face_count": 800, "resolution": "High",
+            }),
+            "an image without a view has no label"
+        );
+        let mut x = extras(&["glb"]);
+        x.texture = Some(false);
+        let body = sent_to(id, "hyper3d/lowpoly/text-to-3d", base("a tree", id), x, no_images()).await;
+        assert_eq!(body, json!({ "prompt": "a tree", "geometry_file_format": "glb", "material": "None", "mesh_mode": "Quad", "face_count": 4000 }));
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seed3d/v3>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis-2>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/v3.0/image-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/v3.0/multi-view-to-3d>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=speridlabs/idol/max>
+    #[tokio::test]
+    async fn the_image_only_models_take_their_own_fields() {
+        let id = "fal/seed3d-v3";
+        let body = sent_to(id, "bytedance/seed3d/v3", base("", id), extras(&["glb", "fbx"]), images(&[IMG])).await;
+        assert_eq!(body, json!({ "image_url": IMG, "texture": true, "output_format": "glb" }), "its fbx is a zip, so litegen makes the fbx from the glb");
+        let mut x = extras(&["usdz"]);
+        x.texture = Some(false);
+        let body = sent_to(id, "bytedance/seed3d/v3", base("", id), x, views(&["view-bottom", "view-front", "view-right"])).await;
+        assert_eq!(
+            body,
+            json!({ "image_url": view_url("front"), "right_image_url": view_url("right"), "bottom_image_url": view_url("bottom"), "texture": false, "output_format": "usdz" })
+        );
+
+        let id = "fal/trellis-2";
+        let mut x = extras(&["glb"]);
+        x.texture_resolution = Some(4096);
+        x.extra = Some(json!({ "resolution": 1536, "decimation_target": 100_000 }));
+        let mut b = base("", id);
+        b.seed = Some(9);
+        let body = sent_to(id, "fal-ai/trellis-2", b, x, images(&[IMG])).await;
+        assert_eq!(body, json!({ "image_url": IMG, "texture_size": 4096, "seed": 9, "resolution": 1536, "decimation_target": 100_000 }));
+
+        let id = "fal/hi3d-v3";
+        let body = sent_to(id, "hitem3d/hi3d/v3.0/image-to-3d", base("", id), extras(&["glb"]), images(&[IMG])).await;
+        assert_eq!(body, json!({ "image_url": IMG, "enable_texture": true, "enable_pbr": true, "export_format": "glb", "face_count": 2_000_000 }));
+        let mut x = extras(&["fbx"]);
+        x.texture = Some(false);
+        x.target_polycount = Some(500_000);
+        let body = sent_to(id, "hitem3d/hi3d/v3.0/multi-view-to-3d", base("", id), x, views(&["view-front", "view-back", "view-right"])).await;
+        assert_eq!(
+            body,
+            json!({
+                "front_image_url": view_url("front"), "back_image_url": view_url("back"), "right_image_url": view_url("right"),
+                "enable_texture": false, "enable_pbr": false, "export_format": "fbx", "face_count": 500_000,
+            })
+        );
+
+        for (id, endpoint) in [("fal/idol-max", "speridlabs/idol/max"), ("fal/idol-max-turbo", "speridlabs/idol/max/turbo")] {
+            let mut x = extras(&["glb"]);
+            x.pbr = Some(true);
+            let body = sent_to(id, endpoint, base("", id), x, images(&[IMG])).await;
+            assert_eq!(body, json!({ "image_url": IMG, "enable_pbr": true }), "{id}: no rig is sent, so none is billed");
+        }
+    }
+
+    /// Meshy on fal returns every container at once (`model_glb`, and the
+    /// rest in `model_urls`): the glb and the promised fbx are downloaded,
+    /// and nothing else.
+    #[tokio::test]
+    async fn a_meshy_result_delivers_the_containers_the_job_wanted() {
+        let server = MockServer::start().await;
+        let endpoint = "meshy/v7.5/image-to-3d";
+        let file = |name: &str| json!({ "url": format!("{}/cdn/{name}", server.uri()), "content_type": "application/octet-stream" });
+        mount_get(&server, &status_path(endpoint, "m-1"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
+        mount_get(&server, &result_path(endpoint, "m-1"), ResponseTemplate::new(200).set_body_json(json!({
+            "model_glb": file("model.glb"),
+            "model_urls": { "glb": file("model.glb"), "fbx": file("model.fbx"), "obj": file("model.obj"), "usdz": null },
+        }))).await;
+        let glb = crate::providers::model3d::glb::generate_cube_glb("an owl");
+        mount_get(&server, "/cdn/model.glb", ResponseTemplate::new(200).set_body_bytes(glb.clone())).await;
+        mount_get(&server, "/cdn/model.fbx", ResponseTemplate::new(200).set_body_bytes(b"Kaydara FBX Binary  \0".to_vec())).await;
+        for (want, formats) in [(json!(["glb", "fbx"]), vec!["glb", "fbx"]), (json!(["glb"]), vec!["glb"])] {
+            let mut h = handle("fal/meshy-v7.5", endpoint, "m-1", &server);
+            h.stage_context.as_mut().unwrap()["want"] = want;
+            let done = provider(&server).poll_status(&h).await.unwrap();
+            assert_eq!(done.status, GenerationStatus::Completed, "{:?}", done.error);
+            assert_eq!(done.files.iter().map(|f| f.format.as_str()).collect::<Vec<_>>(), formats);
+            assert_eq!(done.files[0].bytes, glb);
+        }
+    }
+
+    /// Idol returns two meshes: `game_glb`, the textured one its page sells,
+    /// and `model_glb`, the raw vertex-coloured surface behind it.
+    #[tokio::test]
+    async fn idol_delivers_its_game_ready_mesh() {
+        let server = MockServer::start().await;
+        let endpoint = "speridlabs/idol/max";
+        let file = |name: &str| json!({ "url": format!("{}/cdn/{name}", server.uri()), "content_type": "model/gltf-binary" });
+        mount_get(&server, &status_path(endpoint, "i-1"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
+        mount_get(&server, &result_path(endpoint, "i-1"), ResponseTemplate::new(200).set_body_json(json!({ "model_glb": file("raw.glb"), "game_glb": file("game.glb") }))).await;
+        let game = crate::providers::model3d::glb::generate_cube_glb("a chest");
+        mount_get(&server, "/cdn/game.glb", ResponseTemplate::new(200).set_body_bytes(game.clone())).await;
+        let done = poll(&server, "fal/idol-max", endpoint, "i-1").await.unwrap();
+        assert_eq!(done.status, GenerationStatus::Completed, "{:?}", done.error);
+        assert_eq!(done.files.len(), 1);
+        assert_eq!(done.files[0].bytes, game);
+    }
+
+    // ─── Operations: Hyper3D rigging, and painting a mesh ───────────────────
+
+    /// The style images of a texture request.
+    fn styles(urls: &[&str]) -> MaterializedRequest {
+        MaterializedRequest {
+            refs: urls
+                .iter()
+                .map(|u| MaterializedRef { role: "style".into(), form: MaterializedRefForm::Url(u.to_string()), time_s: None })
+                .collect(),
+            cleanup: Cleanup::empty(),
+        }
+    }
+
+    fn glb_uri(glb: &[u8]) -> String {
+        use base64::Engine;
+        format!("data:model/gltf-binary;base64,{}", base64::engine::general_purpose::STANDARD.encode(glb))
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/rigging>
+    #[tokio::test]
+    async fn hyper3d_rigging_names_one_container_and_a_bone_template() {
+        let id = "fal/hyper3d-rig";
+        let (mut x, glb) = rig_extras(&["glb"], None);
+        x.skeleton = Some("avian".into());
+        let body = sent_to(id, "hyper3d/rigging", base("", id), x, no_images()).await;
+        assert_eq!(body, json!({ "model_url": glb_uri(&glb), "geometry_file_format": "glb", "bone_template": "bird" }));
+        let (mut x, glb) = rig_extras(&["glb", "fbx"], None);
+        x.extra = Some(json!({ "skinning_method": "core", "bone_template": "kaiju" }));
+        let body = sent_to(id, "hyper3d/rigging", base("", id), x, no_images()).await;
+        assert_eq!(
+            body,
+            json!({ "model_url": glb_uri(&glb), "geometry_file_format": "fbx", "skinning_method": "core" }),
+            "no skeleton named: Hyper3D picks the template, and an extra cannot name one behind litegen's back"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hyper3d_rig_is_its_model_mesh_in_the_container_asked_for() {
+        let server = MockServer::start().await;
+        let endpoint = "hyper3d/rigging";
+        let file = |name: &str| json!({ "url": format!("{}/cdn/{name}", server.uri()), "content_type": "application/octet-stream" });
+        mount_get(&server, &status_path(endpoint, "r-1"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
+        mount_get(&server, &result_path(endpoint, "r-1"), ResponseTemplate::new(200).set_body_json(json!({
+            "model_mesh": file("rigged.fbx"), "rigged_character_glb": file("rigged.glb"), "textures": [],
+        }))).await;
+        mount_get(&server, "/cdn/rigged.fbx", ResponseTemplate::new(200).set_body_bytes(b"Kaydara FBX Binary  \0".to_vec())).await;
+        let done = poll(&server, "fal/hyper3d-rig", endpoint, "r-1").await.unwrap();
+        assert_eq!(done.status, GenerationStatus::Completed, "{:?}", done.error);
+        assert_eq!(done.files.iter().map(|f| f.format.as_str()).collect::<Vec<_>>(), ["fbx"]);
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7/retexture>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/n1/retexture>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v6-lite/retexture>
+    #[tokio::test]
+    async fn meshy_retexture_paints_from_a_prompt_or_style_images() {
+        let id = "fal/meshy-v7-retexture";
+        let (mut x, glb) = rig_extras(&["glb"], None);
+        x.keep_uvs = Some(false);
+        x.texture_resolution = Some(8192);
+        let body = sent_to(id, "meshy/v7/retexture", base("mossy stone", id), x, no_images()).await;
+        assert_eq!(
+            body,
+            json!({ "model_url": glb_uri(&glb), "text_style_prompt": "mossy stone", "enable_pbr": false, "texture_resolution": "8k", "enable_original_uv": false })
+        );
+        let (x, glb) = rig_extras(&["glb"], None);
+        let body = sent_to(id, "meshy/v7/retexture", base("", id), x, styles(&[IMG])).await;
+        assert_eq!(
+            body,
+            json!({ "model_url": glb_uri(&glb), "image_style_url": IMG, "enable_pbr": false, "texture_resolution": "2k", "enable_original_uv": true })
+        );
+        let (x, _) = rig_extras(&["glb"], None);
+        let body = sent_to("fal/meshy-v6-lite-retexture", "meshy/v6-lite/retexture", base("mossy stone", "fal/meshy-v6-lite-retexture"), x, no_images()).await;
+        assert_eq!(body["texture_resolution"], "2k");
+
+        // N1 paints from one image or from up to four views of the look.
+        let id = "fal/meshy-n1-retexture";
+        let (x, glb) = rig_extras(&["glb"], None);
+        let body = sent_to(id, "meshy/n1/retexture", base("", id), x, styles(&[IMG])).await;
+        assert_eq!(body, json!({ "model_url": glb_uri(&glb), "image_style_url": IMG, "enable_original_uv": true }));
+        let (x, glb) = rig_extras(&["glb"], None);
+        let body = sent_to(id, "meshy/n1/retexture", base("", id), x, styles(&[IMG, "https://example.com/b.png"])).await;
+        assert_eq!(body, json!({ "model_url": glb_uri(&glb), "multiview_image_urls": [IMG, "https://example.com/b.png"], "enable_original_uv": true }));
+    }
+
+    /// "If both are provided, image_style_url takes precedence": Meshy would
+    /// drop the prompt without a word, so litegen says so instead.
+    #[tokio::test]
+    async fn meshy_retexture_refuses_a_prompt_beside_a_style_image() {
+        let id = "fal/meshy-v7-retexture";
+        let server = MockServer::start().await;
+        let (x, _) = rig_extras(&["glb"], None);
+        let err = provider(&server).generate(&schema(id), &base("mossy stone", id), &x, &styles(&[IMG])).await.unwrap_err();
+        assert!(matches!(err, ProviderError::InvalidRequest(ref m) if m.contains("prompt") && m.contains("style")), "{err}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let mut lax = base("mossy stone", id);
+        lax.strict = false;
+        let (x, _) = rig_extras(&["glb"], None);
+        let body = sent_to(id, "meshy/v7/retexture", lax, x, styles(&[IMG])).await;
+        assert!(body.get("text_style_prompt").is_none() && body["image_style_url"] == IMG, "{body}");
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seed3d/v3/texture>
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis-2/retexture>
+    #[tokio::test]
+    async fn seed3d_and_trellis_2_paint_from_one_style_image() {
+        let id = "fal/seed3d-v3-texture";
+        let (mut x, glb) = rig_extras(&["glb", "usdz"], None);
+        x.keep_uvs = Some(true);
+        let body = sent_to(id, "bytedance/seed3d/v3/texture", base("", id), x, styles(&[IMG])).await;
+        assert_eq!(body, json!({ "mesh_url": glb_uri(&glb), "image_url": IMG, "texture_resolution": "4k", "preserve_uv": true, "output_format": "usdz" }));
+
+        let id = "fal/trellis-2-retexture";
+        let (mut x, glb) = rig_extras(&["glb"], None);
+        x.extra = Some(json!({ "resolution": 512 }));
+        let mut b = base("", id);
+        b.seed = Some(3);
+        let body = sent_to(id, "fal-ai/trellis-2/retexture", b, x, styles(&[IMG])).await;
+        assert_eq!(body, json!({ "mesh_url": glb_uri(&glb), "image_url": IMG, "texture_size": 2048, "seed": 3, "resolution": 512 }));
     }
 }

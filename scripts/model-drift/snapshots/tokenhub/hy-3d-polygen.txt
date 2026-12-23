@@ -1,0 +1,29 @@
+## 接口文档 › 提交图生低模生成任务
+| 参数名称 | 必选 | 类型 | 参数描述 |
+| model | 是 | string | 模型名称，默认为 hy-3d-polygen-image-3.0。 |
+| image_url | 是 | string | 图片 url，必须为 jpeg/jpg/png/webp 格式，分辨率大于128*128，小于 4096*4096，大小小于10MB。 |
+| num_of_faces | 否 | int | 面数范围100 ~ 60000，默认为 20000，不填或填 0 代表默认。 |
+| polygon_type | 否 | string | 多边形类型，表示模型的表面由几边形图案构成，默认为 triangle。 可选： triangle quadrilateral quadrilateral 按等效三角面预算计算（5000 约得 2500 个四边面）；glb_url 为三角面，原生四边面请用 fbx_url 或 obj_url。查询输出 quads_info：四边面等模式返回含顶点数、面数等统计的 JSON 字符串，其余为空。 |
+| 参数名称 | 类型 | 描述 |
+| id | string | 任务 id（有效期24小时）。 示例值：1315932989749215232 |
+| request_id | string | 唯一请求 id，由服务端生成，每次请求都会返回（若请求因其他原因未能抵达服务端，则该次请求不会获得 request_id）。定位问题时需要提供该次请求的 request_id。 |
+| object | string | 返回对象类型，3d 任务固定返回 3d_job。 |
+| created_at | integer | 任务创建时间。 |
+| status | string | completed：任务成功，failed：任务失败，in_progress：执行中，queued：等待中。 示例值：completed |
+
+## 接口文档 › 查询图生低模生成任务
+| 参数名称 | 必选 | 类型 | 参数描述 |
+| model | 是 | string | 模型名称，默认为 hy-3d-polygen-image-3.0。 示例值：hy-3d-polygen-image-3.0 |
+| id | 是 | string | 任务 id。 示例值：1315932989749215232 |
+| 参数名称 | 类型 | 描述 |
+| status | string | completed：任务成功，failed：任务失败，in_progress：执行中，queued：等待中。 示例值：completed |
+| request_id | string | 唯一请求 id，由服务端生成，每次请求都会返回（若请求因其他原因未能抵达服务端，则该次请求不会获得 request_id）。定位问题时需要提供该次请求的 request_id。 |
+| object | string | 返回对象类型，3d 任务固定返回 3d_job。 |
+| created_at | integer | 任务创建时间。 |
+| result_credit_consumed | integer | 本次任务消耗的积分数量。 |
+| data | list | 返回生成内容。 |
+| data[n].fbx_url | string | 智能减面后的低面数的 fbx 格式3d 模型，有效期1天。 |
+| data[n].obj_url | string | 智能减面后的低面数的 obj 格式3d 模型，有效期1天。 |
+| data[n].glb_url | string | 智能减面后的低面数的 glb 格式3d 模型，有效期1天。 |
+| data[n].image_url | string | 减面生成模型的渲染图片，有效期1天。 |
+| data[n].quads_info | string | 当 polygon_type=quadrilateral 的时候才会输出，四边面信息，包含点数，面数，及坐标信息。 |

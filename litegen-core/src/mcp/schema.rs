@@ -41,6 +41,8 @@ pub enum BodyPlan {
 
 /// The billed tools: they also take the end-user and spend-tag headers.
 const BILLED: [&str; 4] = ["generate_image", "segment_image", "generate_video", "generate_3d_model"];
+/// The tool whose image an agent may name instead of sending.
+pub const SEGMENT: &str = "segment_image";
 /// The tools that can return image previews.
 const PREVIEWS: [&str; 2] = ["generate_image", "get_generation_asset"];
 
@@ -166,6 +168,19 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
             json!({ "type": "boolean", "default": true, "description": "Also return small JPEG previews of the images (longest side 512 px, at most 2). Set false to skip them." }),
         );
         plan.local.push("preview".into());
+    }
+
+    if def.name == SEGMENT {
+        // The API takes the image's bytes, which an agent can only send through
+        // its own context: it names the image, and MCP reads it.
+        for (name, what) in [
+            ("image_generation_id", "The image to segment, by the id of the LiteGen generation that made it."),
+            ("image_url", "The image to segment, by its public http(s) URL."),
+        ] {
+            props.insert(name.into(), json!({ "type": "string", "description": format!("{what} Give exactly one of image_generation_id, image_url and image.") }));
+            plan.local.push(name.into());
+        }
+        required.retain(|r| r != "image");
     }
 
     let mut schema = Map::new();

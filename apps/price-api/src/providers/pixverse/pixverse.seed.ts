@@ -35,6 +35,18 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.2 }],
   },
   {
+    id: "pixverse/v5.5",
+    displayName: "PixVerse V5.5",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.2 }],
+  },
+  {
+    id: "pixverse/v5.6",
+    displayName: "PixVerse V5.6",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.1555556 }],
+  },
+  {
     id: "pixverse/v6",
     displayName: "PixVerse V6",
     mediaType: MediaType.VIDEO,
@@ -45,5 +57,11 @@ export const seed: SeedModel[] = [
     displayName: "PixVerse V6 Max",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.2 }],
+  },
+  {
+    id: "pixverse/v7",
+    displayName: "PixVerse V7",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.35555556 }],
   },
 ];

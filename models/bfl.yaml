@@ -1,9 +1,9 @@
 models:
   # Black Forest Labs (FLUX) direct API. Async: POST /v1/{model} -> poll polling_url.
-  # Auth: x-key header. Image rows only: BFL's video endpoints (POST
-  # /v1/flux-3-video, "Generate a video with FLUX 3.", and the flux-tools
-  # video-edit-v1 / video-upscale-v1 in api.bfl.ai/openapi.json, 2026-11-09)
-  # are not carried. width/height 256-1440 (mult of 32).
+  # Auth: x-key header. Images, and FLUX 3 and 3.1 video since 2026-12-23; the
+  # flux-tools in api.bfl.ai/openapi.json (outpainting, erase, deblur, try-on,
+  # video edit and upscale) are not carried. FLUX 1.1 [pro] and FLUX.1 [dev]:
+  # width/height 256-1440 (mult of 32).
   - id: bfl/flux-pro-1.1
     provider: bfl
     media_type: image
@@ -45,9 +45,9 @@ models:
     display_name: FLUX.1 [dev]
     description: Black Forest Labs FLUX.1 dev (hosted) text-to-image (Redux image_prompt ref).
     docs_url: https://docs.bfl.ml/api-reference/models/generate-an-image-with-flux1-%5Bdev%5D
-    # "FLUX.1 [dev]" "Per image" "$0.025/img" on bfl.ai/pricing (its structured
-    # data too: "price":0.025). The docs pricing table no longer lists FLUX.1 [dev].
-    # @see https://bfl.ai/pricing (2026-11-09)
+    # The last price BFL published: $0.025 an image, on bfl.ai/pricing until at
+    # least 2026-11-09. Neither that page nor the docs' price table lists FLUX.1
+    # [dev] now, though the API's spec still has /v1/flux-dev (2026-12-23).
     pricing: { base_cost_usd: 0.025 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 10000 }
@@ -195,6 +195,55 @@ models:
       safety_tolerance: { kind: int, min: 0, max: 6, default: 2 }
     tags: [text-to-image, image-to-image, editing]
 
+  # FLUX.1 Fill [pro] (POST /v1/flux-pro-1.0-fill, `FluxProFillInputs`):
+  # repaints the masked part of an image. `image`; `mask` ("The mask should be
+  # the same dimensions as the image and in black and white. Black areas (0%)
+  # indicate no modification, while white areas (100%) specify areas for
+  # inpainting"); `prompt`, `steps`, `guidance`, `seed`, `prompt_upsampling`,
+  # `output_format`, `safety_tolerance`. The mask is "Optional if you provide
+  # an alpha mask in the original image": litegen sends a mask, or a region
+  # drawn as one. The output is the image's own size, so there is no `size`.
+  # @see https://docs.bfl.ml/api-reference/models/inpaint-an-image-with-flux1-fill-%5Bpro%5D-using-an-input-image-and-mask.md (2026-12-23)
+  - id: bfl/flux-pro-1.0-fill
+    provider: bfl
+    media_type: image
+    display_name: FLUX.1 Fill [pro]
+    description: Black Forest Labs FLUX.1 Fill pro — repaints the masked part of an image from a prompt.
+    docs_url: https://docs.bfl.ml/api-reference/models/inpaint-an-image-with-flux1-fill-%5Bpro%5D-using-an-input-image-and-mask
+    # $0.05 an image, at any size (the docs' own rate: 5 credits, "1 credit =
+    # $0.01 USD").
+    # @see https://bfl.ai/pricing (2026-12-23)
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    pricing: { base_cost_usd: 0.05 }
+    capabilities: { text_to_image: false, image_to_image: true, inpainting: true }
+    # "The description of the changes you want to make." (default "").
+    prompt: { required: false, max_length: 10000 }
+    params:
+      # "Output format for the generated image. Can be 'jpeg', 'png', or
+      # 'webp'." litegen asks for png unless told otherwise (BFL's own default
+      # is jpeg).
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: png }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      # "Number of steps for the image generation process" (15-50) and
+      # "Guidance strength for the image generation process" (1.5-100).
+      steps: { kind: int, min: 15, max: 50, default: 50 }
+      guidance_scale: { kind: float, min: 1.5, max: 100, default: 60 }
+      # A region is drawn as the mask (white edits), as on every mask-taking row.
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+    ref_inputs:
+      max_total: 2
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: [prompt_upsampling, safety_tolerance]
+    extra_params:
+      # From BFL's OpenAPI per endpoint (drift snapshot bfl/openapi.txt).
+      prompt_upsampling: { kind: bool, default: false }
+      safety_tolerance: { kind: int, min: 0, max: 6, default: 2 }
+    tags: [image-to-image, inpainting]
+
   # bfl/flux-pro (FLUX.1 [pro]) is gone: api.bfl.ai/openapi.json has no
   # /v1/flux-pro path. FLUX.2 [pro] is BFL's documented default for new work.
   - id: bfl/flux-2-pro
@@ -209,15 +258,27 @@ models:
     # The pricing page's own rates ([pro] firstMpPrice 3, mpPrice 1.5 credits, "1 credit =
     # $0.01 USD"): "The first megapixel costs a flat rate, then each
     # additional MP adds to the total", rounded up (`Math.ceil(outputMP)`),
-    # 1 MP = 1024 × 1024. Input megapixels (an edit's references) are
-    # billed by BFL too and not here: their size is unknown at the quote.
-    # @see https://docs.bfl.ml/quick_start/pricing (2026-11-03)
+    # 1 MP = 1024 × 1024. An edit's references are billed on top, $0.015 each:
+    # "When multiple reference images are provided, each image exceeding 1 MP is
+    # downscaled to 1 MP, and each reference image is charged as 1 MP regardless
+    # of the output resolution requested." A single one is billed at its own
+    # size ("up to 4 MP"), which the quote can't know: 1 MP here.
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    # @see https://bfl.ai/pricing (2026-12-23)
     pricing:
       base_cost_usd: 0.03
       variable_pricing:
         - { when: { size: '*', megapixels: { gt: 1.048576, lte: 2.097152 } }, usd: 0.045 }
         - { when: { size: '*', megapixels: { gt: 2.097152, lte: 3.145728 } }, usd: 0.06 }
         - { when: { size: '*', megapixels: { gt: 3.145728, lte: 4.194304 } }, usd: 0.075 }
+        - { when: { references: 1 }, add_usd: 0.015 }
+        - { when: { references: 2 }, add_usd: 0.03 }
+        - { when: { references: 3 }, add_usd: 0.045 }
+        - { when: { references: 4 }, add_usd: 0.06 }
+        - { when: { references: 5 }, add_usd: 0.075 }
+        - { when: { references: 6 }, add_usd: 0.09 }
+        - { when: { references: 7 }, add_usd: 0.105 }
+        - { when: { references: 8 }, add_usd: 0.12 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 10000 }
     params:
@@ -244,17 +305,16 @@ models:
         init: { required: false, min_count: 0, max_count: 8 }
     extra_allowlist: [safety_tolerance]
     extra_params:
-      # From BFL's OpenAPI per endpoint (drift snapshot bfl/openapi.txt).
-      safety_tolerance: { kind: int, min: 0, max: 7, default: 2 }
+      # "| 0–5 | FLUX.2 endpoints, plus Erase, Deblur, Outpainting, and Virtual
+      # Try-On |": "Sending a value above the endpoint's maximum returns a `422`
+      # validation error" (only an approved organization may send 6).
+      # @see https://docs.bfl.ml/api_integration/errors.md (2026-12-23)
+      safety_tolerance: { kind: int, min: 0, max: 5, default: 2 }
     tags: [text-to-image, image-to-image]
 
   # POST /v1/flux-2-max takes the same `Flux2Inputs` body as /v1/flux-2-pro
   # (prompt, seed, width/height, input_image..input_image_8, safety_tolerance,
-  # output_format, disable_pup), so the typings mirror flux-2-pro. BFL
-  # contradicts itself on safety_tolerance: the spec says `maximum: 7` ("The
-  # route and organization determine the approved maximum … Unapproved levels
-  # return 422"), its errors page "| 0–5 | FLUX.2 endpoints …"; 0-5 is safe
-  # (https://docs.bfl.ml/api_integration/errors.md, 2026-10-30). The
+  # output_format, disable_pup), so the typings mirror flux-2-pro. The
   # adapter sends every reference, as `input_image` … `input_image_8`.
   # @see https://api.bfl.ai/openapi.json (/v1/flux-2-max, re-read 2026-09-11)
   - id: bfl/flux-2-max
@@ -270,15 +330,27 @@ models:
     # The pricing page's own rates ([max] firstMpPrice 7, mpPrice 3 credits, "1 credit =
     # $0.01 USD"): "The first megapixel costs a flat rate, then each
     # additional MP adds to the total", rounded up (`Math.ceil(outputMP)`),
-    # 1 MP = 1024 × 1024. Input megapixels (an edit's references) are
-    # billed by BFL too and not here: their size is unknown at the quote.
-    # @see https://docs.bfl.ml/quick_start/pricing (2026-11-03)
+    # 1 MP = 1024 × 1024. An edit's references are billed on top, $0.03 each:
+    # "When multiple reference images are provided, each image exceeding 1 MP is
+    # downscaled to 1 MP, and each reference image is charged as 1 MP regardless
+    # of the output resolution requested." A single one is billed at its own
+    # size ("up to 4 MP"), which the quote can't know: 1 MP here.
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    # @see https://bfl.ai/pricing (2026-12-23)
     pricing:
       base_cost_usd: 0.07
       variable_pricing:
         - { when: { size: '*', megapixels: { gt: 1.048576, lte: 2.097152 } }, usd: 0.1 }
         - { when: { size: '*', megapixels: { gt: 2.097152, lte: 3.145728 } }, usd: 0.13 }
         - { when: { size: '*', megapixels: { gt: 3.145728, lte: 4.194304 } }, usd: 0.16 }
+        - { when: { references: 1 }, add_usd: 0.03 }
+        - { when: { references: 2 }, add_usd: 0.06 }
+        - { when: { references: 3 }, add_usd: 0.09 }
+        - { when: { references: 4 }, add_usd: 0.12 }
+        - { when: { references: 5 }, add_usd: 0.15 }
+        - { when: { references: 6 }, add_usd: 0.18 }
+        - { when: { references: 7 }, add_usd: 0.21 }
+        - { when: { references: 8 }, add_usd: 0.24 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 10000 }
     params:
@@ -307,8 +379,11 @@ models:
     # set this to true to generate from your prompt exactly as written."
     extra_allowlist: [safety_tolerance, disable_pup]
     extra_params:
-      # From BFL's OpenAPI per endpoint (drift snapshot bfl/openapi.txt).
-      safety_tolerance: { kind: int, min: 0, max: 7, default: 2 }
+      # "| 0–5 | FLUX.2 endpoints, plus Erase, Deblur, Outpainting, and Virtual
+      # Try-On |": "Sending a value above the endpoint's maximum returns a `422`
+      # validation error" (only an approved organization may send 6).
+      # @see https://docs.bfl.ml/api_integration/errors.md (2026-12-23)
+      safety_tolerance: { kind: int, min: 0, max: 5, default: 2 }
       disable_pup: { kind: bool, default: false }
     tags: [text-to-image, image-to-image, premium]
 
@@ -329,15 +404,23 @@ models:
     # The pricing page's own rates ([klein] 9B firstMpPrice 1.5, mpPrice .2 credits, "1 credit =
     # $0.01 USD"): "The first megapixel costs a flat rate, then each
     # additional MP adds to the total", rounded up (`Math.ceil(outputMP)`),
-    # 1 MP = 1024 × 1024. Input megapixels (an edit's references) are
-    # billed by BFL too and not here: their size is unknown at the quote.
-    # @see https://docs.bfl.ml/quick_start/pricing (2026-11-03)
+    # 1 MP = 1024 × 1024. An edit's references are billed on top, $0.002 each:
+    # "When multiple reference images are provided, each image exceeding 1 MP is
+    # downscaled to 1 MP, and each reference image is charged as 1 MP regardless
+    # of the output resolution requested." A single one is billed at its own
+    # size ("up to 4 MP"), which the quote can't know: 1 MP here.
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    # @see https://bfl.ai/pricing (2026-12-23)
     pricing:
       base_cost_usd: 0.015
       variable_pricing:
         - { when: { size: '*', megapixels: { gt: 1.048576, lte: 2.097152 } }, usd: 0.017 }
         - { when: { size: '*', megapixels: { gt: 2.097152, lte: 3.145728 } }, usd: 0.019 }
         - { when: { size: '*', megapixels: { gt: 3.145728, lte: 4.194304 } }, usd: 0.021 }
+        - { when: { references: 1 }, add_usd: 0.002 }
+        - { when: { references: 2 }, add_usd: 0.004 }
+        - { when: { references: 3 }, add_usd: 0.006 }
+        - { when: { references: 4 }, add_usd: 0.008 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 10000 }
     params:
@@ -363,8 +446,63 @@ models:
         init: { required: false, min_count: 0, max_count: 4 }
     extra_allowlist: [safety_tolerance]
     extra_params:
-      # From BFL's OpenAPI per endpoint (drift snapshot bfl/openapi.txt).
-      safety_tolerance: { kind: int, min: 0, max: 7, default: 2 }
+      # "| 0–5 | FLUX.2 endpoints, plus Erase, Deblur, Outpainting, and Virtual
+      # Try-On |": "Sending a value above the endpoint's maximum returns a `422`
+      # validation error" (only an approved organization may send 6).
+      # @see https://docs.bfl.ml/api_integration/errors.md (2026-12-23)
+      safety_tolerance: { kind: int, min: 0, max: 5, default: 2 }
+    tags: [text-to-image, image-to-image, fast]
+
+  # POST /v1/flux-2-klein-4b takes [klein] 9B's own body, `Flux2KleinInputs`:
+  # up to four references, no `disable_pup`.
+  # @see https://docs.bfl.ml/api-reference/models/generate-or-edit-an-image-with-flux2-%5Bklein%5D-4b.md (2026-12-23)
+  - id: bfl/flux-2-klein-4b
+    provider: bfl
+    media_type: image
+    display_name: FLUX.2 [klein] 4B
+    description: Black Forest Labs FLUX.2 klein 4B — the smallest and cheapest FLUX.2, for sub-second generation and editing.
+    docs_url: https://docs.bfl.ml/api-reference/models/generate-or-edit-an-image-with-flux2-%5Bklein%5D-4b
+    # $0.014 for the first megapixel, $0.001 for each further one (the page's
+    # own rates: firstMpPrice 1.4, mpPrice .1 credits) and $0.001 a reference,
+    # rounded and counted as on FLUX.2 [klein] 9B.
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    # @see https://bfl.ai/pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.014
+      variable_pricing:
+        - { when: { size: '*', megapixels: { gt: 1.048576, lte: 2.097152 } }, usd: 0.015 }
+        - { when: { size: '*', megapixels: { gt: 2.097152, lte: 3.145728 } }, usd: 0.016 }
+        - { when: { size: '*', megapixels: { gt: 3.145728, lte: 4.194304 } }, usd: 0.017 }
+        - { when: { references: 1 }, add_usd: 0.001 }
+        - { when: { references: 2 }, add_usd: 0.002 }
+        - { when: { references: 3 }, add_usd: 0.003 }
+        - { when: { references: 4 }, add_usd: 0.004 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true, max_length: 10000 }
+    params:
+      # PixelGenie L9: output_format jpeg | png | webp (`OutputFormat`);
+      # litegen asks for png unless told otherwise (BFL's own default is jpeg).
+      output_format: { kind: string, enum_values: [png, webp, jpeg], default: png }
+      seed: { kind: seed, min: 0, max: 4294967294 }
+      size:
+        kind: size
+        mode: freeform
+        min_width: 256
+        max_width: 2048
+        min_height: 256
+        max_height: 2048
+        multiple_of: 32
+    # input_image … input_image_4 ("Path to the fourth input image."), in order.
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 4 }
+    extra_allowlist: [safety_tolerance]
+    extra_params:
+      # As FLUX.2 [klein] 9B's.
+      safety_tolerance: { kind: int, min: 0, max: 5, default: 2 }
     tags: [text-to-image, image-to-image, fast]
 
   # FLUX.2 [flex] (POST /v1/flux-2-flex, `Flux2FlexInputs`): "Specialized for
@@ -384,16 +522,24 @@ models:
     docs_url: https://docs.bfl.ml/api-reference/models/generate-or-edit-an-image-with-flux2-%5Bflex%5D
     # The pricing page's own rates (firstMpPrice 5, mpPrice 5 credits, "1
     # credit = $0.01 USD"): $0.05 for the first megapixel and each further
-    # one, rounded up (1 MP = 1024 × 1024). Input megapixels (an edit's
-    # references, $0.05 each) are billed by BFL too and not here: their size
-    # is unknown at the quote.
-    # @see https://docs.bfl.ml/quick_start/pricing (2026-11-03)
+    # one, rounded up (1 MP = 1024 × 1024), and $0.05 for each reference, billed
+    # as on FLUX.2 [pro]: 1 MP each, a single one at its own size.
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    # @see https://bfl.ai/pricing (2026-12-23)
     pricing:
       base_cost_usd: 0.05
       variable_pricing:
         - { when: { size: '*', megapixels: { gt: 1.048576, lte: 2.097152 } }, usd: 0.10 }
         - { when: { size: '*', megapixels: { gt: 2.097152, lte: 3.145728 } }, usd: 0.15 }
         - { when: { size: '*', megapixels: { gt: 3.145728, lte: 4.194304 } }, usd: 0.20 }
+        - { when: { references: 1 }, add_usd: 0.05 }
+        - { when: { references: 2 }, add_usd: 0.1 }
+        - { when: { references: 3 }, add_usd: 0.15 }
+        - { when: { references: 4 }, add_usd: 0.2 }
+        - { when: { references: 5 }, add_usd: 0.25 }
+        - { when: { references: 6 }, add_usd: 0.3 }
+        - { when: { references: 7 }, add_usd: 0.35 }
+        - { when: { references: 8 }, add_usd: 0.4 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 10000 }
     params:
@@ -423,9 +569,9 @@ models:
         init: { required: false, min_count: 0, max_count: 8 }
     extra_allowlist: [prompt_upsampling, safety_tolerance]
     extra_params:
-      # From the FLUX.2 body above (safety_tolerance as /v1/flux-2-pro's, bfl/openapi.txt).
+      # From the FLUX.2 body above (safety_tolerance as /v1/flux-2-pro's).
       prompt_upsampling: { kind: bool, default: true }
-      safety_tolerance: { kind: int, min: 0, max: 7, default: 2 }
+      safety_tolerance: { kind: int, min: 0, max: 5, default: 2 }
     tags: [text-to-image, image-to-image, typography]
 
   # FLUX 3 Image (2026-10-01; width/height and match_input since 2026-10-22):
@@ -434,7 +580,7 @@ models:
   # http(s) URL or base64, one to 10 total"), aspect_ratio (15 ratios, or
   # `auto`, the default), resolution ("an equal-pixel-area tier: `768sq`, `1k`
   # (default), `1.5k`, `2k`, or `4k`", and `match_input` for edits),
-  # width/height, safety_tolerance (0-7, default 2), grounding ("web search
+  # width/height, safety_tolerance (0-4, default 2), grounding ("web search
   # and image search", default true) and version — with
   # `additionalProperties: false`, so no seed, steps or output_format (the
   # adapter sends the container only to rows that declare one). Bounding
@@ -524,8 +670,11 @@ models:
         init: { required: false, min_count: 0, max_count: 10 }
     extra_allowlist: [safety_tolerance, grounding]
     extra_params:
-      # From the comment above.
-      safety_tolerance: { kind: int, min: 0, max: 7, default: 2 }
+      # "| 0–4 | FLUX 3 Video (all modes), FLUX 3 Image, FLUX 3.1 Image, and
+      # FLUX 3.1 Video |": above it BFL answers `422` (only an approved
+      # organization may send more).
+      # @see https://docs.bfl.ml/api_integration/errors.md (2026-12-23)
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
       grounding: { kind: bool, default: true }
     tags: [text-to-image, image-to-image, premium]
 
@@ -617,6 +766,322 @@ models:
         init: { required: false, min_count: 0, max_count: 10 }
     extra_allowlist: [safety_tolerance]
     extra_params:
-      # From the comment above (FLUX 3 Image's fields).
-      safety_tolerance: { kind: int, min: 0, max: 7, default: 2 }
+      # As FLUX 3 Image's.
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
     tags: [text-to-image, image-to-image, fast]
+
+  # FLUX 3.1 Image (December 2026): POST /v1/flux-3.1-image takes
+  # `Flux31ImageInputs` — prompt; images ("Input image(s), up to 10 (9 with
+  # `mask`): URL or base64, 20 MB each at most."); mask ("white may change, black
+  # is kept"); aspect_ratio (15 ratios, `match_first_image`, or `auto`, the
+  # default); resolution (`1MP` … `uhd`, `match_first_image`, or `auto`, the
+  # default); width/height; mode; grounding; bounding_boxes; output_format and
+  # safety_tolerance — with `additionalProperties: false`, so no seed, steps or
+  # guidance. FLUX 3.1's endpoints "are not yet hosted in EU/EEA regions", so an
+  # `api_base` of api.eu.bfl.ai can't serve them.
+  # @see https://docs.bfl.ml/api-reference/utility/generate-an-image-with-flux-3-1.md (2026-12-23)
+  # @see https://docs.bfl.ml/flux_3_1/flux31_image_overview.md (2026-12-23)
+  # @see https://docs.bfl.ml/api_integration/integration_guidelines.md (2026-12-23)
+  - id: bfl/flux-3.1-image
+    provider: bfl
+    media_type: image
+    display_name: FLUX 3.1 Image
+    description: Black Forest Labs FLUX 3.1 Image — generation and editing up to 4K with a painted mask, up to ten references, placed objects and text, and a fast mode.
+    docs_url: https://docs.bfl.ml/api-reference/utility/generate-an-image-with-flux-3-1
+    # Per image, by size and mode: $0.03 at 1K, $0.042 at 1.5K, $0.06 at 2K,
+    # $0.13 at 2.5K, $0.203 at 3.5K and $0.28 at 4K; fast $0.015, $0.024, $0.04,
+    # $0.066, $0.089 and $0.11, references included. Those sizes are 1, 2, 4, 8,
+    # 12 and 16 MP, and "Sizes between tiers are billed at the nearest tier (for
+    # example, a 5 MP image is billed at the 2K price).": a `size` takes the
+    # tier nearest its pixels, and wins over a named one, as width and height
+    # do ("overrides `aspect_ratio` and `resolution`"). List prices: BFL takes
+    # 25% off until 2026-12-31. A request naming neither runs at 1K here, not at
+    # BFL's `auto` ("chosen from the prompt"), whose price the quote can't know;
+    # `match_first_image` isn't offered for the same reason (send `size`).
+    # @see https://bfl.ai/pricing (2026-12-23)
+    # @see https://docs.bfl.ml/flux_3_1/flux31_image_overview.md (2026-12-23)
+    # @see https://docs.bfl.ml/api-reference/utility/generate-an-image-with-flux-3-1.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.03
+      variable_pricing:
+        - { when: { resolution: "1.5K" }, usd: 0.042 }
+        - { when: { resolution: "2K" }, usd: 0.06 }
+        - { when: { resolution: "4K" }, usd: 0.28 }
+        - { when: { size: '*', megapixels: { lt: 1.5 } }, usd: 0.03 }
+        - { when: { size: '*', megapixels: { gte: 1.5, lt: 3 } }, usd: 0.042 }
+        - { when: { size: '*', megapixels: { gte: 3, lt: 6 } }, usd: 0.06 }
+        - { when: { size: '*', megapixels: { gte: 6, lt: 10 } }, usd: 0.13 }
+        - { when: { size: '*', megapixels: { gte: 10, lt: 14 } }, usd: 0.203 }
+        - { when: { size: '*', megapixels: { gte: 14 } }, usd: 0.28 }
+        - { when: { quality: fast }, usd: 0.015 }
+        - { when: { quality: fast, resolution: "1.5K" }, usd: 0.024 }
+        - { when: { quality: fast, resolution: "2K" }, usd: 0.04 }
+        - { when: { quality: fast, resolution: "4K" }, usd: 0.11 }
+        - { when: { quality: fast, size: '*', megapixels: { lt: 1.5 } }, usd: 0.015 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 1.5, lt: 3 } }, usd: 0.024 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 3, lt: 6 } }, usd: 0.04 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 6, lt: 10 } }, usd: 0.066 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 10, lt: 14 } }, usd: 0.089 }
+        - { when: { quality: fast, size: '*', megapixels: { gte: 14 } }, usd: 0.11 }
+    capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
+    prompt: { required: true }
+    # "Black (`0`) is locked pixel-identically to `images[0]`" at that image's
+    # own size; at a tier the whole output is resampled, so `similar`.
+    # @see https://docs.bfl.ml/flux_3_1/flux31_image_edit.md (2026-12-23)
+    preserves_unmasked: similar
+    params:
+      # "Output image format.", `jpeg` (BFL's default) or `png`; litegen asks for
+      # png unless told otherwise, as on every BFL row.
+      output_format: { kind: string, enum_values: [png, jpeg], default: png }
+      # Sent as `mode`: "`"quality"` (default)" for "Typography, fine detail,
+      # multi-reference consistency, and 4K outputs", "`"fast"`" for "High-volume
+      # generation and editing, interactive previews, and latency-sensitive
+      # pipelines".
+      quality: { kind: string, enum_values: [quality, fast], default: quality }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","2:1","16:9","3:2","7:5","4:3","5:4","1:1","4:5","3:4","5:7","2:3","9:16","1:2","9:21"]
+      # Sent as `1k`, `2MP`, `2k` and `4k` ("`1k` / `2k` / `4k`: the pixels of a
+      # 1024 / 2048 / 4096 square"; 2 MP is the size BFL prices as 1.5K).
+      resolution: { kind: string, enum_values: ["1K", "1.5K", "2K", "4K"], default: "1K" }
+      # `bounding_boxes`: "Where objects go in the output, at most 32 boxes.",
+      # each "[y_min, x_min, y_max, x_max], 0-1 from the top-left corner", its
+      # `id` named in the prompt; written by the adapter from litegen's layout.
+      # "Boxes guide layout and placement rather than locking pixels."
+      # @see https://docs.bfl.ml/flux_3_1/flux31_image_bounding_boxes.md (2026-12-23)
+      # @see https://docs.bfl.ml/api-reference/utility/generate-an-image-with-flux-3-1.md (2026-12-23)
+      layout:
+        kind: layout
+        kinds: [object, text]
+        max_items: 32
+        label: Layout
+        description: Objects and lines of text to place, as fractions of the canvas.
+      # A region is drawn as the mask (white edits), as on every mask-taking row.
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+      # "width x height: 250000 to 16822272 pixels, aspect ratio within 8:1",
+      # "min side 177 px", no divisible-by-16 rule; 11600 is the longest side
+      # those allow (11600 x 1450). Sent as width/height.
+      size:
+        kind: size
+        mode: freeform
+        min_width: 177
+        max_width: 11600
+        min_height: 177
+        max_height: 11600
+        min_pixels: 250000
+        max_pixels: 16822272
+        max_aspect: 8
+    # One `images` list, in order, the first "the target image of the local
+    # edit" when there is a mask; "With `mask`, `images` takes at most 9 images:
+    # the mask counts as image 10."
+    ref_inputs:
+      max_total: 10
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 10 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: [safety_tolerance, grounding]
+    extra_params:
+      # As FLUX 3 Image's.
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+      # "Web lookups for reference images and facts. `auto`: the model decides
+      # per request. `force`: always look things up. `off`: never look anything
+      # up."
+      grounding: { kind: string, enum_values: ["off", "auto", "force"], default: "off" }
+    tags: [text-to-image, image-to-image, inpainting, premium]
+
+  # ─── Video ────────────────────────────────────────────────────────────────
+  # The same job as an image's: POST answers {id, polling_url}; poll that URL
+  # until `status` is Ready; `result.sample` is a signed MP4 URL.
+
+  # FLUX 3.1 Video (December 2026): POST /v1/flux-3.1-video takes
+  # `Flux31VideoInputs` — prompt; start_frame ("the first frame of the video, an
+  # http(s) URL or base64. Cannot be sent together with `references`."), or
+  # references ("1 to 8 references, each {type: image | video | audio, url
+  # (http(s)) or base64}"), or neither; aspect_ratio; duration; resolution; mode;
+  # safety_tolerance. "MP4 at 24 fps, always with synchronized audio", so no
+  # audio switch, and no seed. litegen sends images as references; clips and
+  # audio aren't carried. Not hosted in EU/EEA regions, as FLUX 3.1 Image.
+  # @see https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3-1.md (2026-12-23)
+  # @see https://docs.bfl.ml/flux_3_1/flux31_video_overview.md (2026-12-23)
+  - id: bfl/flux-3.1-video
+    provider: bfl
+    media_type: video
+    display_name: FLUX 3.1 Video
+    description: Black Forest Labs FLUX 3.1 Video — text, first-frame or reference-to-video with sound, 5 to 20 s, 720p to 4K, in quality and fast modes.
+    docs_url: https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3-1
+    # Per second of output, by resolution (hd, fhd, qhd, uhd), mode, and whether
+    # the clip draws on references: quality $0.12, $0.22, $0.28, $0.41, and with
+    # references $0.13, $0.23, $0.30, $0.44; fast $0.10, $0.20, $0.26, $0.39, and
+    # $0.11, $0.21, $0.28, $0.42. A start frame bills as text does ("any
+    # generation conditioned solely on text, or on text plus a start frame image
+    # that the output opens on"). List prices: BFL takes 25% off until 2027-01-06.
+    # The default request is 5 s at hd: 5 × $0.12 = $0.60.
+    # @see https://bfl.ai/pricing (2026-12-23)
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.6
+      variable_pricing:
+        - { per_second_usd: 0.12 }
+        - { when: { resolution: fhd }, per_second_usd: 0.22 }
+        - { when: { resolution: qhd }, per_second_usd: 0.28 }
+        - { when: { resolution: uhd }, per_second_usd: 0.41 }
+        - { when: { references.reference: '*' }, per_second_usd: 0.13 }
+        - { when: { references.reference: '*', resolution: fhd }, per_second_usd: 0.23 }
+        - { when: { references.reference: '*', resolution: qhd }, per_second_usd: 0.30 }
+        - { when: { references.reference: '*', resolution: uhd }, per_second_usd: 0.44 }
+        - { when: { extra.mode: fast }, per_second_usd: 0.10 }
+        - { when: { extra.mode: fast, resolution: fhd }, per_second_usd: 0.20 }
+        - { when: { extra.mode: fast, resolution: qhd }, per_second_usd: 0.26 }
+        - { when: { extra.mode: fast, resolution: uhd }, per_second_usd: 0.39 }
+        - { when: { extra.mode: fast, references.reference: '*' }, per_second_usd: 0.11 }
+        - { when: { extra.mode: fast, references.reference: '*', resolution: fhd }, per_second_usd: 0.21 }
+        - { when: { extra.mode: fast, references.reference: '*', resolution: qhd }, per_second_usd: 0.28 }
+        - { when: { extra.mode: fast, references.reference: '*', resolution: uhd }, per_second_usd: 0.42 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true }
+    params:
+      # "Video duration in whole seconds, 5 to 20." BFL's default, `auto`, "lets
+      # the harness choose", and with it the price, so litegen always names one.
+      duration_seconds: { kind: int, min: 5, max: 20, default: 5 }
+      # "Output aspect ratio. `auto` lets the harness choose from the prompt and
+      # any inputs.": sent only when asked.
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","2:1","16:9","4:3","1:1","3:4","9:16","9:21"]
+      # "Video resolution class: `hd`, or `fhd`/`qhd`/`uhd` for a
+      # higher-resolution result finished by the video upsampler." (hd is 1280 ×
+      # 704 at 16:9, uhd 3840 × 2176).
+      resolution: { kind: string, enum_values: [hd, fhd, qhd, uhd], default: hd }
+    # "≤ 20 MB image/audio"; "Start frame (`start_frame`) | Single opening image".
+    ref_inputs:
+      max_total: 8
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        reference: { required: false, min_count: 0, max_count: 8, not_with: [first_frame] }
+    extra_allowlist: [mode, safety_tolerance]
+    extra_params:
+      # "Speed and quality trade-off.", priced above.
+      mode: { kind: string, enum_values: [quality, fast], default: quality }
+      # As FLUX 3 Image's.
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [text-to-video, image-to-video, reference-to-video, premium]
+
+  # FLUX 3 Video (preview): POST /v1/flux-3-video, whose `mode` says what the
+  # images are for — `t2v`, or `i2v` with `keyframes`: "one image is the opening
+  # frame, `[a, b]` pins start and end, and up to ten frames pinned to timestamps
+  # become a storyboard". The adapter picks it. `v2v`, which continues a
+  # clip, is bfl/flux-3-extend-video; `draft_enhance`, which renders a draft in
+  # full, isn't carried. No seed.
+  # @see https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3.md (2026-12-23)
+  # @see https://docs.bfl.ml/flux_3/flux3_video.md (2026-12-23)
+  - id: bfl/flux-3-video
+    provider: bfl
+    media_type: video
+    display_name: FLUX 3 Video
+    description: Black Forest Labs FLUX 3 Video (preview) — text-to-video, or images pinned to the first, last or any second of the clip, with sound, 5 to 20 s, 720p to 4K, and a cheap draft mode.
+    docs_url: https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3
+    # Per second of output: $0.15 at hd, $0.24 at fhd, $0.28 at qhd, $0.41 at uhd,
+    # for "text and/or one or more still images, including reference images and
+    # keyframes", and "Audio is included at no extra charge."; a draft, always
+    # hd, $0.06. The default request is 5 s at hd: 5 × $0.15 = $0.75.
+    # @see https://bfl.ai/pricing (2026-12-23)
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.75
+      variable_pricing:
+        - { per_second_usd: 0.15 }
+        - { when: { resolution: fhd }, per_second_usd: 0.24 }
+        - { when: { resolution: qhd }, per_second_usd: 0.28 }
+        - { when: { resolution: uhd }, per_second_usd: 0.41 }
+        - { when: { extra.draft: true }, per_second_usd: 0.06 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true }
+    params:
+      # `generate_audio`: "On by default. Set `false` for a silent clip."
+      audio: { kind: bool, default: true }
+      # "Whole seconds, 5 to 20, or `auto` (default)": litegen always names one,
+      # as the price follows it.
+      duration_seconds: { kind: int, min: 5, max: 20, default: 5 }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","2:1","16:9","4:3","1:1","3:4","9:16","9:21"]
+      # "`hd` is delivered straight off the generation. `fhd`, `qhd`, and `uhd`
+      # run the same generation and finish it with the video upsampler".
+      resolution: { kind: string, enum_values: [hd, fhd, qhd, uhd], default: hd }
+    # `keyframes`: "each is an http(s) URL or base64, one to ten total". A first
+    # frame goes at second 0 and a last one at the clip's length when they go
+    # with keyframes ("each image becomes the frame at that second").
+    ref_inputs:
+      max_total: 10
+      default_role: first_frame
+      provider_format: { form: base64 }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        last_frame: { required: false, min_count: 0, max_count: 1 }
+        keyframe: { required: false, min_count: 0, max_count: 10, timing: any }
+    extra_allowlist: [draft, safety_tolerance]
+    extra_params:
+      # "Drafts always render at `hd`: sending `draft: true` with any other
+      # resolution is rejected." (the adapter refuses it first).
+      draft: { kind: bool, default: false }
+      # As FLUX 3 Image's.
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [text-to-video, image-to-video, keyframes, preview]
+
+  # FLUX 3 Video's continuation: the same endpoint in `mode: v2v`, with
+  # `start_video` ("The video to continue, an http(s) URL or base64 mp4; the
+  # generated clip carries on from its final frames."). The source is an "mp4 as
+  # a public URL or base64, ≤ 50 MB, ≤ 15s"; the adapter sends it inline and
+  # refuses a larger one. Only the new footage comes back: "`duration` here is
+  # the length of the **new** segment, not source plus new".
+  # @see https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3.md (2026-12-23)
+  # @see https://docs.bfl.ml/cookbook/video_edit_recast_continue.md (2026-12-23)
+  - id: bfl/flux-3-extend-video
+    provider: bfl
+    media_type: video
+    task: extend
+    display_name: FLUX 3 Extend Video
+    description: Black Forest Labs FLUX 3 (preview) continues a clip of up to 15 s from its final frames, with sound — 5 to 15 s of new footage at 720p to 4K, and a cheap draft mode.
+    docs_url: https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3
+    # Per second of new footage: $0.21 at hd, $0.27 at fhd, $0.31 at qhd, $0.45 at
+    # uhd (the docs' own rates: v2v720 21 credits … v2v2160 45); a draft, always
+    # hd, $0.12. The default request is 5 s at hd: 5 × $0.21 = $1.05.
+    # @see https://bfl.ai/pricing (2026-12-23)
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 1.05
+      variable_pricing:
+        - { per_second_usd: 0.21 }
+        - { when: { resolution: fhd }, per_second_usd: 0.27 }
+        - { when: { resolution: qhd }, per_second_usd: 0.31 }
+        - { when: { resolution: uhd }, per_second_usd: 0.45 }
+        - { when: { extra.draft: true }, per_second_usd: 0.12 }
+    capabilities: {}
+    prompt: { required: true }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        max_duration_s: 15
+        extend_output: added
+        label: Source clip
+        description: The MP4 to continue, at most 50 MB and 15 seconds.
+      direction: { kind: string, enum_values: [forward], default: forward, label: Direction, description: Continues from the end of the source. }
+      # As on bfl/flux-3-video, but "any whole second from 5 to 15".
+      duration_seconds: { kind: int, min: 5, max: 15, default: 5, label: Added (s), description: The length of the new footage. }
+      resolution: { kind: string, enum_values: [hd, fhd, qhd, uhd], default: hd }
+      # Left out, BFL's `auto` "inherits the source's frame so the join is clean".
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["21:9","2:1","16:9","4:3","1:1","3:4","9:16","9:21"]
+      audio: { kind: bool, default: true }
+    extra_allowlist: [draft, safety_tolerance]
+    extra_params:
+      # As on bfl/flux-3-video.
+      draft: { kind: bool, default: false }
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [extend, preview]

@@ -1,0 +1,62 @@
+## 概述 › 模型列表
+| 模型名称 | model 参数值 | 支持能力 | 输入上限 | 尺寸约束 | 简要说明 |
+| HiDream-O1-Image-1.5 | hidream-image-o1-1.5 | 文生图（同步） | 5000 字符 | 7 档预设尺寸，原生 2K | 主力文生图模型，文字渲染、复杂版式、长提示词理解与多主体控制表现突出，适合电商主图、营销海报、品牌物料、影视分镜等场景。 |
+| HiDream-O1-Image-Edit-1.5 | hidream-image-o1-1.5-edit | 图生图 / 图片编辑（同步） | 5000 字符；参考图 1~6 张 | 7 档预设尺寸，原生 2K | 自然语言指令编辑，无需蒙版；多张参考图可锁定人物、商品或 IP 外观，适合商品精修、背景替换、海报改版与角色延展。 |
+
+## HiDream-O1-Image-1.5 文生图 › 1. 接口描述
+POST https://tokenhub.tencentmaas.com/v1/wand/hidream-image/images/generations
+
+## HiDream-O1-Image-1.5 文生图 › 2. 输入参数
+| 参数名 | 必选 | 类型 | 描述 |
+| model | 是 | string | 模型 ID。取值：hidream-image-o1-1.5 |
+| prompt | 是 | string | 生成图片使用的文本提示词，长度 ≤ 5000 字符。 |
+| size | 否 | string | 生成尺寸，格式 ${宽}x${高}，支持 7 档：2048x2048（1:1）、2304x1728（4:3）、1728x2304（3:4）、2560x1440（16:9）、1440x2560（9:16）、2496x1664（3:2）、1664x2496（2:3）。传 auto 或不传时由模型自适应决定输出尺寸。 |
+
+## HiDream-O1-Image-1.5 文生图 › 4. 输出参数
+| 参数名 | 类型 | 描述 |
+| created | integer | Unix 时间戳（秒）。 |
+| data | array | 返回的图片生成内容数组。 |
+| data[n].item_index | integer | 图片在本次请求中的序号，从 0 起算。 |
+| data[n].url | string | 生成的图片地址，为临时地址，有效期 12 小时，请及时下载转存。 |
+| request_id | string | 唯一请求标识，用于排查问题。 |
+| tokenhub_usage | object | 用量消耗。 |
+| tokenhub_usage.total_tokens | integer | 本次任务消耗的 token 数，用于计费/对账。 |
+
+## HiDream-O1-Image-Edit-1.5 图生图 / 图片编辑 › 1. 接口描述
+POST https://tokenhub.tencentmaas.com/v1/wand/hidream-image/images/edits
+
+## HiDream-O1-Image-Edit-1.5 图生图 / 图片编辑 › 2. 输入参数
+| 参数名 | 必选 | 类型 | 描述 |
+| model | 是 | string | 模型 ID。取值：hidream-image-o1-1.5-edit |
+| prompt | 是 | string | 生成图片使用的文本提示词，描述对参考图的编辑意图，长度 ≤ 5000 字符。 |
+| images | 是 | array[string] | 参考图片列表，支持 1~6 张。支持 URL 或 Base64，图片 URL 需公网可访问（http/https）；multipart/form-data 方式下通过 image 字段上传本地文件。输入约束请参见附录“参考图输入约束”。 |
+| size | 否 | string | 生成尺寸，格式 ${宽}x${高}，支持 7 档：2048x2048（1:1）、2304x1728（4:3）、1728x2304（3:4）、2560x1440（16:9）、1440x2560（9:16）、2496x1664（3:2）、1664x2496（2:3）。传 auto 或不传时由模型自适应决定输出尺寸。 |
+
+## HiDream-O1-Image-Edit-1.5 图生图 / 图片编辑 › 4. 输出参数
+| 参数名 | 类型 | 描述 |
+| created | integer | Unix 时间戳（秒）。 |
+| data | array | 返回的图片生成内容数组。 |
+| data[n].item_index | integer | 图片在本次请求中的序号，从 0 起算。 |
+| data[n].url | string | 生成的图片地址，为临时地址，有效期 12 小时，请及时下载转存。 |
+| request_id | string | 唯一请求标识，用于排查问题。 |
+| tokenhub_usage | object | 用量消耗。 |
+| tokenhub_usage.total_tokens | integer | 本次任务消耗的 token 数，用于计费/对账。 |
+
+## 附录 › 支持尺寸列表
+| 比例 | size 取值 | 适用场景参考 |
+| 1:1 | 2048x2048 | 商品主图、头像、社媒方图 |
+| 4:3 | 2304x1728 | 横版配图、PPT 插图 |
+| 3:4 | 1728x2304 | 竖版海报、小红书配图 |
+| 16:9 | 2560x1440 | 横版 Banner、视频封面、分镜 |
+| 9:16 | 1440x2560 | 手机壁纸、开屏、短视频封面 |
+| 3:2 | 2496x1664 | 摄影横图、品牌物料 |
+| 2:3 | 1664x2496 | 竖版海报、书籍封面 |
+| 自适应 | auto（或不传） | 由模型自适应决定 |
+
+## 附录 › 参考图输入约束
+| 约束项 | 要求 |
+| 数量 | 1~6 张 |
+| 支持格式 | png / jpeg / jpg / bmp / tiff / webp / gif |
+| 单图大小 | ≤ 20MB |
+| 像素总数 | 大于 16384（128×128）且小于 16777216（4096×4096） |
+| 长宽比 | 大于 0.25 且小于 4 |

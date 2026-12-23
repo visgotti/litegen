@@ -164,14 +164,20 @@ impl ImageProvider for ByteDanceImageProvider {
         if let Some(size) = extras.size.as_deref() {
             body["size"] = Value::String(size.to_string());
         }
-        // `output_format` (png | jpeg, default jpeg) is a Seedream 5.0 pro /
-        // flash / lite field ("Supported models: Seedream 5.0 pro Seedream 5.0
-        // flash Seedream 5.0 lite"); those three rows declare it. No `seed` goes
-        // out: the Image generation API documents none for any Seedream model
-        // we carry.
-        // @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-11-09)
+        // `output_format` (png | jpeg) is a Seedream 5.x field: "Default `png`"
+        // on 5.5, "Default `jpeg`" on 5.0 pro, flash and lite; those four rows
+        // declare it. No `seed` goes out: the Image generation API documents
+        // none for any Seedream model we carry.
+        // @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
         if let Some(format) = extras.output_format.as_deref() {
             body["output_format"] = Value::String(format.to_string());
+        }
+        // "Seedream-5.5: Default `auto`; Options `auto`, `transparent`,
+        // `opaque`"; only its row declares it (5.0 pro and flash take one alpha
+        // input image for it).
+        // @see https://docs.byteplus.com/en/docs/modelark/image-generation-api (2026-12-23)
+        if let Some(background) = extras.background.as_deref() {
+            body["background"] = Value::String(background.to_string());
         }
         // image-to-image / multi-reference: `image` accepts url or base64 data URI.
         let mut images: Vec<String> = Vec::new();
@@ -192,7 +198,7 @@ impl ImageProvider for ByteDanceImageProvider {
         // sets (rule 11) — `response_format: url` would have the image fetched
         // server-side instead of answered inline.
         if let Some(obj) = body.as_object_mut() {
-            let owned = |k: &str| matches!(k, "model" | "prompt" | "response_format" | "image" | "size" | "seed" | "output_format");
+            let owned = |k: &str| matches!(k, "model" | "prompt" | "response_format" | "image" | "size" | "seed" | "output_format" | "background");
             for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), owned) {
                 obj.insert(k.clone(), v.clone());
             }
@@ -244,8 +250,8 @@ impl ImageProvider for ByteDanceImageProvider {
         let mut metadata = HashMap::new();
         metadata.insert("model".to_string(), Value::String(native));
         // The bytes say what they are; else the answer's own `output_format`
-        // ("The output image format (`png` or `jpeg`)"); else the vendor's
-        // default, jpeg.
+        // ("The output image format (`png` or `jpeg`)"); else jpeg, most rows'
+        // default.
         let content_type = crate::util::content::image_content_type(&bytes).map_or_else(
             || if first["output_format"] == "png" { "image/png".to_string() } else { "image/jpeg".to_string() },
             str::to_string,
@@ -413,6 +419,24 @@ mod tests {
         assert_eq!(ark_model_id("bytedance/dola-seedream-5-0-flash-260915", volcengine), "doubao-seedream-5-0-flash-260915");
     }
 
+    /// Every ByteDance row goes to BytePlus under an id of its own, spelled as
+    /// the catalog spells it; `doubao-` is the one form BytePlus does not use.
+    /// @see <https://docs.byteplus.com/en/docs/modelark/model-list> (2026-12-23)
+    #[test]
+    fn every_bytedance_row_has_its_own_byteplus_id() {
+        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.push("models");
+        let reg = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let sent: std::collections::BTreeSet<String> =
+            reg.for_provider("bytedance").map(|m| ark_model_id(&m.id, "https://ark.ap-southeast.bytepluses.com/api/v3")).collect();
+        assert_eq!(sent.len(), reg.for_provider("bytedance").count(), "two rows send one id: {sent:?}");
+        for id in ["dola-seedream-5-5-261028", "dreamina-seedance-2-6-261215", "dreamina-seedance-2-6-flash-261215", "dreamina-seedance-2-5-flash-261115", "dreamina-seedance-2-5-260628", "dreamina-seedance-2-0-260128", "dreamina-seedance-2-0-fast-260128"] {
+            assert!(sent.contains(id), "no row sends {id}: {sent:?}");
+        }
+        assert!(sent.iter().all(|id| !id.starts_with("doubao-")), "{sent:?}");
+    }
+
     // ─── ByteDance/MiniMax/Vidu audit, 2026-10-30: W8, W13 ──────────────────
 
     /// W8, W13: litegen asks for base64 — `extra` cannot switch it to a URL
@@ -471,6 +495,35 @@ mod tests {
         assert!(unnamed.get("output_format").is_none(), "none named, none sent: {unnamed}");
         assert_eq!(named["output_format"], "png", "the declared param wins over extra: {named}");
         assert_eq!(named["watermark"], false, "{named}");
+    }
+
+    /// "Seedream-5.5: Default `auto`; Options `auto`, `transparent`,
+    /// `opaque`": the caller's choice goes as Ark's own `background`, `extra`
+    /// cannot replace it, and none named leaves the vendor's `auto`.
+    /// @see <https://docs.byteplus.com/en/docs/modelark/image-generation-api> (2026-12-23)
+    #[tokio::test]
+    async fn a_transparent_background_goes_as_arks_own_field() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/images/generations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [{ "b64_json": B64.encode(b"\x89PNG\r\n\x1a\n"), "output_format": "png" }] })))
+            .mount(&server)
+            .await;
+        let id = "bytedance/dola-seedream-5-5-261028";
+        let provider = make_provider(&server.uri());
+        let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let out = provider.generate(&ref_schema(id), &make_base("a sticker of a fox", id), &make_extras(), &none).await.unwrap();
+        assert_eq!(out.content_type, "image/png", "5.5 answers a PNG by default");
+        let mut extras = make_extras();
+        extras.background = Some("transparent".to_string());
+        extras.extra = Some(json!({ "background": "opaque" }));
+        provider.generate(&ref_schema(id), &make_base("a sticker of a fox", id), &extras, &none).await.unwrap();
+        let received = server.received_requests().await.unwrap();
+        let unnamed: Value = serde_json::from_slice(&received[0].body).unwrap();
+        let named: Value = serde_json::from_slice(&received[1].body).unwrap();
+        assert_eq!(unnamed["model"], "dola-seedream-5-5-261028", "{unnamed}");
+        assert!(unnamed.get("background").is_none(), "none named, none sent: {unnamed}");
+        assert_eq!(named["background"], "transparent", "the declared param wins over extra: {named}");
     }
 
     /// The Image generation API documents no `seed` for any Seedream model we

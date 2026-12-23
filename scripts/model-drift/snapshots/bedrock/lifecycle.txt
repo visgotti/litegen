@@ -1,1 +1,24 @@
-(none of our models is Legacy or pending EOL)
+## Models with a scheduled EOL date
+- **Stability AI**
+- **Model name:** Stable Diffusion 3.5 Large
+- **Model ID:** stability.sd3-5-large-v1:0
+- **Regions:** us-west-2
+- **Legacy date:** November 9, 2026
+- **EOL date:** May 9, 2027
+- **Public extended access start date:** To be announced
+
+- **Stability AI**
+- **Model name:** Stable Image Core 1.0
+- **Model ID:** stability.stable-image-core-v1:1
+- **Regions:** us-west-2
+- **Legacy date:** November 9, 2026
+- **EOL date:** May 9, 2027
+- **Public extended access start date:** To be announced
+
+- **Stability AI**
+- **Model name:** Stable Image Ultra 1.0
+- **Model ID:** stability.stable-image-ultra-v1:1
+- **Regions:** us-west-2
+- **Legacy date:** November 9, 2026
+- **EOL date:** May 9, 2027
+- **Public extended access start date:** To be announced

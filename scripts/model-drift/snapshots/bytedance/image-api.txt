@@ -4,19 +4,92 @@ prompt `string`
   [Layer decomposition scenario] Optional
 image `string / string[]`
   [Image generation scenario] Optional
-  Seedream 5.5, Seedream 5.0 pro, and Seedream 5.0 flash support up to 10 reference images. Seedream 5.0 lite, 4.5, and 4.0 support up to 14 reference images.
+  Seedream-5.5, Seedream-5.0-pro, and Seedream-5.0-flash support up to 10 reference images. Seedream-5.0-lite, 4.5, and 4.0 support up to 14 reference images.
   [Layer decomposition scenario] Required
 layer_decomposition `boolean` `Default false`
   values: `true`, `false`
-  Seedream 5.0 pro: Up to one base image and 16 layers.
-  Seedream 5.0 flash: Up to one base image and 16 layers.
+  Seedream-5.5: Up to one base image and 99 layers; supports setting the maximum output image count (including the base image) and recognizing rich-text OCR for regular text.
+  Seedream-5.0-pro: Up to one base image and 16 layers.
+  Seedream-5.0-flash: Up to one base image and 16 layers.
 layer_decomposition_options `object`
-  supported models: (none of ours)
+  supported models: Seedream-5.5
 max_images `integer` `Default 30`
+  Range: `[2, 100]`
 text_recognition `boolean` `Default false`
   values: `true`, `false`
 size `string`
-  [Seedream 5.0 pro / Seedream 5.0 flash (image generation scenario)]
+  [Seedream-5.5 (image generation)]
+  * Method 1 (recommended): Specify a resolution tier and describe the image aspect ratio, shape, or intended use in the prompt. The model determines the final image size.
+  Default: `2K`
+  * Values: `1K`, `1.5K`, `2K`
+  * Method 2: Specify width and height in pixels (`widthxheight`).
+  * **Total pixel range**: [`1280x720` (921,600), `2880x2880` (8,294,400)]
+  * **Aspect ratio range**: [1/16, 16]
+  * > For method 2, both the total-pixel and aspect-ratio ranges must be met. Total pixels are the product of a single image's width and height, not limits on either dimension separately.
+  * > **Valid example**: `2880x1440`. It has 4,147,200 pixels, within [921,600, 8,294,400], and an aspect ratio of 2, within [1/16, 16].
+  * > **Invalid example**: `512x512`. It has 262,144 pixels, below the minimum of 921,600.
+  |Resolution |Aspect ratio |Dimensions |
+  |---|---|---|
+  |1K |1:1 |1024x1024 |
+  ||4:3 |1152x864 |
+  ||3:4 |864x1152 |
+  ||16:9 |1424x800 |
+  ||9:16 |800x1424 |
+  ||3:2 |1248x832 |
+  ||2:3 |832x1248 |
+  ||21:9 |1568x672 |
+  |1.5K |1:1 |1536x1536 |
+  ||4:3 |1792x1344 |
+  ||3:4 |1344x1792 |
+  ||16:9 |2048x1152 |
+  ||9:16 |1152x2048 |
+  ||3:2 |1872x1248 |
+  ||2:3 |1248x1872 |
+  ||21:9 |2352x1008 |
+  |2K |1:1 |2048x2048 |
+  ||4:3 |2368x1776 |
+  ||3:4 |1776x2368 |
+  ||16:9 |2816x1584 |
+  ||9:16 |1584x2816 |
+  ||3:2 |2496x1664 |
+  ||2:3 |1664x2496 |
+  ||21:9 |3136x1344 |
+  [Seedream-5.5 (layer decomposition)]
+  * **Base image**: The resolution of the output base image is the same as the resolution specified by `size`; the aspect ratio of the base image is the same as that of the original image.
+  * **Each layer**: The resolution of the output layer is close to the resolution specified by `size`; each layer preserves its aspect ratio in the original image.
+  Default and available values of `size`:
+  Default: `auto`
+  * Values: `1K`, `1.5K`, `2K`, `auto` (adjusts output based on the input image's dimensions and aspect ratio)
+  * > For sizes between [`1280x720` (921,600), `2048x2048x1.1025` (4,624,220)], it outputs the original size and preserves the original aspect ratio.
+  * > For sizes below 1K, it outputs at 1K and preserves the original aspect ratio.
+  * > For sizes above 2K, it outputs at 2K and preserves the original aspect ratio.
+  |Resolution |Aspect ratio |Dimensions |
+  |---|---|---|
+  |1K |1:1 |1024x1024 |
+  ||4:3 |1152x864 |
+  ||3:4 |864x1152 |
+  ||16:9 |1424x800 |
+  ||9:16 |800x1424 |
+  ||3:2 |1248x832 |
+  ||2:3 |832x1248 |
+  ||21:9 |1568x672 |
+  |1.5K |1:1 |1536x1536 |
+  ||4:3 |1792x1344 |
+  ||3:4 |1344x1792 |
+  ||16:9 |2048x1152 |
+  ||9:16 |1152x2048 |
+  ||3:2 |1872x1248 |
+  ||2:3 |1248x1872 |
+  ||21:9 |2352x1008 |
+  |2K |1:1 |2048x2048 |
+  ||4:3 |2368x1776 |
+  ||3:4 |1776x2368 |
+  ||16:9 |2816x1584 |
+  ||9:16 |1584x2816 |
+  ||3:2 |2496x1664 |
+  ||2:3 |1664x2496 |
+  ||21:9 |3136x1344 |
+  [Seedream-5.0-pro / Seedream-5.0-flash (image generation scenario)]
   * Method 1: Specify the resolution level of the generated image, and describe its aspect ratio, shape, or purpose in the prompt using natural language. The model determines the final image size.
   Default: `2K`
   Available values: `1K`, `1.5K`, `2K`
@@ -51,7 +124,7 @@ size `string`
   ||3:2 |2496x1664 |
   ||2:3 |1664x2496 |
   ||21:9 |3136x1344 |
-  [Seedream 5.0 pro / Seedream 5.0 flash (layer decomposition scenario)]
+  [Seedream-5.0-pro / Seedream-5.0-flash (layer decomposition scenario)]
   * **Base image**: The output base image resolution is consistent with the resolution specified by `size`. The output base image keeps the same aspect ratio as the original image to be decomposed.
   * **Layers**: Each output layer has a resolution close to the resolution specified by `size`. Each output layer keeps the same aspect ratio as its corresponding region in the original image.
   Default value and supported values of `size`:
@@ -86,7 +159,7 @@ size `string`
   ||3:2 |2496x1664 |
   ||2:3 |1664x2496 |
   ||21:9 |3136x1344 |
-  [Seedream 5.0 lite]
+  [Seedream-5.0-lite]
   * Method 1: Specify the resolution of the generated image, and describe its aspect ratio, shape, or purpose in the prompt using natural language. You let the model determine the width and height.
   Optional values: `2K`, `3K`, `4K`
   * Method 2: Specify the width and height of the generated image in pixels:
@@ -121,7 +194,7 @@ size `string`
   ||3:2 |4992x3328 |
   ||2:3 |3328x4992 |
   ||21:9 |6240x2656 |
-  [Seedream 4.5]
+  [Seedream-4.5]
   * Method 1: Specify the resolution of the generated image, and describe its aspect ratio, shape, or purpose in the prompt using natural language. You let the model determine the width and height.
   Optional values: `2K`, `4K`
   * Method 2: Specify the width and height of the generated image in pixels:
@@ -148,7 +221,7 @@ size `string`
   ||3:2 |4992x3328 |
   ||2:3 |3328x4992 |
   ||21:9 |6240x2656 |
-  [Seedream 4.0]
+  [Seedream-4.0]
   * Method 1: Specify the resolution of the generated image, and describe its aspect ratio, shape, or purpose in the prompt using natural language. You let the model determine the width and height.
   Optional values: `1K`, `2K`, `4K`
   * Method 2: Specify the width and height of the generated image in pixels:
@@ -186,32 +259,36 @@ size `string`
 optimize_prompt_options `object`
 mode `string` `Default standard`
   values: `standard`, `fast`
-  Seedream 5.0 pro: Default `standard`; Options `standard`, `fast`
-  Seedream 5.0 flash: Default `standard`; Options `standard`
-  Seedream 5.0 lite: Default `standard`; Options `standard`
-  Seedream 4.5: Default `standard`; Options `standard`
-  Seedream 4.0: Default `standard`; Options `standard`, `fast`
+  Seedream-5.5: Default `standard`; Options `standard`
+  Seedream-5.0-pro: Default `standard`; Options `standard`, `fast`
+  Seedream-5.0-flash: Default `standard`; Options `standard`
+  Seedream-5.0-lite: Default `standard`; Options `standard`
+  Seedream-4.5: Default `standard`; Options `standard`
+  Seedream-4.0: Default `standard`; Options `standard`, `fast`
 output_format `string`
-  Seedream 5.0 pro: Default `jpeg`; Options `png`, `jpeg`
-  Seedream 5.0 flash: Default `jpeg`; Options `png`, `jpeg`
-  Seedream 5.0 lite: Default `jpeg`; Options `png`, `jpeg`
+  Seedream-5.5: Default `png`; Options `png`, `jpeg`
+  Seedream-5.0-pro: Default `jpeg`; Options `png`, `jpeg`
+  Seedream-5.0-flash: Default `jpeg`; Options `png`, `jpeg`
+  Seedream-5.0-lite: Default `jpeg`; Options `png`, `jpeg`
 background `string`
   values: `transparent`, `opaque`
-  Seedream 5.0 pro: Default `opaque`; Options `transparent`, `opaque`
-  Seedream 5.0 flash: Default `opaque`; Options `transparent`, `opaque`
+  Seedream-5.5: Default `auto`; Options `auto`, `transparent`, `opaque`
+  Seedream-5.0-pro: Default `opaque`; Options `transparent`, `opaque`
+  Seedream-5.0-flash: Default `opaque`; Options `transparent`, `opaque`
 response_format `string` `Default url`
   values: `url`, `b64_json`
 sequential_image_generation `string` `Default disabled`
   values: `auto`, `disabled`
-  supported models: Seedream 5.0 lite, Seedream 4.5, Seedream 4.0
+  supported models: Seedream-5.0-lite, Seedream-4.5, Seedream-4.0
 sequential_image_generation_options `object`
   value: `auto`
-  supported models: Seedream 5.0 lite, Seedream 4.5, Seedream 4.0
+  supported models: Seedream-5.0-lite, Seedream-4.5, Seedream-4.0
 max_images `integer` `Default 15`
+  Range: `[1, 15]`
 stream `boolean` `Default false`
   values: `false`, `true`
-  supported models: Seedream 5.0 lite, Seedream 4.5, Seedream 4.0
+  supported models: Seedream-5.0-lite, Seedream-4.5, Seedream-4.0
 watermark `boolean` `Default true`
   values: `false`, `true`
 safety_identifier `string`
-  supported models: Seedream 5.0 pro, Seedream 5.0 flash
+  supported models: Seedream-5.5, Seedream-5.0-pro, Seedream-5.0-flash

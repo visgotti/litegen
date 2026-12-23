@@ -1,16 +1,17 @@
 // PixVerse — apidog docs: every API page has a `.md` twin that embeds the
 // endpoint's OpenAPI spec as a ```yaml block, and llms.txt indexes the pages.
-// The adapter (litegen-core/src/providers/video/pixverse.rs) calls three
-// generate endpoints — text/, img/ (first frame) and transition/ (first +
-// last frame) — and uploads reference images to image/upload first.
-// The spec gives `model` no enum; its description is where the accepted
-// values are listed ("now supports v3.5/v4/…/c1"), so ids are read from that
-// one property of the three generate endpoints, never from the page at large
-// (where "v2" is the API version). The per-model rules live in descriptions
-// too ("v6/c1 : 1~15", "v6/c1 models : 16:9, …, 21:9", "Supported in
-// v5.5/v5.6/v6/c1 models"), so each snapshot keeps the request properties'
-// descriptions beside the pruned schema. The YAML is read by extract.mjs's
-// strict block-YAML reader (the drift core has no YAML dependency).
+// The adapter (litegen-core/src/providers/video/pixverse.rs) calls five
+// generate endpoints — text/, img/ (first frame), transition/ (first + last
+// frame), fusion/ (reference images) and multi_transition/ (timed keyframes) —
+// and uploads their images to image/upload first.
+// text/ and img/ give `model` no enum: its description is where the accepted
+// values are listed ("Video generation model: v7, v6-max, …"), so ids are read
+// from that one property of each generate endpoint, never from the page at
+// large (where "v2" is the API version). The per-model rules live in
+// descriptions too ("V5.5/V5.6: 5, 8, or 10 (10 seconds unavailable at
+// 1080p)"), so each snapshot keeps the request properties' descriptions beside
+// the pruned schema. The YAML is read by extract.mjs's strict block-YAML reader
+// (the drift core has no YAML dependency).
 // Mapping mirrors litegen-core/src/providers/video/pixverse.rs (strip `pixverse/`).
 import { markdownExcerpt, openapiExcerpt, parseYaml } from '../extract.mjs';
 
@@ -88,6 +89,9 @@ export default {
     'pixverse/v6': 'v6',
     'pixverse/c1': 'c1',
     'pixverse/v6-max': 'v6-max',
+    'pixverse/v7': 'v7',
+    'pixverse/v5.6': 'v5.6',
+    'pixverse/v5.5': 'v5.5',
     // Timed keyframes on POST /openapi/v2/video/multi_transition/generate.
     'pixverse/v5-multi-transition': 'v5',
   },
@@ -95,10 +99,11 @@ export default {
   // are that endpoint's schema, which the id search alone would take from v5's.
   typingsFrom: { 'pixverse/v5-multi-transition': ['multi-transition'] },
   sources: [
-    // Page slugs as the docs index lists them (renamed 2026-10).
+    // Page slugs as the docs index lists them (renamed 2026-10; img/ again 2026-12).
     endpoint('text-to-video', 'text-to-video-13016634e0', '/openapi/v2/video/text/generate'),
-    endpoint('image-to-video', 'image-to-video-and-video-templates-13016633e0', '/openapi/v2/video/img/generate'),
+    endpoint('image-to-video', 'image-to-video-13016633e0', '/openapi/v2/video/img/generate'),
     endpoint('transition', 'first-and-last-frame-video-43051213e0', '/openapi/v2/video/transition/generate'),
+    endpoint('fusion', 'reference-to-video-fusion-43051214e0', '/openapi/v2/video/fusion/generate'),
     endpoint('multi-transition', 'multi-transition-video-43051215e0', '/openapi/v2/video/multi_transition/generate'),
     {
       // Reference-image upload (no model): the endpoint, so a rename fails here.
@@ -119,19 +124,7 @@ export default {
     },
   ],
   acknowledged: [
-    // Re-checked 2026-11-16 to carry them: both are priced (fixed Credits per
-    // clip by length, audio and quality; v5.5 also by multi-shot) and v5.6 is
-    // on the capability map, but each prices its 10 s clip at 1080p "Not
-    // supported" (img/: "V5.5/V5.6: 5, 8, or 10 … Do not use unsupported
-    // duration/quality combinations"), a pair the catalog cannot refuse and
-    // pixverse.rs's preflight does not refuse yet, as it does v3.5's 8 s at
-    // 1080p. Add the rows once it does.
-    { id: 'v5.5', reason: 'held 2026-11-16: priced, but pixverse.rs must first refuse its 10 s clip at 1080p ("Not supported"); skipped 2026-09-11 as legacy' },
-    { id: 'v5.6', reason: 'held 2026-11-16: priced and on the capability map, but pixverse.rs must first refuse its 10 s clip at 1080p ("Not supported"); skipped 2026-09-11 as legacy' },
-    { id: 'v4', reason: 'skipped 2026-09-11: legacy; v4.5/v5 carried, v6/c1 added' },
-    {
-      id: 'v5-fast',
-      reason: 'skipped 2026-11-03: "Access to v5-fast depends on account" and no price or capability entry is published, so litegen cannot bill it',
-    },
+    { id: 'v4', reason: 'skipped 2026-12-23: served, but the pricing page lists no rate for it ("no public rate is provided"), so litegen cannot bill it' },
+    { id: 'v5-fast', reason: 'skipped 2026-12-23: served, but no price or capability entry is published for it, so litegen cannot bill it' },
   ],
 };

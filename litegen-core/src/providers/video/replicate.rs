@@ -2,7 +2,8 @@
 // API Reference: https://replicate.com/docs/reference/http
 // POST /v1/predictions — create prediction (with version hash)
 // GET  /v1/predictions/{id} — poll for status
-// Models: AnimateDiff (replicate/video)
+// POST /v1/models/{owner}/{name}/predictions — create prediction (official model)
+// Models: AnimateDiff (replicate/video), FLUX 3 (replicate/flux-3-video)
 
 use crate::providers::auth::Authorize;
 use async_trait::async_trait;
@@ -11,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
+use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
 use crate::providers::{
     ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
     CancelOutcome, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
@@ -21,9 +22,11 @@ use crate::types::*;
 /// Replicate video generation provider.
 ///
 /// Runs AnimateDiff (`lucataco/animate-diff`), the model behind
-/// `replicate/video`, through the Replicate predictions API.
+/// `replicate/video`, at a pinned version, and Black Forest Labs' FLUX 3, an
+/// official model, by its name, through the Replicate predictions API.
 ///
 /// @see <https://replicate.com/docs/reference/http#predictions.create> — create (`POST /v1/predictions`)
+/// @see <https://replicate.com/docs/reference/http#models.predictions.create> — official create (`POST /v1/models/{owner}/{name}/predictions`)
 /// @see <https://replicate.com/docs/reference/http#predictions.get> — poll (`GET /v1/predictions/{id}`)
 pub struct ReplicateVideoProvider {
     config: Option<ProviderInstanceConfig>,
@@ -33,21 +36,81 @@ pub struct ReplicateVideoProvider {
     auth: crate::providers::auth::AuthSpec,
 }
 
-/// What litegen itself sends in a prediction's `input`; `extra` cannot
-/// replace it.
-const OWNED_FIELDS: &[&str] = &["prompt", "seed", "n_prompt"];
+/// The model a litegen video id runs on Replicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Native {
+    /// A community model, called at a pinned version.
+    AnimateDiff,
+    /// An official model, called by its name.
+    Flux3,
+}
 
-/// The Replicate version a litegen video id runs; an id with no arm is
-/// refused, not billed as AnimateDiff. (Stable Video Diffusion was removed
-/// from Replicate, and Zeroscope and Deforum were never catalog rows.)
-///
+/// AnimateDiff's pinned version.
 /// @see <https://replicate.com/docs/reference/http#predictions.create> — the `version` hash sent in the create body
 /// @see <https://replicate.com/lucataco/animate-diff/versions> — `beecf59c…`, the latest version (2026-10-30)
-fn resolve_model_version(model: &str) -> Option<&'static str> {
+const ANIMATE_DIFF_VERSION: &str = "beecf59c4aee8d81bf04f0381033dfa10dc16e845b4ae00d281e2fa377e48a9f";
+/// @see <https://replicate.com/black-forest-labs/flux-3/api/schema> (2026-12-23)
+const FLUX_3: &str = "black-forest-labs/flux-3";
+
+/// The model a litegen video id runs; an id with no arm is refused, not
+/// billed as AnimateDiff. (Stable Video Diffusion was removed from Replicate,
+/// and Zeroscope and Deforum were never catalog rows.)
+fn native_model(model: &str) -> Option<Native> {
     match model {
-        "replicate/video" | "replicate/animate-diff" => Some("beecf59c4aee8d81bf04f0381033dfa10dc16e845b4ae00d281e2fa377e48a9f"),
+        "replicate/video" | "replicate/animate-diff" => Some(Native::AnimateDiff),
+        "replicate/flux-3-video" => Some(Native::Flux3),
         _ => None,
     }
+}
+
+impl Native {
+    /// What litegen itself sends in a prediction's `input`; `extra` cannot
+    /// replace it.
+    fn owned_fields(self) -> &'static [&'static str] {
+        match self {
+            Native::AnimateDiff => &["prompt", "seed", "n_prompt"],
+            Native::Flux3 => &["prompt", "images", "start_video", "aspect_ratio", "resolution", "duration", "generate_audio"],
+        }
+    }
+}
+
+/// What FLUX 3 can't make on Replicate, refused before anything is quoted,
+/// reserved or sent. `keyframe_times` are the keyframes' `time_s`.
+/// @see <https://replicate.com/black-forest-labs/flux-3/llms.txt> (2026-12-23)
+fn check_flux_3(model: &str, extras: &VideoExtras, roles: &[&str], keyframe_times: &[Option<f64>]) -> Result<(), ProviderError> {
+    let refuse = |why: String| Err(ProviderError::InvalidRequest(format!("{model}: {why}")));
+    // "Drafts are 720p."
+    let draft = extras.extra.as_ref().is_some_and(|e| e["draft"] == true);
+    if let Some(resolution) = extras.resolution.as_deref().filter(|r| draft && *r != "720p") {
+        return refuse(format!("a draft renders at 720p only, not {resolution}"));
+    }
+    // "One image opens the clip", wherever its keyframe was put.
+    if let [Some(at)] = keyframe_times {
+        if *at > 0.0 {
+            return refuse("one image opens the clip; send it as a first_frame, or at least two keyframes".into());
+        }
+    }
+    crate::providers::image::replicate::check_safety_with_an_image(model, extras.extra.as_ref(), roles)
+}
+
+/// FLUX 3's `images`, by their place in the clip: "the first starts it, the
+/// last ends it, and the rest fall evenly in between".
+fn flux_3_images(refs: &[MaterializedRef]) -> Vec<String> {
+    let at = |r: &MaterializedRef| match r.role.as_str() {
+        "first_frame" => f64::NEG_INFINITY,
+        "last_frame" => f64::INFINITY,
+        _ => r.time_s.unwrap_or_default(),
+    };
+    let mut ordered: Vec<&MaterializedRef> = refs.iter().collect();
+    ordered.sort_by(|a, b| at(a).total_cmp(&at(b)));
+    ordered
+        .into_iter()
+        .filter_map(|r| match &r.form {
+            MaterializedRefForm::Url(url) => Some(url.clone()),
+            MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
+            _ => None,
+        })
+        .collect()
 }
 
 impl ReplicateVideoProvider {
@@ -110,7 +173,20 @@ impl VideoProvider for ReplicateVideoProvider {
             .is_some_and(|c| !c.api_key.is_empty() || self.key_pool.is_some())
     }
 
-    /// Create a prediction (`POST {api_base}/predictions`) with a `version` hash.
+    /// What FLUX 3 can't make ([`check_flux_3`]), which the submit asks too.
+    /// An id with no arm is the submit's `ModelNotSupported`, not this.
+    fn preflight(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &VideoExtras, roles: &[&str]) -> Result<(), ProviderError> {
+        if native_model(&model.id) != Some(Native::Flux3) {
+            return Ok(());
+        }
+        let times: Vec<Option<f64>> =
+            base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
+        check_flux_3(&model.id, extras, roles, &times)
+    }
+
+    /// Create a prediction: AnimateDiff at its pinned version
+    /// (`POST {api_base}/predictions`), FLUX 3 by its name
+    /// (`POST {api_base}/models/{owner}/{name}/predictions`).
     ///
     /// @see <https://replicate.com/docs/reference/http#predictions.create> — create a prediction.
     ///   Proves the `{version, input}` body, the `input` fields (`prompt`, `n_prompt`,
@@ -122,31 +198,30 @@ impl VideoProvider for ReplicateVideoProvider {
         model: &ModelSchema,
         base: &BaseGenerationRequest,
         extras: &VideoExtras,
-        // AnimateDiff has no image input, and the row declares no references.
-        _materialized: &MaterializedRequest,
+        materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
         let api_key = self.api_key()?;
-        let pinned = resolve_model_version(&model.id)
+        let native = native_model(&model.id)
             .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "replicate".into() })?;
-        // Honor an operator-supplied `version` override via model_mapping
-        // (value form: "owner/name:version" or just a bare "version" hash).
-        let version = self
-            .config
-            .as_ref()
-            .and_then(|c| c.mapped_model(&model.id))
-            .map(|mapped| {
-                mapped
-                    .rsplit_once(':')
-                    .map(|(_, v)| v.to_string())
-                    .unwrap_or_else(|| mapped.to_string())
-            })
-            .unwrap_or_else(|| pinned.to_string());
-        let url = format!("{}/predictions", self.api_base());
+        // The operator's `model_mapping` names another version
+        // ("owner/name:version", or for AnimateDiff a bare hash) or, for an
+        // official model, another model ("owner/name").
+        let mapped = self.config.as_ref().and_then(|c| c.mapped_model(&model.id));
+        let version = match (native, mapped.map(|m| (m, m.rsplit_once(':')))) {
+            (_, Some((_, Some((_, version))))) => Some(version),
+            (Native::AnimateDiff, Some((hash, None))) => Some(hash),
+            (Native::AnimateDiff, None) => Some(ANIMATE_DIFF_VERSION),
+            (Native::Flux3, _) => None,
+        };
+        let url = match version {
+            Some(_) => format!("{}/predictions", self.api_base()),
+            None => format!("{}/models/{}/predictions", self.api_base(), mapped.unwrap_or(FLUX_3)),
+        };
 
         // Build input payload.
         //
-        // The only catalog-exposed video id (`replicate/video`) resolves to
-        // lucataco/animate-diff, whose Cog input schema is exactly
+        // `replicate/video` resolves to lucataco/animate-diff, whose Cog input
+        // schema is exactly
         // {motion_module, path, prompt, n_prompt, steps, guidance_scale, seed}.
         // It does NOT accept `fps`, `num_frames`, or `negative_prompt`; it uses
         // `n_prompt` for the negative prompt and hardcodes the frame count. So we
@@ -167,17 +242,43 @@ impl VideoProvider for ReplicateVideoProvider {
             input["n_prompt"] = Value::String(np.to_string());
         }
 
+        // FLUX 3's own inputs. The length and the resolution are always named,
+        // the row's defaults when the caller names none: the clip is the one
+        // that was priced, not the length Replicate's `auto` would pick.
+        // @see <https://replicate.com/black-forest-labs/flux-3/api/schema> (2026-12-23)
+        if native == Native::Flux3 {
+            // The quote asked the same before anything was reserved.
+            let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+            let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
+            check_flux_3(&model.id, extras, &roles, &times)?;
+            // `duration` is an enum of strings, "5" to "20".
+            input["duration"] = json!((extras.duration_seconds as u64).to_string());
+            if let Some(resolution) = extras.resolution.as_deref().or_else(|| model.string_default("resolution")) {
+                input["resolution"] = json!(resolution);
+            }
+            if let Some(ratio) = extras.aspect_ratio.as_deref() {
+                input["aspect_ratio"] = json!(ratio);
+            }
+            if let Some(audio) = extras.audio {
+                input["generate_audio"] = json!(audio);
+            }
+            let images = flux_3_images(&materialized.refs);
+            if !images.is_empty() {
+                input["images"] = json!(images);
+            }
+        }
+
         // Shallow-merge extra, never over what litegen sends.
         if let Some(input_obj) = input.as_object_mut() {
-            for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)) {
+            for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| native.owned_fields().contains(&k)) {
                 input_obj.insert(k.clone(), v.clone());
             }
         }
 
-        let body = json!({
-            "version": version,
-            "input": input,
-        });
+        let mut body = json!({ "input": input });
+        if let Some(version) = version {
+            body["version"] = json!(version);
+        }
 
         let resp = crate::providers::inject_trace_headers(
             self.client
@@ -554,10 +655,10 @@ mod tests {
         dir.push("models");
         let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
         for m in catalog.for_provider("replicate").filter(|m| m.media_type == crate::capabilities::MediaType::Video) {
-            assert!(resolve_model_version(&m.id).is_some(), "{} has no arm", m.id);
+            assert!(native_model(&m.id).is_some(), "{} has no arm", m.id);
         }
         for id in ["replicate/svd", "replicate/svd-xt", "replicate/zeroscope", "replicate/anything-else"] {
-            assert!(resolve_model_version(id).is_none(), "{id} resolves");
+            assert!(native_model(id).is_none(), "{id} resolves");
         }
     }
 
@@ -705,5 +806,131 @@ mod tests {
         assert_eq!(body["input"]["prompt"], "waves");
         assert_eq!(body["input"]["seed"], 5);
         assert_eq!(body["input"]["steps"], 20);
+    }
+
+    // ─── FLUX 3 on Replicate, 2026-12-23 ────────────────────────────────────
+
+    const FLUX_3: &str = "replicate/flux-3-video";
+
+    fn frames(roles: &[(&str, Option<f64>)]) -> MaterializedRequest {
+        MaterializedRequest {
+            refs: roles
+                .iter()
+                .enumerate()
+                .map(|(i, (role, at))| crate::proxy::materializer::MaterializedRef {
+                    role: (*role).into(),
+                    form: crate::proxy::materializer::MaterializedRefForm::Url(format!("https://x/{i}.png")),
+                    time_s: *at,
+                })
+                .collect(),
+            cleanup: crate::proxy::materializer::Cleanup::empty(),
+        }
+    }
+
+    /// The `input` Replicate is sent for FLUX 3, and the path it is posted to:
+    /// an official model, addressed by name with no `version`.
+    async fn flux_3_input(extras: &VideoExtras, roles: &[(&str, Option<f64>)]) -> Value {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/models/black-forest-labs/flux-3/predictions"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "p1", "status": "starting" })))
+            .mount(&server)
+            .await;
+        let handle = make_provider(&server.uri())
+            .generate(&ref_schema(FLUX_3), &make_base("x", FLUX_3), extras, &frames(roles))
+            .await
+            .unwrap_or_else(|e| panic!("{roles:?}: {e:?}"));
+        assert_eq!((handle.provider_job_id.as_str(), handle.model.as_str()), (r#"{"prediction_id":"p1"}"#, FLUX_3));
+        let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+        assert!(body.get("version").is_none(), "{body}");
+        body["input"].clone()
+    }
+
+    /// `images` go by position: "One image opens the clip … Two images start
+    /// and end it. Three or more (up to 10) become a storyboard — the first
+    /// starts it, the last ends it, and the rest fall evenly in between". The
+    /// length is one of the enum's strings, always named ("Three or more
+    /// images need an explicit duration"), as is the resolution the clip was
+    /// priced at.
+    /// @see <https://replicate.com/black-forest-labs/flux-3/llms.txt> (2026-12-23)
+    #[tokio::test]
+    async fn flux_3_takes_its_images_by_position() {
+        let u = |i: usize| format!("https://x/{i}.png");
+        let mut extras = make_extras();
+        extras.duration_seconds = 6.0;
+        assert_eq!(flux_3_input(&extras, &[]).await, json!({ "prompt": "x", "duration": "6", "resolution": "720p" }));
+        extras.aspect_ratio = Some("2:1".into());
+        extras.resolution = Some("1080p".into());
+        extras.audio = Some(false);
+        extras.extra = Some(json!({ "safety_tolerance": 1, "images": ["other"], "start_video": "other", "duration": "20", "generate_audio": true, "resolution": "720p" }));
+        assert_eq!(
+            flux_3_input(&extras, &[("last_frame", None), ("first_frame", None)]).await,
+            json!({
+                "prompt": "x", "duration": "6", "resolution": "1080p", "aspect_ratio": "2:1", "generate_audio": false, "images": [u(1), u(0)],
+                "safety_tolerance": 1
+            })
+        );
+        let storyboard = [("keyframe", Some(6.0)), ("keyframe", Some(0.0)), ("keyframe", Some(3.0))];
+        assert_eq!(flux_3_input(&extras, &storyboard).await["images"], json!([u(1), u(2), u(0)]), "in the clip's order");
+        assert_eq!(flux_3_input(&extras, &[("first_frame", None)]).await["images"], json!([u(0)]));
+    }
+
+    /// "Drafts are 720p.", and "Requests with image or video inputs are
+    /// limited to 2" on `safety_tolerance`; a lone keyframe opens the clip
+    /// wherever it was put. Each is refused at the quote, in the submit's words.
+    /// @see <https://replicate.com/black-forest-labs/flux-3/llms.txt> (2026-12-23)
+    #[tokio::test]
+    async fn what_flux_3_cannot_make_is_refused_at_the_quote() {
+        let with = |resolution: Option<&str>, extra: Value| {
+            let mut e = make_extras();
+            (e.duration_seconds, e.resolution, e.extra) = (5.0, resolution.map(str::to_string), Some(extra));
+            e
+        };
+        for (extras, roles, words) in [
+            (with(Some("1080p"), json!({ "draft": true })), vec![], "replicate/flux-3-video: a draft renders at 720p only, not 1080p"),
+            (with(None, json!({ "safety_tolerance": 3 })), vec![("first_frame", None)], "replicate/flux-3-video: safety_tolerance is at most 2 with an image"),
+            (with(None, json!({})), vec![("keyframe", Some(2.0))], "replicate/flux-3-video: one image opens the clip; send it as a first_frame, or at least two keyframes"),
+        ] {
+            let server = MockServer::start().await;
+            let provider = make_provider(&server.uri());
+            let schema = ref_schema(FLUX_3);
+            let base: BaseGenerationRequest = serde_json::from_value(json!({
+                "model": FLUX_3, "prompt": "x",
+                "reference_images": roles.iter().map(|(r, t)| json!({ "type": "url", "value": "https://x/a.png", "role": r, "time_s": t })).collect::<Vec<_>>(),
+            }))
+            .unwrap();
+            let names: Vec<&str> = roles.iter().map(|(r, _)| *r).collect();
+            let quoted = provider.preflight(&schema, &base, &extras, &names);
+            let submitted = provider.generate(&schema, &base, &extras, &frames(&roles)).await.map(drop);
+            for refused in [quoted, submitted] {
+                assert!(matches!(&refused, Err(ProviderError::InvalidRequest(m)) if m == words), "{refused:?}");
+            }
+            assert!(server.received_requests().await.unwrap().is_empty(), "nothing was sent");
+        }
+        let draft = flux_3_input(&with(None, json!({ "draft": true, "safety_tolerance": 4 })), &[]).await;
+        assert_eq!((draft["draft"].as_bool(), draft["safety_tolerance"].as_i64()), (Some(true), Some(4)), "{draft}");
+    }
+
+    /// An official model mapped to a version runs that version; mapped to
+    /// another name, that model. Its request stays the row's.
+    #[tokio::test]
+    async fn a_mapped_flux_3_keeps_its_own_fields() {
+        for (mapped, at, version) in [
+            ("acme/tuned", "/models/acme/tuned/predictions", None),
+            ("acme/tuned:abc123", "/predictions", Some("abc123")),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "p1" }))).mount(&server).await;
+            let mut provider = make_provider(&server.uri());
+            let mut cfg = provider.config.clone().unwrap();
+            cfg.model_mapping = [(FLUX_3.to_string(), mapped.to_string())].into_iter().collect();
+            provider.configure(cfg);
+            provider.generate(&ref_schema(FLUX_3), &make_base("x", FLUX_3), &make_extras(), &frames(&[("first_frame", None)])).await.expect(mapped);
+            let received = server.received_requests().await.unwrap();
+            assert_eq!(received[0].url.path(), at, "{mapped}");
+            let body: Value = serde_json::from_slice(&received[0].body).unwrap();
+            assert_eq!(body["version"].as_str(), version, "{mapped}");
+            assert_eq!(body["input"]["images"], json!(["https://x/0.png"]), "{mapped}: {body}");
+        }
     }
 }

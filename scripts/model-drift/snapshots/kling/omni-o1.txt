@@ -1,0 +1,77 @@
+# notice
+(no retirement notice)
+
+# POST /omni-video/kling-o1 request body
+| Field Path | Type | Required | Default | Enum |
+| --- | --- | ---: | --- | --- |
+| `contents` | array | Yes | - | - |
+| `contents[].type` | string | Yes | - | `prompt`, `first_frame`, `last_frame`, `refer_image`, `feature_video`, `base_video`, `element` |
+| `settings` | object | No | - | - |
+| `settings.audio` | string | No | `off` | `original`, `off` |
+| `settings.resolution` | string | No | `720p` | `720p`, `1080p` |
+| `settings.aspect_ratio` | string | No | `16:9` | `16:9`, `9:16`, `1:1` |
+| `settings.duration` | int | No | `5` | `3`, `4`, `5`, `6`, `7`, `8`, `9`, `10` |
+| `options` | object | No | - | - |
+| `options.callback_url` | string | No | - | - |
+| `options.external_task_id` | string | No | - | - |
+| `options.watermark_info` | object | No | - | - |
+
+# field notes
+- `contents`: The reference format is as follows, with detailed parameter descriptions provided below:
+- `contents[].type`: `prompt`: prompt word input identifier.
+  - `first_frame`: First-frame input identifier.
+  - `last_frame`: last frame input identifier.
+  - `refer_image`: element reference image input identifier.
+  - `feature_video`: feature reference video input identifier.
+  - `base_video`: base video input identifier.
+  - `element`: element input identifier.
+- `contents[].type.prompt`: The prompt can include positive and negative descriptions
+- `contents[].type.prompt`: Defined in JSON format, as follows:
+  - The prompt can be templated to meet different video generation requirements:
+- `contents[].type.prompt`: > **The Kling O1 model can achieve various capabilities through prompt and other content.**
+  > 1. Specify an image, an Element, a video in the format of @xxx, such as @image_1, @Zhang, @video_1.
+  > 2. Avoid Element names that are substrings of each other, such as @Zhang and @ZhangSan.
+  > 3. Avoid using Element names that overlap with content in the prompt. For example, do not use @gmail as an Element name if the prompt contains "My email address is xxx@gmail.com".
+  > 4. For more information, please refer to: [Kling O1 Model User Guide](https://kling.ai/quickstart/klingai-video-o1-user-guide).
+- `contents[].type.first_frame / last_frame / refer_image`: Image reference input parameters.
+- `contents[].type.first_frame / last_frame / refer_image`: Images can be used as reference images for scenes, styles, etc., and can also be used as the first or last frame to generate videos.
+  - Defined in JSON format, as follows:
+  - Image format: .jpg, .jpeg, .png.
+  - The size of the image file cannot exceed 50MB.
+  - The width and height dimensions of the image should not be less than 300px, and the aspect ratio of the image should be between 1:2.5 and 2.5:1.
+  - Image quantity limits depend on the number and type of reference elements:
+    - No reference video + multi-image elements: the total number of reference images and multi-image elements must not exceed 7.
+    - With a reference video + multi-image elements: the total number of reference images and multi-image elements must not exceed 4.
+  - When an image is used as the first frame or last frame:
+    - Only "first frame only" and "first + last frame" are supported. "Last frame only" is not supported yet.
+    - When using both the first and last frames, no additional reference images can be added.
+- `contents[].type.feature_video / base_video`: Video reference input parameters.
+- `contents[].type.feature_video / base_video`: Defined in JSON format, as follows:
+  - Video format: .mp4, .mov.
+  - The video file size cannot exceed 200MB.
+  - The video duration should be between 3 seconds (inclusive) and 10 seconds (inclusive).
+  - The width and height dimensions of the video should be between 700px (inclusive) and 2160px (inclusive).
+  - Supported input frame rate: 24–60 fps. Generated videos use 24 fps.
+  - Add at most one reference video.
+  - When using a video as a feature reference video:
+    - Only supports defining the first frame of the video, not the last frame.
+  - When a base video is used as a video to be edited:
+    - Does not support defining the first or last frame of a video.
+- `contents[].type.element`: Element reference input parameters.
+- `contents[].type.element`: Defined in JSON format, as follows:
+  - Elements fall into two categories: video elements (customized from video) and multi-image elements (customized from multiple images). Currently, the model only supports multi-image elements; video elements are not yet supported.
+  - The upper limit of the number of element is related to the type of element, the number of reference pictures, the presence or absence of reference videos and other factors, among which:
+    - Using first+last frames: Elements are not supported.
+    - No reference video: reference images + Elements ≤ 7.
+    - With reference video: reference images + Elements ≤ 4.
+- `settings.audio`: `original`: The generated video retains the original sound of the reference video.
+  - `off`: The generated video has no audio.
+- `settings.resolution`: `720p`: Output video with a resolution of 720p.
+  - `1080p`: Output video with a resolution of 1080p.
+- `settings.aspect_ratio`: When there is no first frame and reference video, the current parameter is required.
+- `settings.duration`: When using the first frame to generate a video without any other reference images (refer_image) or videos (feature_video/base_video), only 5-second or 10-second videos can be generated.
+- `options.callback_url`: See [Callback Protocol](https://kling.ai/document-api/api/get-started/callbacks) for the message schema.
+- `options.external_task_id`: Users can provide a Custom task ID, which does not overwrite the system-generated task ID. It can be used to query task status.
+- `options.external_task_id`: Please note that the Custom task ID must be unique within a single user account.
+- `options.watermark_info`: Controlled by the enabled parameter, the specific object format is as follows:
+- `options.watermark_info`: Custom watermark is not supported at this time.

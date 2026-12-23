@@ -44,7 +44,29 @@ test('only retired TokenHub versions and its 3D resales are skipped by pattern',
   const patterns = def.acknowledged.filter((a) => a.pattern);
   const skipped = (id) => patterns.some((a) => a.pattern.test(id));
   for (const id of ['kl-video-v3', 'vd-video-q2-pro', 'tripo-3d-p2', 'rodin-gen-3d-2.5', 'hi3d-3.0']) assert.ok(skipped(id), id);
-  for (const id of ['kling-video-v4', 'vidu-video-q4-preview', 'seedream-image-v5.0-pro', 'minimax-video-h3', 'pixverse-video-c1', 'yt-video-2.0']) {
+  for (const id of ['kling-video-v4', 'vidu-video-q4-preview', 'seedream-image-v5.0-pro', 'minimax-video-h3', 'pixverse-video-c1', 'magi-video-v2', 'hy-3d-3.6']) {
     assert.ok(!skipped(id), `${id} is a route to carry, not a skip`);
   }
+});
+
+// YT-Video-2.0 ended on 2026-09-30 and stayed on the model list and the price
+// page for months; only the notice said so.
+test('the notices kept are the ones about image, video and 3D models', () => {
+  const notices = table(['公告标题', '发布日期'], [
+    ['【大模型服务平台 TokenHub】关于 Hy3D 旧版接口下线的通知', '2026-12-11'],
+    ['【大模型服务平台 TokenHub】关于腾讯云 MiniMax-M2.7 模型下线及切换升级的通知', '2026-10-16'],
+    ['【大模型服务平台 TokenHub】 关于腾讯云 HY & YT 系列部分视频生成模型下线及计费调整的通知', '2026-08-26'],
+  ]);
+  assert.equal(
+    source('notices').snapshot(notices),
+    '【大模型服务平台 TokenHub】关于 Hy3D 旧版接口下线的通知 | 2026-12-11\n【大模型服务平台 TokenHub】 关于腾讯云 HY & YT 系列部分视频生成模型下线及计费调整的通知 | 2026-08-26\n',
+  );
+  assert.throws(() => source('notices').extract(table(['公告标题', '发布日期'], [['服务条款更新通知', '2026-05-28']])), /no notice names/);
+});
+
+test("a one-model guide's id is its `model` row's default", () => {
+  const guide = (cell) => `<h2>接口文档</h2><h3>提交任务</h3>${table(['参数名称', '必选', '类型', '参数描述'], [['model', '是', 'string', cell], ['prompt', '否', 'string', '3d 内容的描述']])}<h2>数据结构</h2>${table(['参数名称', '类型'], [['type', 'string']])}`;
+  assert.deepEqual(source('hy-3d').extract(guide('混元生3d 模型名称，默认为 hy-3d-3.6。 示例值：hy-3d-3.6')), ['hy-3d-3.6']);
+  assert.match(source('hy-3d').snapshot(guide('模型名称，默认为 hy-3d-3.6。')), /3d 内容的描述/);
+  assert.throws(() => source('hy-3d').extract(guide('模型名称')), /默认为/);
 });

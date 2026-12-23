@@ -1,0 +1,924 @@
+## bytedance/seed3d/v3 — active image-to-3d (spec written for fal-ai/myth3d)
+{
+  "POST /fal-ai/myth3d (application/json)": {
+    "properties": {
+      "back_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "bottom_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "face_count": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "geometry_detail": {
+        "anyOf": [
+          {
+            "enum": [
+              "smooth",
+              "micro"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "geometry_quality": {
+        "default": "medium",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "ultra"
+        ],
+        "type": "string"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "left_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "output_format": {
+        "default": "glb",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "usd",
+          "usdz",
+          "3mf",
+          "stl"
+        ],
+        "type": "string"
+      },
+      "right_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "texture_resolution": {
+        "default": "4k",
+        "enum": [
+          "4k",
+          "8k"
+        ],
+        "type": "string"
+      },
+      "top_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/trellis-2 — active image-to-3d
+{
+  "POST /fal-ai/trellis-2 (application/json)": {
+    "properties": {
+      "decimation_target": {
+        "default": 500000,
+        "maximum": 2000000,
+        "minimum": 5000,
+        "type": "integer"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "remesh": {
+        "default": true,
+        "type": "boolean"
+      },
+      "remesh_band": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 0,
+        "type": "number"
+      },
+      "remesh_project": {
+        "default": 0,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "resolution": {
+        "default": 1024,
+        "enum": [
+          512,
+          1024,
+          1536
+        ],
+        "type": "integer"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "shape_slat_guidance_interval_end": {
+        "default": 1,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "shape_slat_guidance_interval_start": {
+        "default": 0.6,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "shape_slat_guidance_rescale": {
+        "default": 0.5,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "shape_slat_guidance_strength": {
+        "default": 7.5,
+        "maximum": 10,
+        "minimum": 0,
+        "type": "number"
+      },
+      "shape_slat_rescale_t": {
+        "default": 3,
+        "maximum": 6,
+        "minimum": 1,
+        "type": "number"
+      },
+      "shape_slat_sampling_steps": {
+        "default": 12,
+        "maximum": 50,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "ss_guidance_interval_end": {
+        "default": 1,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "ss_guidance_interval_start": {
+        "default": 0.6,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "ss_guidance_rescale": {
+        "default": 0.7,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "ss_guidance_strength": {
+        "default": 7.5,
+        "maximum": 10,
+        "minimum": 0,
+        "type": "number"
+      },
+      "ss_rescale_t": {
+        "default": 5,
+        "maximum": 6,
+        "minimum": 1,
+        "type": "number"
+      },
+      "ss_sampling_steps": {
+        "default": 12,
+        "maximum": 50,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "tex_slat_guidance_interval_end": {
+        "default": 0.9,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "tex_slat_guidance_interval_start": {
+        "default": 0.6,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "tex_slat_guidance_rescale": {
+        "default": 0,
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "tex_slat_guidance_strength": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 0,
+        "type": "number"
+      },
+      "tex_slat_rescale_t": {
+        "default": 3,
+        "maximum": 6,
+        "minimum": 1,
+        "type": "number"
+      },
+      "tex_slat_sampling_steps": {
+        "default": 12,
+        "maximum": 50,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "texture_size": {
+        "default": 2048,
+        "enum": [
+          1024,
+          2048,
+          4096
+        ],
+        "type": "integer"
+      },
+      "uv_unwrap_angle_threshold_deg": {
+        "default": 90,
+        "maximum": 180,
+        "minimum": 0,
+        "type": "number"
+      },
+      "uv_unwrap_global_iterations": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "uv_unwrap_refine_iterations": {
+        "default": 0,
+        "maximum": 10,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "uv_unwrap_smooth_strength": {
+        "default": 1,
+        "maximum": 10,
+        "minimum": 0,
+        "type": "number"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## hitem3d/hi3d/v3.0/image-to-3d — active image-to-3d (spec written for fal-ai/hitem3d/v3.0/image-to-3d)
+{
+  "POST /fal-ai/hitem3d/v3.0/image-to-3d (application/json)": {
+    "properties": {
+      "enable_pbr": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "export_format": {
+        "default": "glb",
+        "enum": [
+          "glb",
+          "obj",
+          "stl",
+          "fbx",
+          "usdz",
+          "3mf"
+        ],
+        "type": "string"
+      },
+      "face_count": {
+        "anyOf": [
+          {
+            "maximum": 5000000,
+            "minimum": 100000,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "model": {
+        "const": "hi3dv3.0",
+        "default": "hi3dv3.0",
+        "type": "string"
+      },
+      "remove_background": {
+        "default": true,
+        "type": "boolean"
+      },
+      "resolution": {
+        "default": "2048quality",
+        "enum": [
+          "2048flash",
+          "2048quality",
+          "2048master"
+        ],
+        "type": "string"
+      },
+      "shading": {
+        "default": 0.5,
+        "maximum": 1,
+        "minimum": 0,
+        "multipleOf": 0.1,
+        "type": "number"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## hitem3d/hi3d/v3.0/multi-view-to-3d — active image-to-3d (spec written for fal-ai/hitem3d/v3.0/multi-view-to-3d)
+{
+  "POST /fal-ai/hitem3d/v3.0/multi-view-to-3d (application/json)": {
+    "properties": {
+      "back_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_pbr": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_texture": {
+        "default": true,
+        "type": "boolean"
+      },
+      "export_format": {
+        "default": "glb",
+        "enum": [
+          "glb",
+          "obj",
+          "stl",
+          "fbx",
+          "usdz",
+          "3mf"
+        ],
+        "type": "string"
+      },
+      "face_count": {
+        "anyOf": [
+          {
+            "maximum": 5000000,
+            "minimum": 100000,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "front_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "left_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "model": {
+        "const": "hi3dv3.0",
+        "default": "hi3dv3.0",
+        "type": "string"
+      },
+      "remove_background": {
+        "default": true,
+        "type": "boolean"
+      },
+      "resolution": {
+        "default": "2048quality",
+        "enum": [
+          "2048quality",
+          "2048master"
+        ],
+        "type": "string"
+      },
+      "right_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "shading": {
+        "default": 0.5,
+        "maximum": 1,
+        "minimum": 0,
+        "multipleOf": 0.1,
+        "type": "number"
+      }
+    },
+    "type": "object"
+  }
+}
+
+## hyper3d/lowpoly/image-to-3d — active image-to-3d (spec written for fal-ai/hyper3d/lowpoly/image-to-3d)
+{
+  "POST /fal-ai/hyper3d/lowpoly/image-to-3d (application/json)": {
+    "properties": {
+      "face_count": {
+        "default": 4000,
+        "maximum": 10000,
+        "minimum": 200,
+        "type": "integer"
+      },
+      "geometry_file_format": {
+        "default": "glb",
+        "enum": [
+          "fbx",
+          "glb",
+          "obj",
+          "stl",
+          "usdz"
+        ],
+        "type": "string"
+      },
+      "image_labels": {
+        "items": {
+          "enum": [
+            "F",
+            "FL",
+            "FR",
+            "B",
+            "BL",
+            "BR",
+            "L",
+            "R",
+            "U",
+            "D",
+            "?"
+          ],
+          "type": "string"
+        },
+        "maxItems": 5,
+        "type": "array"
+      },
+      "image_urls": {
+        "items": {
+          "_fal_ui_field": "image",
+          "type": "string"
+        },
+        "maxItems": 5,
+        "minItems": 1,
+        "type": "array"
+      },
+      "material": {
+        "default": "Shaded",
+        "enum": [
+          "PBR",
+          "Shaded",
+          "Hybrid",
+          "All",
+          "None"
+        ],
+        "type": "string"
+      },
+      "mesh_mode": {
+        "default": "Quad",
+        "enum": [
+          "Quad",
+          "Raw",
+          "NGon"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "default": "",
+        "maxLength": 1024,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "Basic",
+        "enum": [
+          "Basic",
+          "High"
+        ],
+        "type": "string"
+      },
+      "rigging": {
+        "default": false,
+        "type": "boolean"
+      },
+      "rigging_bone_template": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "human",
+          "quadruped",
+          "bird",
+          "dragon",
+          "kaiju"
+        ],
+        "type": "string"
+      },
+      "rigging_skinning_method": {
+        "default": "shell",
+        "enum": [
+          "shell",
+          "core"
+        ],
+        "type": "string"
+      },
+      "texture_mode": {
+        "default": "medium",
+        "enum": [
+          "extreme-low",
+          "low",
+          "medium",
+          "high",
+          "extreme-high",
+          "legacy"
+        ],
+        "type": "string"
+      },
+      "uhd_texture": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## hyper3d/lowpoly/text-to-3d — active text-to-3d (spec written for fal-ai/hyper3d/lowpoly/text-to-3d)
+{
+  "POST /fal-ai/hyper3d/lowpoly/text-to-3d (application/json)": {
+    "properties": {
+      "face_count": {
+        "default": 4000,
+        "maximum": 10000,
+        "minimum": 200,
+        "type": "integer"
+      },
+      "geometry_file_format": {
+        "default": "glb",
+        "enum": [
+          "fbx",
+          "glb",
+          "obj",
+          "stl",
+          "usdz"
+        ],
+        "type": "string"
+      },
+      "material": {
+        "default": "Shaded",
+        "enum": [
+          "PBR",
+          "Shaded",
+          "Hybrid",
+          "All",
+          "None"
+        ],
+        "type": "string"
+      },
+      "mesh_mode": {
+        "default": "Quad",
+        "enum": [
+          "Quad",
+          "Raw",
+          "NGon"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "maxLength": 1024,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "resolution": {
+        "default": "Basic",
+        "enum": [
+          "Basic",
+          "High"
+        ],
+        "type": "string"
+      },
+      "rigging": {
+        "default": false,
+        "type": "boolean"
+      },
+      "rigging_bone_template": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "human",
+          "quadruped",
+          "bird",
+          "dragon",
+          "kaiju"
+        ],
+        "type": "string"
+      },
+      "rigging_skinning_method": {
+        "default": "shell",
+        "enum": [
+          "shell",
+          "core"
+        ],
+        "type": "string"
+      },
+      "texture_mode": {
+        "default": "medium",
+        "enum": [
+          "extreme-low",
+          "low",
+          "medium",
+          "high",
+          "extreme-high",
+          "legacy"
+        ],
+        "type": "string"
+      },
+      "uhd_texture": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## speridlabs/idol/max — active image-to-3d (spec written for fal-ai/idol/max)
+{
+  "POST /fal-ai/idol/max (application/json)": {
+    "properties": {
+      "animations": {
+        "default": [],
+        "items": {
+          "enum": [
+            "walk",
+            "run",
+            "jump",
+            "idle"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_usdz": {
+        "default": false,
+        "type": "boolean"
+      },
+      "guidance_scale": {
+        "default": 3,
+        "maximum": 10,
+        "minimum": 0,
+        "type": "number"
+      },
+      "image_type": {
+        "default": "synthetic",
+        "enum": [
+          "synthetic",
+          "real"
+        ],
+        "type": "string"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "mesh_resolution": {
+        "default": 1024,
+        "enum": [
+          128,
+          256,
+          512,
+          768,
+          1024,
+          1536
+        ],
+        "type": "integer"
+      },
+      "num_gaussians": {
+        "default": 262144,
+        "maximum": 1048576,
+        "minimum": 32768,
+        "type": "integer"
+      },
+      "num_inference_steps": {
+        "default": 50,
+        "maximum": 50,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "rig": {
+        "default": false,
+        "type": "boolean"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}
+
+## speridlabs/idol/max/turbo — active image-to-3d (spec written for fal-ai/idol/max/turbo)
+{
+  "POST /fal-ai/idol/max/turbo (application/json)": {
+    "properties": {
+      "animations": {
+        "default": [],
+        "items": {
+          "enum": [
+            "walk",
+            "run",
+            "jump",
+            "idle"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "enable_pbr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_usdz": {
+        "default": false,
+        "type": "boolean"
+      },
+      "guidance_scale": {
+        "default": 3,
+        "maximum": 10,
+        "minimum": 0,
+        "type": "number"
+      },
+      "image_type": {
+        "default": "synthetic",
+        "enum": [
+          "synthetic",
+          "real"
+        ],
+        "type": "string"
+      },
+      "image_url": {
+        "type": "string"
+      },
+      "mesh_resolution": {
+        "default": 1024,
+        "enum": [
+          128,
+          256,
+          512,
+          768,
+          1024,
+          1536
+        ],
+        "type": "integer"
+      },
+      "num_gaussians": {
+        "default": 262144,
+        "maximum": 1048576,
+        "minimum": 32768,
+        "type": "integer"
+      },
+      "num_inference_steps": {
+        "default": 50,
+        "maximum": 50,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "rig": {
+        "default": false,
+        "type": "boolean"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}

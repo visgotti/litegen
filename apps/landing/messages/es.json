@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "LiteGen — Una API para todos los modelos de imagen y vídeo con IA",
-    "description": "LiteGen es un proxy de código abierto y compatible con OpenAI para la generación de imágenes y vídeo con IA. Enruta entre OpenAI, Stability, Replicate, Google, Fal, Runway y Luma con failover automático, balanceo de carga, caché y seguimiento de costes."
+    "description": "LiteGen es un proxy de código abierto y compatible con OpenAI para la generación de imágenes y vídeo con IA. Enruta entre OpenAI, Black Forest Labs, Replicate, Google, Fal, Runway y Luma con failover automático, balanceo de carga, caché y seguimiento de costes."
   },
   "nav": {
     "howItWorks": "Cómo funciona",
@@ -27,7 +27,7 @@
     "app": "Tu prompt",
     "pillsLabel": "Capacidades de la pasarela",
     "providersLabel": "Modelos de imagen, vídeo y 3D",
-    "figcaption": "Diagrama: un único prompt estilo OpenAI entra en la pasarela de LiteGen, que aplica enrutado, failover, caché, esquemas por modelo, gestión de claves y webhooks, y luego lo despacha a modelos de imagen (OpenAI GPT Image 2, Stability SDXL, Replicate FLUX) y de vídeo (Runway Gen-4, Luma Ray 2) y te devuelve el contenido generado.",
+    "figcaption": "Diagrama: un único prompt estilo OpenAI entra en la pasarela de LiteGen, que aplica enrutado, failover, caché, esquemas por modelo, gestión de claves y webhooks, y luego lo despacha a modelos de imagen (OpenAI GPT Image 2, Google Gemini, Replicate FLUX) y de vídeo (Runway Gen-4, Luma Ray 2) y te devuelve el contenido generado.",
     "pills": {
       "routing": "Enrutado",
       "fallback": "Failover",

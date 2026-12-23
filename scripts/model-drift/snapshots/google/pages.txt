@@ -1,3 +1,5 @@
+genie
+genie-prompting
 image-generation
 imagen
 models/gemini-2.5-flash-image
@@ -5,7 +7,9 @@ models/gemini-3-pro-image
 models/gemini-3.1-flash-image
 models/gemini-3.1-flash-lite-image
 models/gemini-nano-banana-2.1
+models/gemini-nano-banana-3
 models/gemini-omni-flash
+models/genie-4
 models/imagen
 models/veo-2.0-generate-001
 models/veo-3.1-generate-preview

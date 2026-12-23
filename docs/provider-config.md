@@ -45,6 +45,11 @@ Providers page) replaces these per request; everything else on this page
 still comes from the operator's config. A key saved through the admin API
 stays until a `PATCH` sends it as `""` (the file's key applies again) or the
 runtime config is deleted; a `PUT` or `PATCH` that leaves it out keeps it.
+`api_key` and `api_keys` count as one setting here: either one set at runtime
+replaces both of the file's or the environment's.
+
+To copy keys from a file into the database without handling them, see
+[Importing keys from a file](#importing-keys-from-a-file).
 
 ## `api_base`
 
@@ -63,7 +68,8 @@ didn't configure:
   names the image host outright.
 - **BFL** answers each job with a `polling_url` on the regional host that
   holds the task. litegen follows it when it is on `api_base`'s origin or an
-  https `*.bfl.ai` host, and refuses any other.
+  https `*.bfl.ai` host, and refuses any other (a video job is then asked for
+  by its id on `api_base`).
 
 Result files (images, videos, meshes) are downloaded from wherever the
 vendor stores them, without the key.
@@ -133,11 +139,14 @@ name, a fine-tune, a private fal app.
   endpoint path is the model, the mapping replaces the path in whichever
   mode the request's references chose; map a row with a text and an image
   endpoint only to an app that serves both.
-- Replicate takes `owner/name:version`, or a bare version hash.
+- Replicate takes `owner/name` for an official model or `owner/name:version`
+  (AnimateDiff also a bare version hash). The request keeps the row's own
+  input names.
 - Some vendors take no model id at all: litegen picks the endpoint or action
   per row. A mapping for them does nothing: Ideogram (endpoint and
   `rendering_speed`), PixelLab (one endpoint per model), Hunyuan (Tencent's
-  `X-TC-Action`) and Recraft's background removal.
+  `X-TC-Action`) and most of Recraft's image tools (background removal,
+  erasing, vectorizing, upscales, details, remix).
 - At startup litegen logs a warning for each mapping key that names no model
   of its provider (a typo, a retired id) or that can't be used.
 
@@ -207,6 +216,95 @@ what to do, never naming a value:
 
 Turning it on, and back off before a rollback, are steps in the runbook
 ([RUNBOOK.md](RUNBOOK.md#provider-credentials-at-rest)).
+
+## Importing keys from a file
+
+`POST /v1/admin/providers/import-keys`, or the MCP tool `import_provider_keys`
+on `/admin/mcp`, copies provider keys from a file on litegen's server into the
+database. Whoever asks never sees a key: litegen reads the file itself,
+encrypts what it finds, and answers with names and last-four-character hints.
+An agent can set a gateway up this way with no key in its context, its
+transcript or its model provider's logs, which passing a key to
+`set_gateway_provider` can't avoid.
+
+**Set it up once**, in `litegen.yaml` or the environment, and restart:
+
+```yaml
+secrets_key: "…"                 # `openssl rand -base64 32`; better in LITEGEN__SECRETS_KEY
+provider_key_files:              # nothing can be imported unless listed here
+  - ~/keys/litegen.env           # a file
+  - /run/secrets                 # or a directory, for every file under it
+```
+
+As a variable: `LITEGEN__PROVIDER_KEY_FILES=~/keys/litegen.env,/run/secrets`.
+A leading `~/` is the home directory of the user litegen runs as. In a
+container, mount the file, and list the path it has inside.
+
+**Then import**, as the gateway's admin (the master key; in single-tenant mode
+also an owner, an admin or an `admin`-scope key):
+
+```bash
+curl -X POST http://localhost:4000/v1/admin/providers/import-keys \
+  -H "Authorization: Bearer $LITEGEN_API_KEY" -H "Content-Type: application/json" \
+  -d '{ "dry_run": true }'
+```
+
+```json
+{
+  "file": "/home/me/keys/litegen.env", "dry_run": true,
+  "data": [
+    { "provider": "fal", "status": "imported", "variables": ["FAL_KEY"], "key_hint": "…9c1e", "detail": null },
+    { "provider": "openai", "status": "kept", "variables": ["OPENAI_API_KEY"], "key_hint": "…a1b2",
+      "detail": "another key (…77f0) is stored: overwrite: true replaces it" }
+  ],
+  "unmatched": ["MY_RUNWAY_THING"], "other_variables": 4, "unreadable_lines": 0, "warnings": []
+}
+```
+
+| Field | What it does |
+|---|---|
+| `file` | Which listed file, or file in a listed directory. Leave it out when only one file is listed. |
+| `dry_run` | Says what an import would do and stores nothing. |
+| `providers` | Imports only these. |
+| `variables` | Says whose key a variable holds when its name doesn't: `{ "MY_RUNWAY_THING": "runway" }`, or `"bedrock.key_id"` and `"bedrock.key_secret"` for a key pair. |
+| `overwrite` | Replaces a different key that is already stored. Without it the stored key is kept. |
+
+**What the file may be:**
+
+- a `.env` file, which is what any name but these is read as;
+- a `.json`, `.yaml` or `.yml` file of variables;
+- a `litegen.yaml`, whose `providers` section moves into the database.
+
+Variables go by the names litegen starts from (the
+[variable reference](../README.md#environment-variable-reference) and
+`LITEGEN__PROVIDERS__…`), and by those the vendors' SDKs and LiteLLM read where
+they differ (`GEMINI_API_KEY`, `RUNWAYML_API_SECRET`, `LUMAAI_API_KEY`, …). A
+provider's region and `api_base` come with its key when the file sets them.
+`AWS_ACCESS_KEY_ID` is never taken for Bedrock's unasked, since that name holds
+any AWS credential: map it.
+
+**What keeps it safe:**
+
+- Only listed files are read, after symlinks and `..` are resolved. Any other
+  path, a missing one included, gets the same 403, so the API can't be used to
+  look around the server's disk.
+- The keys are stored encrypted with `LITEGEN__SECRETS_KEY`
+  ([Credentials at rest](#credentials-at-rest)). Without it nothing is
+  imported. Keep a copy of that key somewhere other than the database and its
+  backups: losing it means importing again.
+- No answer, log line or audit entry holds a key or a line of the file. The
+  audit log records who imported which file for which providers
+  (`provider.import_keys`).
+- Variables that belong to no provider are counted, not named, and litegen's
+  own settings in the file (its master key, say) can't be mapped to one.
+- A file other users of the server can read gets a warning. Once its keys are
+  imported, you can delete it.
+
+**What it doesn't stop.** Whoever may import may also configure providers. They
+can map any other variable in a listed file to one, so list files that hold
+provider keys and nothing else. And they can change a provider's `api_base`,
+after which litegen sends its stored key to that host. Give an agent that only
+generates an AI key, which can do neither ([permissions](mcp/permissions.md)).
 
 ## What litegen does with a vendor's answers
 

@@ -66,112 +66,198 @@
   }
 }
 
-## recraft/v4.1/flash/text-to-image — active text-to-image (spec written for fal-ai/recraft/v4.1/flash/text-to-image)
+## fal-ai/sam-3/image — active image-to-image
 {
-  "POST /fal-ai/recraft/v4.1/flash/text-to-image (application/json)": {
+  "POST /fal-ai/sam-3/image (application/json)": {
     "properties": {
-      "background_color": {
-        "anyOf": [
-          {
-            "properties": {
-              "b": {
-                "default": 0,
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "g": {
-                "default": 0,
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "r": {
-                "default": 0,
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "type": "object"
-          },
-          {
-            "type": "null"
-          }
-        ]
+      "apply_mask": {
+        "default": true,
+        "type": "boolean"
       },
-      "colors": {
+      "box_prompts": {
         "default": [],
         "items": {
           "properties": {
-            "b": {
-              "default": 0,
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
+            "frame_index": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
-            "g": {
-              "default": 0,
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
+            "object_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
-            "r": {
-              "default": 0,
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
+            "x_max": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "x_min": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "y_max": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "y_min": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "type": "object"
         },
         "type": "array"
       },
-      "enable_safety_checker": {
-        "default": true,
+      "image_url": {
+        "type": "string"
+      },
+      "include_boxes": {
+        "default": false,
         "type": "boolean"
       },
-      "image_size": {
-        "anyOf": [
-          {
-            "properties": {
-              "height": {
-                "default": 512,
-                "exclusiveMinimum": 0,
-                "maximum": 14142,
-                "type": "integer"
-              },
-              "width": {
-                "default": 512,
-                "exclusiveMinimum": 0,
-                "maximum": 14142,
-                "type": "integer"
-              }
-            },
-            "type": "object"
-          },
-          {
-            "enum": [
-              "square_hd",
-              "square",
-              "portrait_4_3",
-              "portrait_16_9",
-              "landscape_4_3",
-              "landscape_16_9"
-            ],
-            "type": "string"
-          }
+      "include_scores": {
+        "default": false,
+        "type": "boolean"
+      },
+      "max_masks": {
+        "default": 3,
+        "maximum": 32,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "output_format": {
+        "default": "png",
+        "enum": [
+          "jpeg",
+          "png",
+          "webp"
         ],
-        "default": "square_hd"
+        "type": "string"
+      },
+      "point_prompts": {
+        "default": [],
+        "items": {
+          "properties": {
+            "frame_index": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "enum": [
+                    0,
+                    1
+                  ],
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "object_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "x": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "y": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "type": "array"
       },
       "prompt": {
-        "maxLength": 10000,
-        "minLength": 1,
+        "default": "wheel",
         "type": "string"
+      },
+      "return_multiple_masks": {
+        "default": false,
+        "type": "boolean"
+      },
+      "sync_mode": {
+        "default": false,
+        "type": "boolean"
+      },
+      "text_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "deprecated": true
       }
     },
     "required": [
-      "prompt"
+      "image_url"
     ],
     "type": "object"
   }

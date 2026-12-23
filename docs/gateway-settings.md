@@ -205,9 +205,13 @@ each try:
   call that runs out of time is answered `504 vendor_timeout` and never sent
   again. A change applies to the next call.
   - Image models whose vendor works in the background (BFL, Replicate,
-    Kling, Hunyuan, Leonardo, Luma and Runway image, and TokenHub's Kling and
-    Vidu image models) are polled until the timeout, so raise it for a slow
-    model.
+    Kling, Leonardo, Luma, Runway and Vidu image, Ideogram's 4.5, 4.6 and
+    vector models, and TokenHub's Kling and Vidu image models) are polled until
+    the timeout, so raise it for a slow model.
+  - A model that answers only when the image is done has nothing to poll, so a
+    call that outlasts the timeout is lost. HiDream on TokenHub
+    (`tokenhub/hidream-image-o1-1.5`) usually takes 30 to 120 s, and Tencent
+    asks for a client timeout of 300 s or more.
   - A job the vendor is still running at the timeout is delivered later: the
     504 names the generation it goes to, and the poller finishes it
     ([async-images.md](async-images.md)).

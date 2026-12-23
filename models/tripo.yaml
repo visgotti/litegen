@@ -1,14 +1,20 @@
-# Tripo (VAST AI) — first-party 3D operations on Tripo's v3 API.
+# Tripo (VAST AI) — first-party 3D on Tripo's v3 API: generation, texture,
+# rigging, animation and multiview images.
 #
 # International accounts use https://openapi.tripo3d.ai/v3 (the default);
 # China-mainland keys belong to https://openapi.tripo3d.com/v3 and set
 # providers.tripo.api_base. Auth: `Authorization: Bearer tsk_…`.
 # @see https://developers.tripo3d.ai/en/docs/introduction (2026-10-30)
+#
+# Prices are in USD since 2026-12-01, "at an equivalent rate of 1 credit =
+# $0.01".
+# @see https://developers.tripo3d.ai/en/docs/billing (2026-12-23)
 
 models:
   # ─── Rigging (PixelGenie 3D doc §3B) ───────────────────────────────────────
-  # @see https://developers.tripo3d.ai/en/docs/animations-rig (2026-10-30)
-  #   input (task id | file_token | URL; GLB, FBX, OBJ or STL, ≤150 MB),
+  # @see https://developers.tripo3d.ai/en/docs/animations-rig (2026-12-23)
+  #   input (task id | file_token | URL; GLB, FBX, OBJ or STL: "Max file size:
+  #   **150 MB**, and the model must not exceed **100,000** faces."),
   #   model (v1.0-20240301 default | v2.5-20260210 | v3.0-20260909),
   #   rig_type (biped default | quadruped | hexapod | octopod | avian |
   #   serpentine | aquatic | others, the last v3.0 only),
@@ -28,12 +34,11 @@ models:
       it can (a mesh it cannot rig is refused 422 `not_riggable`, billed
       nothing). Humanoids and `other` use Tripo's v3.0 rig model, creatures
       v2.5; `joint_naming` maps onto Tripo's `spec` for humanoids. A source
-      from a Tripo generation on the same account goes by its task id;
-      anything else is uploaded.
+      from a Tripo generation on the same account goes by its task id while
+      Tripo keeps it (7 days); anything else is uploaded.
     docs_url: https://developers.tripo3d.ai/en/docs/animations-rig
-    # @see https://developers.tripo3d.ai/en/pricing (2026-10-30)
-    #   "1 credit = $0.01 USD" · "Auto Rig / 25" · "Rig Check / Free"
-    #   25 credits × $0.01 = $0.25.
+    # @see https://developers.tripo3d.ai/en/pricing (2026-12-23) "| Auto Rig |
+    #   $0.25 |", "| Rig Check | Free |".
     pricing: { base_cost_usd: 0.25 }
     capabilities: {}
     prompt: { required: false, max_length: 0 }
@@ -42,8 +47,9 @@ models:
         kind: source_model
         formats: [glb, fbx, obj, stl]
         max_bytes: 150000000
+        max_faces: 100000
         label: Source mesh
-        description: The mesh to rig. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted.
+        description: The mesh to rig. GLB, FBX, OBJ or STL up to 150 MB and 100,000 faces; anything else litegen reads is converted.
       skeleton:
         kind: string
         enum_values: [humanoid, quadruped, hexapod, octopod, avian, serpentine, aquatic, other]
@@ -69,8 +75,8 @@ models:
     tags: [rig, 3d-operation]
 
   # ─── Animation (PixelGenie 3D doc §3C) ─────────────────────────────────────
-  # @see https://developers.tripo3d.ai/en/docs/animations-retarget (2026-10-30)
-  #   input ("The returned task_id of the rigged model." — nothing else),
+  # @see https://developers.tripo3d.ai/en/docs/animations-retarget (2026-12-23)
+  #   input ("The task_id of a rigged model", nothing else; expired after 7 days),
   #   animations (up to 5: "Sending more than 5 returns an error"),
   #   out_format (glb | fbx), animate_in_place (default false: "Play
   #   animation in place without displacement."), export_with_geometry
@@ -94,10 +100,9 @@ models:
       other source is refused 422 `source_not_chainable`. Humanoid presets
       play on humanoid rigs, the creature walks on creature rigs.
     docs_url: https://developers.tripo3d.ai/en/docs/animations-retarget
-    # @see https://developers.tripo3d.ai/en/pricing (2026-10-30)
-    #   "Animation Retarget / 10 / animation"; "1 credit = $0.01 USD".
-    #   10 credits × $0.01 = $0.10 for one clip, the default request;
-    #   Billed per clip.
+    # @see https://developers.tripo3d.ai/en/pricing (2026-12-23) "| Animation
+    #   Retarget | $0.10 / animation |": $0.10 for one clip, the default
+    #   request. Billed per clip.
     pricing:
       base_cost_usd: 0.10
       variable_pricing:
@@ -154,6 +159,415 @@ models:
     extra_allowlist: []
     tags: [animation, 3d-operation]
 
+  # ─── Generation ────────────────────────────────────────────────────────────
+  # POST /generation/{text,image,multiview}-to-model, one `model` version per
+  # row. Images are PNG, JPEG or WebP of at most 20 MB. Views go by name
+  # ("Order does not matter; the server canonicalizes to **[front, left, back,
+  # right]**"): "The front view **cannot be omitted** … at least 2 images are
+  # required", so a lone front view is an image-to-model request. Tripo picks
+  # the axes: `export_orientation` defaults to `+x`, but no page says what that
+  # means in a glb, so the rows name no native_orientation and litegen reports
+  # the front as unverified. Left out on every row: quad, which "will force the
+  # output format to `FBX`"; generate_parts and smart_low_poly, paid add-ons;
+  # texture_version (tripo/texture and tripo/texture-s1 choose one); and what
+  # only some of the three endpoints take (negative_prompt, image_seed,
+  # texture_alignment, orientation, enable_image_autofix).
+  - id: tripo/h3.5
+    provider: tripo
+    media_type: model3d
+    display_name: Tripo H3.5
+    description: >-
+      Tripo's flagship, from a prompt, one image, or a front view with up to
+      three more. litegen always sends a face limit: left to itself H3.5 makes
+      about five million faces, more than litegen reads.
+    docs_url: https://developers.tripo3d.ai/en/docs/generation-image-to-model/standard
+    # @see https://developers.tripo3d.ai/en/docs/generation-text-to-model/standard (2026-12-23)
+    # @see https://developers.tripo3d.ai/en/docs/generation-image-to-model/standard (2026-12-23)
+    # @see https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/standard (2026-12-23)
+    #   model `v3.5-20261108`; texture and pbr (both default true: "When `pbr`
+    #   is set to `true`, `texture` will be automatically forced to `true`.");
+    #   face_limit "Triangle — v3.5 | **2,000,000** | **5,000,000**" by
+    #   geometry quality, with no lowest stated (1000 is the least fal's
+    #   schema of the same model takes); texture_quality fast | standard |
+    #   detailed | extreme (8K); geometry_quality standard | detailed;
+    #   delight, auto_size, upscale (H3.5 only).
+    # @see https://developers.tripo3d.ai/en/pricing (2026-12-23) "H3.5 | $0.30 |
+    #   $0.40" (no texture, standard texture) for text, images and views; "HD
+    #   Texture +$0.10", "8K Ultra Texture +$0.20", and "on H3.5 detailed
+    #   geometry adds $0.15".
+    pricing:
+      base_cost_usd: 0.40
+      variable_pricing:
+        - { when: { extra.texture_quality: detailed }, usd: 0.50 }
+        - { when: { extra.texture_quality: extreme }, usd: 0.60 }
+        - { when: { texture: false, pbr: false }, usd: 0.30 }
+        - { when: { extra.geometry_quality: detailed }, add_usd: 0.15 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # The image endpoints have no prompt field: one sent beside an image is
+    # refused (dropped with `strict: false`).
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "With `pbr` off too, Tripo makes the mesh alone, for $0.30." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: Sends `pbr`; PBR also turns textures on. }
+      target_polycount:
+        kind: int
+        min: 1000
+        # Standard geometry's limit; detailed geometry goes to 5,000,000, past
+        # what litegen reads.
+        max: 2000000
+        default: 2000000
+        label: Target polycount
+        description: Sends `face_limit`, the most faces the mesh may have. Tripo advises 20,000 or more.
+      # model_seed is an integer with no stated bounds; u32, as on fal's rows.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      # Uploaded to Tripo, so Tripo never fetches from the caller's host.
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_quality, geometry_quality, texture_seed, delight, auto_size, upscale]
+    extra_params:
+      # The same on all three pages (above).
+      texture_quality: { kind: string, enum_values: ["fast", "standard", "detailed", "extreme"], default: "standard" }
+      geometry_quality: { kind: string, enum_values: ["standard", "detailed"], default: "standard" }
+      texture_seed: { kind: int }
+      delight: { kind: bool }
+      auto_size: { kind: bool, default: false }
+      upscale: { kind: bool, default: false }
+    tags: [3d, mesh, tripo, multiview]
+
+  - id: tripo/h3.1
+    provider: tripo
+    media_type: model3d
+    display_name: Tripo H3.1
+    description: >-
+      Tripo's previous high-precision model, cheapest from a prompt, or from
+      one image or a front view with up to three more.
+    docs_url: https://developers.tripo3d.ai/en/docs/generation-image-to-model/standard
+    # @see https://developers.tripo3d.ai/en/docs/generation-text-to-model/standard (2026-12-23)
+    # @see https://developers.tripo3d.ai/en/docs/generation-image-to-model/standard (2026-12-23)
+    # @see https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/standard (2026-12-23)
+    #   model `v3.1-20260211`, with the fields of tripo/h3.5 less upscale;
+    #   face_limit "Triangle — v3.1 | **1,500,000** | **2,000,000**".
+    # @see https://developers.tripo3d.ai/en/pricing (2026-12-23) "Text to 3D |
+    #   H3.1 | $0.10 | $0.20" (no texture, standard texture), "Image to 3D |
+    #   H3.1 | $0.20 | $0.30", the same for views; "HD Texture +$0.10", "8K
+    #   Ultra Texture +$0.20", "HD Geometry Quality +$0.20".
+    pricing:
+      base_cost_usd: 0.20
+      variable_pricing:
+        - { when: { extra.texture_quality: detailed }, usd: 0.30 }
+        - { when: { extra.texture_quality: extreme }, usd: 0.40 }
+        - { when: { texture: false, pbr: false }, usd: 0.10 }
+        - { when: { references: "*" }, add_usd: 0.10 }
+        - { when: { extra.geometry_quality: detailed }, add_usd: 0.20 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # The image endpoints have no prompt field: one sent beside an image is
+    # refused (dropped with `strict: false`).
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "With `pbr` off too, Tripo makes the mesh alone, for $0.10 less." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: Sends `pbr`; PBR also turns textures on. }
+      target_polycount:
+        kind: int
+        # As on tripo/h3.5.
+        min: 1000
+        # Standard geometry's limit.
+        max: 1500000
+        label: Target polycount
+        description: "Sends `face_limit`, the most faces the mesh may have. Left out, Tripo picks the count; it advises 20,000 or more."
+      # model_seed is an integer with no stated bounds; u32, as on fal's rows.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      # Uploaded to Tripo, so Tripo never fetches from the caller's host.
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_quality, geometry_quality, texture_seed, delight, auto_size]
+    extra_params:
+      # The same on all three pages (above).
+      texture_quality: { kind: string, enum_values: ["fast", "standard", "detailed", "extreme"], default: "standard" }
+      geometry_quality: { kind: string, enum_values: ["standard", "detailed"], default: "standard" }
+      texture_seed: { kind: int }
+      delight: { kind: bool }
+      auto_size: { kind: bool, default: false }
+    tags: [3d, mesh, tripo, multiview]
+
+  - id: tripo/p2
+    provider: tripo
+    media_type: model3d
+    display_name: Tripo P2
+    description: >-
+      Tripo's clean low-poly model, up to 50,000 faces, from a prompt, one
+      image, or a front view with up to three more.
+    docs_url: https://developers.tripo3d.ai/en/docs/generation-image-to-model/p
+    # @see https://developers.tripo3d.ai/en/docs/generation-text-to-model/p (2026-12-23)
+    # @see https://developers.tripo3d.ai/en/docs/generation-image-to-model/p (2026-12-23)
+    # @see https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/p (2026-12-23)
+    #   model `P2-20260801`; texture and pbr as on tripo/h3.5; face_limit
+    #   "`P2-20260801` triangle: **48 – 50,000**"; texture_quality fast |
+    #   standard | detailed | extreme; delight, auto_size.
+    # @see https://developers.tripo3d.ai/en/pricing (2026-12-23) "P2 | $1.00 |
+    #   $1.10" (no texture, standard texture) for text, images and views; "HD
+    #   Texture +$0.10", "8K Ultra Texture +$0.20", and "texture add-ons match
+    #   P1".
+    pricing:
+      base_cost_usd: 1.10
+      variable_pricing:
+        - { when: { extra.texture_quality: detailed }, usd: 1.20 }
+        - { when: { extra.texture_quality: extreme }, usd: 1.30 }
+        - { when: { texture: false, pbr: false }, usd: 1.00 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # The image endpoints have no prompt field: one sent beside an image is
+    # refused (dropped with `strict: false`).
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "With `pbr` off too, Tripo makes the mesh alone, for $1.00." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: Sends `pbr`; PBR also turns textures on. }
+      target_polycount: { kind: int, min: 48, max: 50000, label: Target polycount, description: "Sends `face_limit`, the most faces the mesh may have. Left out, Tripo picks the count." }
+      # model_seed is an integer with no stated bounds; u32, as on fal's rows.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      # Uploaded to Tripo, so Tripo never fetches from the caller's host.
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_quality, texture_seed, delight, auto_size]
+    extra_params:
+      # The same on all three pages (above).
+      texture_quality: { kind: string, enum_values: ["fast", "standard", "detailed", "extreme"], default: "standard" }
+      texture_seed: { kind: int }
+      delight: { kind: bool }
+      auto_size: { kind: bool, default: false }
+    tags: [3d, mesh, tripo, multiview, low-poly]
+
+  - id: tripo/p1
+    provider: tripo
+    media_type: model3d
+    display_name: Tripo P1
+    description: >-
+      Tripo's cheaper low-poly model, up to 20,000 faces, from a prompt, one
+      image, or a front view with up to three more.
+    docs_url: https://developers.tripo3d.ai/en/docs/generation-image-to-model/p
+    # @see https://developers.tripo3d.ai/en/docs/generation-text-to-model/p (2026-12-23)
+    # @see https://developers.tripo3d.ai/en/docs/generation-image-to-model/p (2026-12-23)
+    # @see https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/p (2026-12-23)
+    #   model `P1-20260311`, with the fields of tripo/p2; face_limit
+    #   "`P1-20260311`: **50 – 20,000**".
+    # @see https://developers.tripo3d.ai/en/pricing (2026-12-23) "Text to 3D | P1
+    #   | $0.30 | $0.40" (no texture, standard texture), "Image to 3D | P1 |
+    #   $0.40 | $0.50", the same for views; "HD Texture +$0.10", "8K Ultra
+    #   Texture +$0.20".
+    pricing:
+      base_cost_usd: 0.40
+      variable_pricing:
+        - { when: { extra.texture_quality: detailed }, usd: 0.50 }
+        - { when: { extra.texture_quality: extreme }, usd: 0.60 }
+        - { when: { texture: false, pbr: false }, usd: 0.30 }
+        - { when: { references: "*" }, add_usd: 0.10 }
+    capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
+    # The image endpoints have no prompt field: one sent beside an image is
+    # refused (dropped with `strict: false`).
+    prompt: { required: false, max_length: 1024 }
+    params:
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb; litegen derives the other containers.
+      texture: { kind: bool, default: true, label: Textures, description: "With `pbr` off too, Tripo makes the mesh alone, for $0.10 less." }
+      pbr: { kind: bool, default: true, label: PBR materials, description: Sends `pbr`; PBR also turns textures on. }
+      target_polycount: { kind: int, min: 50, max: 20000, label: Target polycount, description: "Sends `face_limit`, the most faces the mesh may have. Left out, Tripo picks the count." }
+      # model_seed is an integer with no stated bounds; u32, as on fal's rows.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+    ref_inputs:
+      max_total: 4
+      default_role: init
+      # Uploaded to Tripo, so Tripo never fetches from the caller's host.
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        view-front: { required: false, min_count: 0, max_count: 1 }
+        view-left: { required: false, min_count: 0, max_count: 1 }
+        view-back: { required: false, min_count: 0, max_count: 1 }
+        view-right: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_quality, texture_seed, delight, auto_size]
+    extra_params:
+      # The same on all three pages (above).
+      texture_quality: { kind: string, enum_values: ["fast", "standard", "detailed", "extreme"], default: "standard" }
+      texture_seed: { kind: int }
+      delight: { kind: bool }
+      auto_size: { kind: bool, default: false }
+    tags: [3d, mesh, tripo, multiview, low-poly]
+
+  # ─── Texture (3D doc §3F: task texture) ────────────────────────────────────
+  - id: tripo/texture
+    provider: tripo
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: "Tripo's page: \"Regenerate texture maps for an existing model.\" The geometry it returns has not been compared with an uploaded source."
+    display_name: Tripo Texture v3.5
+    description: >-
+      Paints a mesh with Tripo's texture model v3.5 from a prompt, a style
+      image, or a prompt in the style of an image, up to 8K.
+    docs_url: https://developers.tripo3d.ai/en/docs/models-texture
+    # @see https://developers.tripo3d.ai/en/docs/models-texture (2026-12-23)
+    #   POST /models/texture: input (task_id | file_token | URL; "Max file size:
+    #   **150 MB**"), model `v3.5-20260815` (the default), texture_prompt
+    #   {text[, style_image]} or {image} ("mutually exclusive"), pbr (default
+    #   true), texture_seed, texture_quality fast | standard | detailed |
+    #   extreme, texture_alignment, bake, delight ("When you explicitly set
+    #   `v3.5-20260815` … and omit `delight`, it defaults to `true`", and
+    #   litegen names the version). Left out: images (several views of the
+    #   object, which litegen's texture task has no roles for), part_names,
+    #   compress.
+    # @see https://developers.tripo3d.ai/en/pricing (2026-12-23) "| Texture
+    #   (Fast) | $0.10 |", "| Texture (Standard) | $0.10 |", "| Texture (HD) |
+    #   $0.20 |", "| Texture (8K Ultra) | $0.30 |".
+    pricing:
+      base_cost_usd: 0.10
+      variable_pricing:
+        - { when: { extra.texture_quality: detailed }, usd: 0.20 }
+        - { when: { extra.texture_quality: extreme }, usd: 0.30 }
+    capabilities: {}
+    # Tripo states no length for a texture prompt; this is its generation
+    # endpoints' limit.
+    prompt: { required: false, max_length: 1024 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb, fbx, obj, stl]
+        max_bytes: 150000000
+        label: Source mesh
+        description: "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted."
+      pbr: { kind: bool, default: true, label: PBR maps, description: "Metallic, roughness and normal maps besides the base colour. No extra charge." }
+      # texture_seed, an integer with no stated bounds; u32, as on the other rows.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb; litegen derives the other containers.
+    ref_inputs:
+      max_total: 1
+      default_role: style
+      # Uploaded to Tripo, so Tripo never fetches from the caller's host.
+      provider_format: { form: base64 }
+      roles:
+        style: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_quality, texture_alignment, delight, bake]
+    extra_params:
+      # From the page above.
+      texture_quality: { kind: string, enum_values: ["fast", "standard", "detailed", "extreme"], default: "standard" }
+      texture_alignment: { kind: string, enum_values: ["original_image", "geometry"], default: "original_image" }
+      delight: { kind: bool, default: true }
+      bake: { kind: bool, default: true }
+    tags: [3d, texture, tripo, 3d-operation]
+
+  - id: tripo/texture-s1
+    provider: tripo
+    media_type: model3d
+    task: texture
+    native_orientation:
+      up: source
+      front: source
+      evidence: "Tripo's page: \"Regenerate texture maps for an existing model.\" The geometry it returns has not been compared with an uploaded source."
+    display_name: Tripo Texture S1
+    description: >-
+      Paints a mesh with Tripo's new texture model S-v1.0 (December 2026) from a
+      prompt, a style image, or a prompt in the style of an image, at its one
+      quality.
+    docs_url: https://developers.tripo3d.ai/en/docs/models-texture
+    # @see https://developers.tripo3d.ai/en/docs/models-texture (2026-12-23) model
+    #   `S-v1.0-20261209`: "new texture model (explicit opt-in). Supports
+    #   `texture_quality="standard"` only … at the standard price. With
+    #   `pbr=true`, GLB outputs include base color, metallic-roughness, and
+    #   normal maps." The other fields are tripo/texture's.
+    # @see https://developers.tripo3d.ai/en/pricing (2026-12-23) "| Texture
+    #   (Standard) | $0.10 |".
+    pricing: { base_cost_usd: 0.10 }
+    capabilities: {}
+    # Tripo states no length for a texture prompt; this is its generation
+    # endpoints' limit.
+    prompt: { required: false, max_length: 1024 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb, fbx, obj, stl]
+        max_bytes: 150000000
+        label: Source mesh
+        description: "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted."
+      pbr: { kind: bool, default: true, label: PBR maps, description: "Metallic, roughness and normal maps besides the base colour. No extra charge." }
+      # texture_seed, an integer with no stated bounds; u32, as on the other rows.
+      seed: { kind: seed, min: 0, max: 4294967295 }
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: Tripo emits glb; litegen derives the other containers.
+    ref_inputs:
+      max_total: 1
+      default_role: style
+      # Uploaded to Tripo, so Tripo never fetches from the caller's host.
+      provider_format: { form: base64 }
+      roles:
+        style: { required: false, min_count: 0, max_count: 1 }
+    extra_allowlist: [texture_alignment, delight, bake]
+    extra_params:
+      # From the page above.
+      texture_alignment: { kind: string, enum_values: ["original_image", "geometry"], default: "original_image" }
+      delight: { kind: bool, default: true }
+      bake: { kind: bool, default: true }
+    tags: [3d, texture, tripo, 3d-operation]
+
   # ─── Multiview images (PixelGenie 3D doc §3E) ──────────────────────────────
   # @see https://developers.tripo3d.ai/en/docs/generation-image-to-multiview (2026-10-30)
   #   POST /generation/image-to-multiview with one field, `input`: "Source
@@ -173,9 +587,8 @@ models:
       prompt. Tripo makes all four every time; `views` picks which come back
       and in what order, and the call is billed once either way.
     docs_url: https://developers.tripo3d.ai/en/docs/generation-image-to-multiview
-    # @see https://developers.tripo3d.ai/en/pricing (2026-10-30)
-    #   "Image to Multiview" / "10"; "1 credit = $0.01 USD".
-    #   10 credits × $0.01 = $0.10 a call.
+    # @see https://developers.tripo3d.ai/en/pricing (2026-12-23) "| Image to
+    #   Multiview | $0.10 |" a call.
     pricing: { base_cost_usd: 0.10 }
     capabilities: { text_to_image: false, image_to_image: true }
     prompt: { required: false, max_length: 0 }

@@ -503,8 +503,12 @@ pub fn effective_config(
     settings: &ProviderSettings,
 ) -> ProviderEnvConfig {
     let mut c = env.cloned().unwrap_or_else(blank_env_config);
-    if let Some(v) = &secrets.api_key { c.api_key = Some(v.clone()); }
-    if let Some(v) = &secrets.api_keys { c.api_keys = Some(v.clone()); }
+    // One key and a pool are two ways to set the same thing, and a pool is
+    // used first: either one set at runtime replaces both of the env's.
+    if secrets.api_key.is_some() || secrets.api_keys.is_some() {
+        c.api_key.clone_from(&secrets.api_key);
+        c.api_keys.clone_from(&secrets.api_keys);
+    }
     if let Some(v) = &secrets.key_id { c.key_id = Some(v.clone()); }
     if let Some(v) = &secrets.key_secret { c.key_secret = Some(v.clone()); }
     if let Some(v) = &settings.api_base { c.api_base = Some(v.clone()); }
@@ -1225,6 +1229,16 @@ mod tests {
         assert_eq!(c.region.as_deref(), Some("us-east-1"));
         assert_eq!(sorted(&c.model_mapping), sorted(&mapping));
         assert!(!c.enabled);
+
+        // A pool is used before a single key, so the env's would go on serving
+        // over a key set at runtime.
+        env.api_keys = Some("env-a:1,env-b:1".into());
+        let c = effective_config(Some(&env), &ProviderSecrets { api_key: Some("rt".into()), ..Default::default() }, &ProviderSettings::default());
+        assert_eq!((c.api_key.as_deref(), c.api_keys.as_deref()), (Some("rt"), None));
+        let c = effective_config(Some(&env), &ProviderSecrets { api_keys: Some("rt:1".into()), ..Default::default() }, &ProviderSettings::default());
+        assert_eq!((c.api_key.as_deref(), c.api_keys.as_deref()), (None, Some("rt:1")));
+        let c = effective_config(Some(&env), &ProviderSecrets::default(), &settings);
+        assert_eq!((c.api_key.as_deref(), c.api_keys.as_deref()), (Some("env-key"), Some("env-a:1,env-b:1")), "neither set at runtime: the env's stand");
 
         let c = effective_config(None, &ProviderSecrets { api_key: Some("rt".into()), ..Default::default() }, &ProviderSettings::default());
         assert_eq!(c.api_key.as_deref(), Some("rt"));

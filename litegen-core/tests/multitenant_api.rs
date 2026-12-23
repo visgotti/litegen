@@ -1252,7 +1252,7 @@ async fn a_model_is_available_only_where_its_provider_can_serve_the_caller() {
     assert_eq!(stored.status, 200, "store provider credential failed: {:?}", stored.body);
     let after = bearer.get_with("/v1/models", &[("authorization", &auth)]).await;
     assert_eq!(available(&after.body, "openai/gpt-image-2"), Some(true), "the org's own key serves openai");
-    assert_eq!(available(&after.body, "stability/inpaint"), Some(false), "but not stability");
+    assert_eq!(available(&after.body, "fal/flux-dev"), Some(false), "but not fal");
 }
 
 // ─── Test: BYO — mock still works with no credential ───────────────────────────

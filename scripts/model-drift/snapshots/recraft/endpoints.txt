@@ -11,5 +11,6 @@ negative\_prompt | string or null | V2 / V3 models
 random\_seed | integer or null | All models
 response\_format | string or null, default is `url` | All models
 image\_format | string or null, default is `webp` | All models
+zdr | boolean or null | All models
 text\_layout | Array of objects or null | V3 models only
 controls | object or null | All models, partially supported for V4 / V4.1

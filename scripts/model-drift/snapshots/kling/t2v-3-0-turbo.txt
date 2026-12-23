@@ -24,8 +24,8 @@
   >     b. m: shot duration; each shot duration must be no less than 1 second, and the sum of all storyboard durations equals the total duration of the currently generated video
   >     c. words: shot prompt; maximum length 512
   > 2. For more information, see [Kling VIDEO 3.0 Model User Guide](https://kling.ai/quickstart/klingai-video-3-model-user-guide).
-- `settings.resolution`: 720p: output video with a resolution of 720P
-- `settings.resolution`: 1080p: output video with a resolution of 1080P
+- `settings.resolution`: 720p: output video with a resolution of 720p
+- `settings.resolution`: 1080p: output video with a resolution of 1080p
 - `options.callback_url`: If configured, the server will actively notify when the task status changes
 - `options.callback_url`: For specific message schema, see [Callback Protocol](https://kling.ai/document-api/api/get-started/callbacks)
 - `options.external_task_id`: Will not overwrite the system-generated task ID, but can be used for task queries

@@ -28,7 +28,6 @@
 export const PROVIDER_DOCS = {
   openai: 'https://platform.openai.com/docs/guides/image-generation',
   google: 'https://ai.google.dev/gemini-api/docs',
-  stability: 'https://platform.stability.ai/docs/api-reference',
   bfl: 'https://docs.bfl.ml/',
   ideogram: 'https://developer.ideogram.ai/',
   recraft: 'https://www.recraft.ai/docs/api-reference/getting-started',

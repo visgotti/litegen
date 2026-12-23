@@ -25,7 +25,7 @@ struct Product {
 
 /// Hunyuan Image 2.0 (`SubmitHunyuanImageJob`). Image 3.0's aiart actions
 /// (`SubmitTextToImageJob`, `QueryTextToImageJob`) were deleted 2026-09-22
-/// and its row retired; its successor is TokenHub's `hy-image-v3`.
+/// and its row retired.
 /// @see <https://cloud.tencent.com/document/product/1668/88078> — aiart release 31: "删除接口：
 ///   … QueryTextToImageJob SubmitTextToImageJob …"
 const HUNYUAN: Product = Product { service: "hunyuan", version: IMAGE_VERSION };
@@ -35,6 +35,12 @@ const OWNED_FIELDS: &[&str] = &["Prompt", "NegativePrompt", "Resolution", "Seed"
 
 /// Tencent Hunyuan image generation provider.
 ///
+/// No catalog row uses it: Tencent closed the old model platform its API is
+/// on, and Hunyuan's images are TokenHub's (`tokenhub/hy-image-v3.5`).
+/// @see <https://cloud.tencent.com/announce/detail/2287> (2026-05-12; read 2026-12-23) —
+///   Verbatim: "2026 年 9 月 30 日 00:00 全面停服下线 旧平台控制台、API 接口同步关停"
+///
+/// What it was written for:
 /// RPC-style Tencent Cloud API: POST to `/` with the action in the
 /// `X-TC-Action` header, signed with TC3-HMAC-SHA256 (SecretId=key_id,
 /// SecretKey=key_secret, region). Async: `SubmitHunyuanImageJob` returns
@@ -364,11 +370,11 @@ mod tests {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    /// The row left the catalog when Tencent closed the platform (2026-09-30);
+    /// its last one is kept as a test fixture.
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let yaml = include_str!("../../../tests/fixtures/retired-models.yaml");
+        let r = crate::capabilities::CapabilityRegistry::from_yaml_strs(&[("retired-models.yaml", yaml)]).expect("load");
         r.get(id).expect("model").clone()
     }
 

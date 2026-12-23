@@ -17,6 +17,7 @@ pub mod recraft;
 pub mod runway;
 pub mod tokenhub;
 pub mod tripo;
+pub mod vidu;
 pub mod mock;
 pub mod visual_mock;
 

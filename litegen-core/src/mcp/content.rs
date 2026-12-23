@@ -21,6 +21,8 @@ pub const MAX_TEXT_CHARS: usize = 100_000;
 const MAX_PREVIEWS: usize = 2;
 const PREVIEW_EDGE: u32 = 512;
 const PREVIEW_QUALITY: u8 = 80;
+/// JPEG quality of an image too large to embed as it is.
+const LARGE_IMAGE_QUALITY: u8 = 92;
 /// Largest image fetched for a preview.
 const MAX_PREVIEW_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 /// Largest file embedded in a result; above it, a link (or an error).
@@ -32,34 +34,73 @@ const MAX_INLINE_BASE64: usize = 1_024;
 
 /// Shape a tool's reply: JSON with links and previews, a file, or an error.
 pub async fn to_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args: &JsonObject, reply: &HttpReply) -> CallToolResult {
-    if !reply.status.is_success() {
-        return error_result(reply, serde_json::from_slice(&reply.body).ok());
-    }
     let name = spec.def.name;
+    // `/health` answers 503 when a provider is unhealthy, for a load balancer
+    // to read. The tool was asked for that report, so it is the result.
+    let report = name == "get_provider_health" && reply.status == axum::http::StatusCode::SERVICE_UNAVAILABLE && is_health_report(reply);
+    if !reply.status.is_success() && !report {
+        let mut result = error_result(reply, serde_json::from_slice(&reply.body).ok());
+        if reply.status == axum::http::StatusCode::BAD_REQUEST && names_an_own_file(shared, args) {
+            result.content.push(ContentBlock::text(OWN_FILE_BY_ID));
+        }
+        return result;
+    }
     let is_json = content_type(reply).is_none_or(|ct| ct.contains("json")) && serde_json::from_slice::<Value>(&reply.body).is_ok();
     if !is_json {
         return file_result(shared, caller, spec, args, reply).await;
     }
-    let parsed: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+    let mut parsed: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
     let sources = if wants_previews(spec, args) { image_sources(name, &parsed) } else { Vec::new() };
-    let mut result = json_result(spec, reply);
+    let files = inline_files(shared, caller, name, &mut parsed).await;
+    if name == "list_models" {
+        summarize_models(&mut parsed);
+    }
+    let nothing_usable = name == "list_models"
+        && args.get("all").and_then(Value::as_bool) != Some(true)
+        && parsed["data"].as_array().is_some_and(Vec::is_empty);
+    let mut result = shaped_json(spec, reply, Some(parsed));
+    if nothing_usable {
+        result.content.push(ContentBlock::text(NOTHING_USABLE));
+    }
     if let Some(value) = &result.structured_content {
         result.content.extend(links(name, value));
     }
+    result.content.extend(files);
     result.content.extend(previews(shared, caller, sources).await);
     result
 }
 
+/// Whether a reference image is one of LiteGen's own files by URL. LiteGen
+/// fetches only public addresses, so on a local gateway that is refused.
+fn names_an_own_file(shared: &McpShared, args: &JsonObject) -> bool {
+    let base = shared.state.router.config.server.public_base_url();
+    let refs = args.get("reference_images").and_then(Value::as_array);
+    refs.into_iter().flatten().any(|r| r["type"] == "url" && r["value"].as_str().is_some_and(|url| url.starts_with(&base)))
+}
+
+const OWN_FILE_BY_ID: &str = "A reference image is a file LiteGen made: give its generation id instead of its URL, as {\"type\": \"generation\", \"value\": \"litegen-img-…\"}.";
+
+fn is_health_report(reply: &HttpReply) -> bool {
+    serde_json::from_slice::<Value>(&reply.body).is_ok_and(|body| body["providers"].is_array())
+}
+
+/// What follows an empty `list_models`: why it can be empty, and who can fix it.
+const NOTHING_USABLE: &str = "No model matches that you can use right now: your key's or organization's limits allow none, or the provider of each one they allow isn't set up. all: true lists every model, and is_available says which have a provider. A gateway admin sets up a provider on /admin/mcp.";
+
 /// A 2xx JSON reply as a result: base64 image data replaced by a pointer,
 /// then fitted under the size cap, as `structuredContent` and as text.
 pub fn json_result(spec: &ToolSpec, reply: &HttpReply) -> CallToolResult {
-    let value = match serde_json::from_slice::<Value>(&reply.body).ok() {
+    shaped_json(spec, reply, serde_json::from_slice(&reply.body).ok())
+}
+
+/// [`json_result`] for a body already parsed (`None`: not JSON).
+fn shaped_json(spec: &ToolSpec, reply: &HttpReply, body: Option<Value>) -> CallToolResult {
+    let mut value = match body {
         Some(Value::Object(map)) => Value::Object(map),
         Some(Value::Array(items)) => json!({ "items": items }),
         Some(other) => json!({ "value": other }),
         None => json!({ "value": String::from_utf8_lossy(&reply.body) }),
     };
-    let mut value = value;
     redact_base64(&mut value);
     let value = fit(spec.def.name, value, MAX_TEXT_CHARS);
     let mut content = vec![ContentBlock::text(value.to_string())];
@@ -89,10 +130,17 @@ pub fn error_result(reply: &HttpReply, parsed: Option<Value>) -> CallToolResult 
     if let Some(id) = error.get("generation_id").and_then(Value::as_str).filter(|id| processing && !id.is_empty()) {
         text.push_str(&format!(" The job is still running as generation {id}: call wait_for_generation with id \"{id}\" for its result."));
     }
+    if PICK_ANOTHER_MODEL.contains(&code) {
+        let end = if text.ends_with('.') { "" } else { "." };
+        text.push_str(&format!("{end} list_models shows the models you can use."));
+    }
     let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
     result.structured_content = Some(json!({ "status": reply.status.as_u16(), "error": error }));
     result
 }
+
+/// The refusals an agent can answer by choosing another model.
+const PICK_ANOTHER_MODEL: [&str; 4] = ["provider_not_configured", "model_not_allowed", "model_not_found", "model_task_mismatch"];
 
 /// What the API said in headers rather than the body.
 pub(crate) fn notes(reply: &HttpReply) -> Vec<String> {
@@ -118,31 +166,50 @@ fn content_type(reply: &HttpReply) -> Option<String> {
 
 // ─── Size ─────────────────────────────────────────────────────────────────────
 
-const MODEL_SUMMARY_FIELDS: [&str; 7] = ["id", "name", "provider", "media_type", "status", "is_available", "tags"];
+/// What `list_models` keeps of each model's own fields.
+const MODEL_SUMMARY_FIELDS: [&str; 9] = ["id", "name", "description", "provider", "media_type", "status", "replaced_by", "is_available", "tags"];
+
+/// Cut each model of a `list_models` answer to what an agent chooses by, its
+/// task and price among it. A whole entry is about 2,000 characters, most of
+/// them capabilities `get_model` serves.
+pub fn summarize_models(list: &mut Value) {
+    let Some(models) = list.get_mut("data").and_then(Value::as_array_mut) else { return };
+    for model in models.iter_mut() {
+        let (task, price) = (model["capabilities"]["task"].take(), model["pricing"]["base_cost_usd"].take());
+        let Value::Object(fields) = model else { continue };
+        fields.retain(|k, v| MODEL_SUMMARY_FIELDS.contains(&k.as_str()) && !v.is_null() && v != "");
+        fields.insert("task".into(), task);
+        fields.insert("base_cost_usd".into(), price);
+    }
+    list["_compact"] = json!("Each model is a summary, with the price of its default request. get_model has a model's parameters, capabilities and price rules.");
+}
 
 fn chars(value: &Value) -> usize {
     value.to_string().len()
 }
 
-/// Keep a result under `max_chars` of JSON. `list_models` first drops each
-/// model to its summary fields; then the result's main list is halved until
-/// it fits, and `_truncated` says how many entries are shown and how to ask
-/// for fewer.
+/// What a model list too long to fit gives up, in turn, before any model does:
+/// a model that isn't listed is one the agent doesn't know exists.
+const MODEL_FIELDS_DROPPED: [&str; 4] = ["description", "tags", "name", "provider"];
+
+/// Keep a result under `max_chars` of JSON. `list_models` first gives up
+/// [`MODEL_FIELDS_DROPPED`]; then the result's main list is halved until it
+/// fits, and `_truncated` says how many entries are shown and how to ask for
+/// fewer.
 pub fn fit(tool: &str, mut value: Value, max_chars: usize) -> Value {
     if chars(&value) <= max_chars {
         return value;
     }
     if tool == "list_models" {
-        if let Some(models) = value.get_mut("data").and_then(Value::as_array_mut) {
-            for model in models.iter_mut() {
+        for dropped in MODEL_FIELDS_DROPPED {
+            for model in value.get_mut("data").and_then(Value::as_array_mut).into_iter().flatten() {
                 if let Value::Object(fields) = model {
-                    fields.retain(|k, _| MODEL_SUMMARY_FIELDS.contains(&k.as_str()));
+                    fields.remove(dropped);
                 }
             }
-            value["_compact"] = json!("Each model is shown by its summary fields; call get_model for a model's full schema.");
-        }
-        if chars(&value) <= max_chars {
-            return value;
+            if chars(&value) <= max_chars {
+                return value;
+            }
         }
     }
 
@@ -191,6 +258,74 @@ fn redact_base64(value: &mut Value) {
         }
         Value::Array(items) => items.iter_mut().for_each(redact_base64),
         _ => {}
+    }
+}
+
+// ─── Inline files ─────────────────────────────────────────────────────────────
+
+/// Hand over the files a reply holds as base64. That base64 never reaches the
+/// agent, so it must never be the only copy: an image LiteGen kept gets its
+/// stored file's URL in its place, and one it kept nowhere
+/// (`keep_outputs: false`), like every segmentation mask, is embedded whole.
+async fn inline_files(shared: &McpShared, caller: &Caller, tool: &str, value: &mut Value) -> Vec<ContentBlock> {
+    let (list, field) = match tool {
+        "generate_image" => ("data", "b64_json"),
+        "segment_image" => ("masks", "png_base64"),
+        _ => return Vec::new(),
+    };
+    let id = value["id"].as_str().unwrap_or_default().to_string();
+    let Some(items) = value.get_mut(list).and_then(Value::as_array_mut) else { return Vec::new() };
+    if !items.iter().any(|item| item[field].is_string()) {
+        return Vec::new();
+    }
+    let stored = if tool == "generate_image" { stored_urls(shared, caller, &id).await } else { Default::default() };
+    let mut files = Vec::new();
+    for (i, item) in items.iter_mut().enumerate() {
+        let Some(fields) = item.as_object_mut() else { continue };
+        let Some(Value::String(data)) = fields.remove(field) else { continue };
+        if let Some(url) = stored.get(&(i as u64)) {
+            fields.insert("url".into(), json!(url));
+            continue;
+        }
+        let mime = fields.get("content_type").and_then(Value::as_str).unwrap_or("image/png").to_string();
+        let (said, file) = embed_image(format!("litegen://{tool}/{id}/{i}"), mime, data).await;
+        fields.insert(field.into(), json!(said));
+        files.extend(file);
+    }
+    files
+}
+
+/// The URLs of a generation's stored files, by index, as the caller's own
+/// request for them answers. Empty when nothing of it was kept.
+async fn stored_urls(shared: &McpShared, caller: &Caller, id: &str) -> std::collections::HashMap<u64, String> {
+    let reply = dispatch::get(shared, caller, &format!("/v1/generations/{}/assets", urlencoding::encode(id))).await;
+    let listed: Value = if reply.status.is_success() { serde_json::from_slice(&reply.body).unwrap_or(Value::Null) } else { Value::Null };
+    listed["data"].as_array().into_iter().flatten().filter_map(|a| Some((a["index"].as_u64()?, a["url"].as_str()?.to_string()))).collect()
+}
+
+/// A base64 image as an embedded file named `stem` plus its extension, and
+/// what the JSON says in its place. One over the embed limit goes as a
+/// full-size JPEG, since nothing else of it exists.
+async fn embed_image(stem: String, mime: String, data: String) -> (String, Option<ContentBlock>) {
+    let shaped = tokio::task::spawn_blocking(move || {
+        let data = data.split_once(";base64,").map(|(_, d)| d).unwrap_or(&data);
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?;
+        if bytes.len() <= MAX_EMBEDDED_BYTES {
+            let format = crate::proxy::storage::image_format(&mime);
+            return Some((bytes, mime, format!("{stem}.{format}"), ""));
+        }
+        let image = image::load_from_memory(&bytes).ok()?;
+        let jpeg = encode_jpeg(&image, LARGE_IMAGE_QUALITY).filter(|j| j.len() <= MAX_EMBEDDED_BYTES)?;
+        Some((jpeg, "image/jpeg".to_string(), format!("{stem}.jpg"), ", as a full-size JPEG because the original is over MCP's 8 MiB limit"))
+    })
+    .await;
+    match shaped {
+        Ok(Some((bytes, mime, uri, how))) => {
+            let said = format!("<{} bytes, embedded in this result as {uri}{how}>", bytes.len());
+            let blob = ResourceContents::blob(base64::engine::general_purpose::STANDARD.encode(bytes), uri).with_mime_type(mime);
+            (said, Some(ContentBlock::resource(blob)))
+        }
+        _ => ("<left out: unreadable, or over MCP's 8 MiB limit, and no copy was kept. The HTTP API returns an image this large>".to_string(), None),
     }
 }
 
@@ -355,8 +490,12 @@ fn preview_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     } else {
         image
     };
+    encode_jpeg(&image, PREVIEW_QUALITY)
+}
+
+fn encode_jpeg(image: &image::DynamicImage, quality: u8) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, PREVIEW_QUALITY);
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
     image.to_rgb8().write_with_encoder(encoder).ok()?;
     Some(out)
 }

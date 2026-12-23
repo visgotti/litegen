@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "LiteGen — One API for every AI image & video model",
-    "description": "LiteGen is an open-source, OpenAI-compatible proxy for AI image and video generation. Route across OpenAI, Stability, Replicate, Google, Fal, Runway, and Luma with automatic fallback, load balancing, caching, and cost tracking."
+    "description": "LiteGen is an open-source, OpenAI-compatible proxy for AI image and video generation. Route across OpenAI, Black Forest Labs, Replicate, Google, Fal, Runway, and Luma with automatic fallback, load balancing, caching, and cost tracking."
   },
   "nav": {
     "howItWorks": "How it works",
@@ -27,7 +27,7 @@
     "app": "Your prompt",
     "pillsLabel": "Gateway capabilities",
     "providersLabel": "Image, video & 3D models",
-    "figcaption": "Diagram: one OpenAI-style prompt enters the LiteGen gateway, which applies routing, fallback, caching, per-model schemas, key management, and webhooks, then dispatches to image models (OpenAI GPT Image 2, Stability SDXL, Replicate FLUX) and video models (Runway Gen-4, Luma Ray 2) and streams the generated media back.",
+    "figcaption": "Diagram: one OpenAI-style prompt enters the LiteGen gateway, which applies routing, fallback, caching, per-model schemas, key management, and webhooks, then dispatches to image models (OpenAI GPT Image 2, Google Gemini, Replicate FLUX) and video models (Runway Gen-4, Luma Ray 2) and streams the generated media back.",
     "pills": {
       "routing": "Smart routing",
       "fallback": "Fallback",

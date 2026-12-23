@@ -1,0 +1,24 @@
+| API | Configuration | `meshy-7.5` (`latest`) or `meshy-7.1` | `meshy-6` | `meshy-6-lite` | `meshy-t2` | `meshy-t2.5` | `meshy-t3-preview` |
+| Text to 3D | Mesh only | 20 | 20 | 5 | 5 | 5 | 10 |
+| | Mesh with 2K textures | 30 | 30 | 15 | 15 | 15 | 20 |
+| | Mesh with 4K textures | 30 | 30 | 15 | 15 | 15 | 20 |
+| | Mesh with 8K textures | 35 | 35 | 20 | 20 | 20 | 25 |
+| Image to 3D | Mesh only | 20 | 20 | 5 | 5 | 5 | 10 |
+| | Mesh with 2K textures | 30 | 30 | 15 | 15 | 15 | 20 |
+| | Mesh with 4K textures | 30 | 30 | 15 | 15 | 15 | 20 |
+| | Mesh with 8K textures | 35 | 35 | 20 | 20 | 20 | 25 |
+| Multi-Image to 3D | Mesh only | 20 | 20 | 5 | Not supported | Not supported | Not supported |
+| | Mesh with 2K textures | 30 | 30 | 15 | Not supported | Not supported | Not supported |
+| | Mesh with 4K textures | 30 | 30 | 15 | Not supported | Not supported | Not supported |
+| | Mesh with 8K textures | 35 | 35 | 20 | Not supported | Not supported | Not supported |
+| Ultra geometry surcharge | `geometry_resolution: "2k"` or `"4k"` | +5 | Not supported | Not supported | Not supported | Not supported | Not supported |
+| Low-poly model surcharge | `add_low_poly: true` | +10, `meshy-7.5` (`latest`) only | Not supported | Not supported | Not supported | Not supported | Not supported |
+| Text to 3D | `meshy-7.5` (`latest`), `meshy-7.1`, or `meshy-6` | `meshy-n1` | 30 | Not supported | Not supported |
+| Image to 3D | `meshy-7.5` (`latest`) or `meshy-7.1` | `meshy-n1` | 30 | Not supported | Not supported |
+| Multi-Image to 3D | `meshy-7.5` (`latest`) or `meshy-7.1` | `meshy-n1` | 30 | Not supported | Not supported |
+| API | Texture resolution | Credits per request |
+| Retexture | 2K / 4K | 10 |
+| | 8K | 15 |
+| API | Configuration | Credits |
+| Rigging | Automatic rigging | 5 per request |
+| Animation | Up to 10 actions per request | 3 per action |

@@ -959,6 +959,50 @@ class PatchProviderConfigRequest(TypedDict, total=False):
     """``False`` takes the provider out of service until re-enabled."""
 
 
+class ImportProviderKeysRequest(TypedDict, total=False):
+    """What ``admin.providers.import_keys`` takes
+    (``POST /v1/admin/providers/import-keys``)."""
+
+    file: str | None
+    """The file to read, on the server's own disk: one the operator listed in
+    ``provider_key_files``, or one in a directory listed there. Left out, the
+    only one listed."""
+    providers: list[str] | None
+    """Import only these providers' keys."""
+    variables: dict[str, str]
+    """Whose key a variable holds when its name doesn't say:
+    ``{"MY_IMAGE_KEY": "fal"}``, or ``"bedrock.key_id"`` for one of a pair."""
+    overwrite: bool
+    """Replace a different key that is already stored."""
+    dry_run: bool
+    """Say what an import would do, and store nothing."""
+
+
+class ImportedProviderKey(TypedDict):
+    """One provider's outcome in an import. Never its key."""
+
+    provider: str
+    status: Literal["imported", "replaced", "unchanged", "kept", "incomplete"]
+    variables: list[str]
+    """The file's variables it was read from."""
+    key_hint: NotRequired[str | None]
+    """Last 4 characters of the file's key, e.g. ``…a1b2``."""
+    detail: NotRequired[str | None]
+
+
+class ImportProviderKeysResponse(TypedDict):
+    """What ``admin.providers.import_keys`` did, or on a dry run would do."""
+
+    file: str
+    dry_run: bool
+    data: list[ImportedProviderKey]
+    unmatched: list[str]
+    """Variables whose name mentions a provider without being one litegen knows."""
+    other_variables: int
+    unreadable_lines: int
+    warnings: list[str]
+
+
 class ProviderConfigView(TypedDict):
     """One provider's config, as the ``admin.providers`` methods return it, with
     every secret masked."""

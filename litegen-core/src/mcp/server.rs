@@ -34,6 +34,11 @@ pub struct LiteGenMcp {
 impl LiteGenMcp {
     /// Replay one HTTP-backed tool call through the API router.
     async fn run_http(&self, spec: &ToolSpec, plan: &ArgPlan, caller: &Caller, args: &JsonObject) -> CallToolResult {
+        let args = match dispatch::with_named_image(&self.shared, caller, spec, dispatch::with_defaults(spec, args)).await {
+            Ok(args) => args,
+            Err(message) => return CallToolResult::error(vec![ContentBlock::text(message)]),
+        };
+        let args = &args;
         let request = if plan.binary_in {
             match dispatch::upload_bytes(&self.shared, args).await {
                 Ok(bytes) => dispatch::build_upload(spec, plan, caller, args, bytes),

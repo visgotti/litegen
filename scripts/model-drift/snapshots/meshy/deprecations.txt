@@ -1,0 +1,27 @@
+| `meshy-7.5` | Active | N/A | N/A |
+| `meshy-7.1` | Active | N/A | N/A |
+| `meshy-7` | Deprecated | September 18, 2026 | December 31, 2026 (geometry); N/A (texture) |
+| `meshy-6` | Deprecated | December 16, 2026 | January 28, 2027 |
+| `meshy-6-lite` | Active | N/A | N/A |
+| `meshy-n1` | Active | N/A | N/A |
+| `meshy-5` | Retired | September 11, 2026 | October 10, 2026 |
+| `meshy-4` | Retired | N/A | March 20, 2026 |
+| `meshy-3` | Retired | January 14, 2025 | July 2025 |
+| `meshy-t2.5` | Active | N/A | N/A |
+| `meshy-t2` | Active | N/A | N/A |
+| `meshy-t1` | Retired | July 13, 2026 | November 30, 2026 |
+| `model_type: "lowpoly"` | Retired | July 13, 2026 | November 30, 2026 |
+| 2026-12-16 | `meshy-6`, for 3D models on Text to 3D, Image to 3D, and Multi-Image to 3D, and for textures on those endpoints and Retexture | January 28, 2027 | `meshy-7.5` for 3D models, `meshy-7` for textures |
+| 2026-12-11 | The local MCP server, `@meshy-ai/meshy-mcp-server` | March 15, 2027 | The remote MCP server. See Move from the local server. |
+| 2026-12-02 | API v1: every v1 endpoint that has a v2 version. API v1 gets no new features after January 15, 2027. | March 15, 2027 | API v2. See Migrate to API v2. |
+| 2026-12-02 | `mode: "preview"` and `mode: "refine"` on Text to 3D | March 15, 2027 | One Text to 3D call with `should_texture` |
+| 2026-12-02 | The Text to 3D legacy routes | March 15, 2027 | Tasks |
+| 2026-10-02 | `model_type: "lowpoly"` and `meshy-t1` on Text to 3D and Image to 3D | November 30, 2026 | `model_type: "smart-topology"` with `ai_model: "meshy-t2.5"` |
+| 2026-09-29 | `/v2/text-to-3d` without the `/openapi` prefix | To be announced | `/openapi/v2/text-to-3d` |
+| 2026-09-18 | `meshy-7` as the `ai_model` of Text to 3D preview, Image to 3D, and Multi-Image to 3D | December 31, 2026 | `meshy-7.1` |
+| 2026-09-16 | Shared test-mode API key | September 16, 2026 | Your own key from the API Keys page, or the Playground |
+| 2026-09-11 | `meshy-5` | October 10, 2026 | `meshy-6-lite` |
+| 2026-03-20 | `meshy-4` | March 20, 2026 | `meshy-6` |
+| 2025-10-01 | Text to Voxel API | October 1, 2025 | None |
+| 2025-07-01 | Text to Texture API | July 1, 2025 | Retexture |
+| 2025-01-14 | `meshy-3` | July 2025 | `meshy-6` |

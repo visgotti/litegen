@@ -1,7 +1,57 @@
 ## 概述 › 模型列表
 | 模型名称 | model 参数值 | 支持能力 | 输入上限 | 尺寸约束 | 简要说明 |
+| Hy-Image-3.5 | hy-image-v3.5 | 文生图、参考生图、局部编辑、组图、透明图（同步） | 单条用户消息保留前 5 张参考图，每张 ≤ 20 MiB | 宽高 ∈ [256, 8192]，面积 ≤ 4,194,304 像素；自动分辨率最高为 2K 档 | Chat/Messages 协议，支持多模态输入（文本 + 参考图），新增支持输出组图和透明 Alpha 通道图片，同步支持模型思维链改写、自定义尺寸/面积/种子、图片水印脚注等能力，最高支持 2K 输出。 |
 | Hy-Image-3.5-preview | hy-image-v3.5-preview | 文生图 / 参考生图 / 多轮编辑（同步） | 100k tokens | 宽高 ∈ [256, 8192]，面积 ≤ 16777216（4K，4096×4096） | Chat/Messages 协议，支持多模态输入、多轮编辑上下文、外部搜索增强、按面积档位自动决定尺寸，最高支持 4K 输出。 |
 | Hy-Image-3.0 | hy-image-v3 | 文生图 / 参考生图（同步） | 8192 字符 | 宽高 ∈ [512, 2048]，面积 ≤ 1024×1024 | 支持 prompt 自动改写、37 组预设尺寸、自定义水印脚注。 |
+
+## Hy-Image-3.5 图片生成（文生图 / 图生图 / 组图 / 透明图） › 1. 接口描述
+POST https://tokenhub.tencentmaas.com/v1/wand/hunyuan-image/generation
+
+## Hy-Image-3.5 图片生成（文生图 / 图生图 / 组图 / 透明图） › 2. 输入参数 › 2.1 顶层参数
+| 参数名 | 必选 | 类型 | 描述 |
+| model | 是 | string | 模型 ID。取值：hy-image-v3.5 |
+| task_type | 是 | string | text2image 表示文生图，image2image 表示参考生图或编辑。带参考图时请显式传 image2image。 |
+| messages | 是 | array[object] | 常规请求传一条 user 消息，包含非空文字，可附参考图。结构见 2.3。 |
+| generation_mode | 条件必选 | string | 指定生成效果时显式传入 2.2 对应值；开启 skip_llm 时必填。如需确保走组图模式，传 generation_mode 为 multi。无需设置 allow_auto_multi。开启 skip_llm 时仍须显式指定支持的单图模式。 |
+| allow_auto_multi | 否 | boolean | 是否允许自动选择组图，默认 false。未指定 generation_mode 或传空字符串时，省略本字段或传 false 都不会自动生成组图；原本会走组图的请求改为生成一张图。传 true 允许自动选择组图。显式指定 generation_mode 时忽略本字段 |
+| size | 否 | string | 显式输出尺寸，格式 ${宽}x${高}例如 1024x1536，不支持 auto。宽、高各为 256～8192 像素，乘积不超过 4,194,304。建议直接传 16 的倍数；非对齐值就近取 16 的倍数。实际尺寸以最终交付图片为准。 |
+| generate_max_pixels | 否 | int64 | 仅在 size 省略或为空串时生效。档位为 2359296（1K）、4194304（2K，默认）。其他正整数取最近档，等距取较小档；非正数或 null 取默认档。档位不是精确输出面积，组图按单张计算。 |
+| resize_max_pixels | 否 | int64 | 参考图的缩放面积，用于控制输入大图带来的上下文 token 消耗。原图面积 ≤ 阈值时原样透传；> 阈值时按比例等比缩放到 ≈ 阈值后再送入模型。默认 1048576。 |
+| seed | 否 | int64 | 取值 0～9223372036854775807。省略、null 或 0 时随机分配。需要记录实际种子时，以正式版同步回包提供的信息为准。 |
+| footnote | 否 | string | 图片右下角的自定义明水印，最多 16 个 Unicode 字符，默认不添加自定义文字。 |
+| enable_implicit_label | 否 | boolean | 是否添加 AIGC 元数据标识，默认 true。 |
+| implicit_label | 否 | object | 自定义 AIGC 标识。传入时必须同时填写 producer_id（服务提供者编号）、produce_id（业务追踪标识）；均为非空字符串，各不超过 256 字节。 |
+| moderation | 否 | object | 审核总开关，格式为 {"value":true}，默认开启。关闭总开关时不执行输入和输出审核。 |
+| input_moderation | 否 | object | 输入审核开关，格式同上，默认开启。单独关闭只影响输入，输出审核仍由总开关控制。 |
+| skip_llm | 否 | object | 传{"value":true}使用调用方自带的生成描述，默认关闭。仅支持明确指定的四种 single_单图模式。消息写法见 消息与参考图。 |
+
+## Hy-Image-3.5 图片生成（文生图 / 图生图 / 组图 / 透明图） › 2. 输入参数 › 2.2 生成模式
+| 目标 | task_type | 使用说明 | generation_mode |
+| 写实单图 | text2image | 按文字生成一张写实图。 | single_realistic |
+| 非写实单图 | text2image | 按文字生成一张插画、漫画等非写实图。 | single_non_realistic |
+| 参考生成 | image2image | 适合整体改画风、光照或构图，不做局部回贴。 | single_non_local_edit |
+| 局部编辑 | image2image | 至少一张输入图。模型结合指令和参考图选择底图并定位，不需要坐标或蒙版。 | single_local_edit |
+| 组图 | 两者均可 | 在文字中描述每张图的内容。一次任务最多 3 个生成批次，每批最多 20 张，累计最多 60 张，含辅助图，不代表可交付 60 张成品。 | multi |
+| 透明素材生成或编辑 | 两者均可 | 输出一张透明背景图片；适合新建素材，或修改主体内容后保留透明背景。 | transparent_normal |
+| 透明图抠取主体 | 两者均可 | 传入源图且能确定唯一恢复来源时，尝试保留主体细节；未传源图时仍可生成透明背景图片，但不执行主体恢复。 | transparent_local_edit |
+| 省略 / 空字符串 | 两者均可 | 由模型自动判断生成模式。默认不自动生成组图；原本会走组图的请求改为生成一张图。传 allow_auto_multi=true 后，模型才可按提示词选择组图，但不保证出组图。透明图和局部编辑的自动判断不受影响。 | / |
+
+## Hy-Image-3.5 图片生成（文生图 / 图生图 / 组图 / 透明图） › 4. 输出参数
+| 参数名 | 类型 | 描述 |
+| id | string | 此次请求的 traceID，整流唯一。 |
+| object | string | 固定 image.chat.completion.chunk。 |
+| created | integer | Unix 秒级时间戳。 |
+| model | string | 原厂实际服务返回的内部版本标识（形如 HY-Image-3.5-Tob-v1.0），会随上游发布变化，不等同于请求体中传入的 hy-image-v3.5，仅供参考，不建议客户端取此字段做业务分支判断。 |
+| status | string | 任务终态：succeeded 成功；partial 部分成功（有可交付图片）；failed 失败；cancelled 已取消。 |
+| choices | array[object] | 交付图列表，每张交付图一个 choice，按展示顺序排列 |
+| choices[n].delta | object | 图片载体；结构为{"type":"image", "image":{"url":"...", "width":..., "height":...,"seed":..., "tool_call_id":"generate@call_0","id":...}}。 单图可读取 choices[0].delta.image.url；显式请求组图或允许自动组图时，应遍历 choices，读取所有含图片的结果项。 |
+| choices[n].delta.image.seed | integer | 该图片的生成种子，int64。 |
+| choices[n].delta.image.id | string | 图片 ID，仅组图返回。 |
+| choices[n].finish_reason | string 或 null | 成功状态下往往为 null；仅在内容安全拦截 / 业务错误时会为 error 等非空值。 |
+| usage.total_tokens | integer | 本次任务消耗的 token 总量。 |
+| tokenhub_usage.total_tokens | integer | TokenHub 网关侧计费/对账使用的 token 消耗，一般与 usage.total_tokens 保持一致。 |
+| request_id | string | 唯一请求标识，用于排查问题。 |
+| error | object | 仅失败时返回，OpenAI 风格 {type, code, message, request_id}。 |
 
 ## Hy-Image-3.5-preview 图片生成（文生图 / 图生图 / 多轮编辑） › 1. 接口描述
 POST https://tokenhub.tencentmaas.com/v1/wand/hunyuan-image/v35-generation

@@ -9,6 +9,13 @@ minor release may change behaviour, and says how here.
 
 ### Added
 
+- `available: true` on `models.list`: only the models whose provider is set up
+  for the caller (`is_available`), so a generation would reach a vendor. The
+  listing also keeps to the model allowlists of the limits that apply to the
+  caller, as generations always have.
+- `admin.providers.importKeys`: copies provider keys from a file on the server
+  into its database, encrypted, and answers with names and last-four hints,
+  never a key. The operator lists the files it may read.
 - `auth.me()` returns `MeResponse` (it returned `unknown`), and the types
   `MeResponse`, `MeOrg` and `MeUser`: the signed-in person, each organization
   they belong to with their `role` and the `permissions` it holds there, as

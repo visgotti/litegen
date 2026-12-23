@@ -1,0 +1,96 @@
+# black-forest-labs/flux-2-dev
+served by POST /v1/models/black-forest-labs/flux-2-dev/predictions (versionless): true
+disabled for predictions: false
+
+# price
+$0.012 per input image megapixel [image_input_megapixel_count] when model variant equals go_fast
+$0.012 per output image megapixel [image_output_megapixel_count] when model variant equals go_fast
+$0.014 per input image megapixel [image_input_megapixel_count] when model variant equals regular
+$0.014 per output image megapixel [image_output_megapixel_count] when model variant equals regular
+
+# input schema of the served version
+{
+  "POST /predictions (application/json)": {
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "input": {
+        "properties": {
+          "aspect_ratio": {
+            "default": "1:1",
+            "enum": [
+              "match_input_image",
+              "custom",
+              "1:1",
+              "16:9",
+              "3:2",
+              "2:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "3:4",
+              "4:3"
+            ],
+            "type": "string"
+          },
+          "disable_safety_checker": {
+            "default": false,
+            "type": "boolean"
+          },
+          "go_fast": {
+            "default": true,
+            "type": "boolean"
+          },
+          "height": {
+            "maximum": 1440,
+            "minimum": 256,
+            "nullable": true,
+            "type": "integer"
+          },
+          "input_images": {
+            "items": {
+              "format": "uri",
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "output_format": {
+            "default": "webp",
+            "enum": [
+              "webp",
+              "jpg",
+              "png"
+            ],
+            "type": "string"
+          },
+          "output_quality": {
+            "default": 80,
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "seed": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "width": {
+            "maximum": 1440,
+            "minimum": 256,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      }
+    },
+    "type": "object"
+  }
+}

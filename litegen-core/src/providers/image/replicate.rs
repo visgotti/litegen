@@ -14,7 +14,7 @@ use crate::types::*;
 
 /// Replicate image generation provider.
 ///
-/// Supports FLUX, SDXL and SD3 hosted on Replicate.
+/// Supports FLUX.1, FLUX.2, FLUX 3, SDXL and SD3 hosted on Replicate.
 /// Uses two endpoint patterns:
 ///
 /// - Versioned: POST /v1/predictions with version hash
@@ -28,27 +28,78 @@ use crate::types::*;
 const OWNED_FIELDS: &[&str] = &[
     "prompt", "aspect_ratio", "width", "height", "seed", "negative_prompt", "guidance", "guidance_scale", "cfg",
     "steps", "num_inference_steps", "prompt_strength", "image", "images", "resolution", "output_format",
+    "mask", "mode", "bounding_boxes", "input_image", "input_images", "image_prompt", "output_megapixels",
 ];
 
-/// FLUX 3 Image takes its references as one list: "images … Up to 10
-/// reference images the prompt edits or draws from".
-/// @see <https://replicate.com/black-forest-labs/flux-3-image/api/schema> (2026-11-03)
-fn takes_an_images_list(owner_name: &str) -> bool {
-    owner_name == "black-forest-labs/flux-3-image"
+/// FLUX 3.1 Image, which takes BFL's own request (`image/bfl.rs` holds what the
+/// two routes share), its `bounding_boxes` as a JSON string.
+/// @see <https://replicate.com/black-forest-labs/flux-3.1-image/api/schema> (2026-12-23)
+const FLUX_3_1_IMAGE: &str = "black-forest-labs/flux-3.1-image";
+
+/// The input a model takes its images in: one image, or a list of them in
+/// order.
+enum ImageInput {
+    One(&'static str),
+    List(&'static str),
 }
 
-/// litegen's tier as FLUX 3 Image's `resolution` on Replicate: "768sq", "1k",
-/// "1.5k", "2k", "4k" ("Resolution of the output image").
-/// @see <https://replicate.com/black-forest-labs/flux-3-image/api/schema> (2026-11-03)
-fn replicate_resolution(resolution: &str) -> Option<&'static str> {
-    match resolution {
-        "0.75K" => Some("768sq"),
-        "1K" => Some("1k"),
-        "1.5K" => Some("1.5k"),
-        "2K" => Some("2k"),
-        "4K" => Some("4k"),
-        _ => None,
+/// Each model's name for the images it takes (its `/api/schema` page). An
+/// input a model doesn't declare never reaches it.
+/// @see <https://replicate.com/black-forest-labs/flux-3-image/api/schema> (2026-11-03) — "images … Up to 10
+///   reference images the prompt edits or draws from"
+/// @see <https://replicate.com/black-forest-labs/flux-2-pro/api/schema> (2026-12-23) — `input_images`
+/// @see <https://replicate.com/black-forest-labs/flux-kontext-pro/api/schema> (2026-12-23) — `input_image`
+/// @see <https://replicate.com/black-forest-labs/flux-1.1-pro-ultra/api/schema> (2026-12-23) — `image_prompt`
+fn image_input(owner_name: &str) -> ImageInput {
+    match owner_name.strip_prefix("black-forest-labs/").unwrap_or_default() {
+        "flux-3-image" | "flux-3.1-image" | "flux-2-klein-9b" | "flux-2-klein-4b" => ImageInput::List("images"),
+        "flux-2-pro" | "flux-2-max" | "flux-2-flex" | "flux-2-dev" => ImageInput::List("input_images"),
+        "flux-kontext-pro" | "flux-kontext-max" => ImageInput::One("input_image"),
+        "flux-1.1-pro-ultra" => ImageInput::One("image_prompt"),
+        // FLUX.1 [dev], FLUX.1 Fill and SDXL.
+        _ => ImageInput::One("image"),
     }
+}
+
+/// litegen's tier as the model's own input, its name and value: FLUX 3
+/// Image's `resolution` ("768sq", "1k", "1.5k", "2k", "4k": "Resolution of the
+/// output image"), FLUX 3.1's, FLUX.2's ("1 MP", "2 MP", "4 MP": "Resolution in
+/// megapixels"), and FLUX.2 [klein]'s `output_megapixels` ("1", "2", "4").
+/// @see <https://replicate.com/black-forest-labs/flux-3-image/api/schema> (2026-11-03)
+/// @see <https://replicate.com/black-forest-labs/flux-2-pro/api/schema> (2026-12-23)
+/// @see <https://replicate.com/black-forest-labs/flux-2-klein-9b/api/schema> (2026-12-23)
+fn tier_input(owner_name: &str, tier: &str) -> Option<(&'static str, &'static str)> {
+    let model = owner_name.strip_prefix("black-forest-labs/").unwrap_or_default();
+    let named = match (model, tier) {
+        ("flux-3.1-image", _) => super::bfl::flux_3_1_resolution(tier)?,
+        ("flux-2-pro" | "flux-2-max" | "flux-2-flex", "1K") => "1 MP",
+        ("flux-2-pro" | "flux-2-max" | "flux-2-flex", "1.5K") => "2 MP",
+        ("flux-2-pro" | "flux-2-max" | "flux-2-flex", "2K") => "4 MP",
+        ("flux-2-klein-9b" | "flux-2-klein-4b", "1K") => "1",
+        ("flux-2-klein-9b" | "flux-2-klein-4b", "1.5K") => "2",
+        ("flux-2-klein-9b" | "flux-2-klein-4b", "2K") => "4",
+        ("flux-3-image", "0.75K") => "768sq",
+        ("flux-3-image", "1K") => "1k",
+        ("flux-3-image", "1.5K") => "1.5k",
+        ("flux-3-image", "2K") => "2k",
+        ("flux-3-image", "4K") => "4k",
+        _ => return None,
+    };
+    Some((if model.starts_with("flux-2-klein-") { "output_megapixels" } else { "resolution" }, named))
+}
+
+/// BFL's limit on Replicate where a request carries an image: "2 is currently
+/// the maximum allowed when input images are used" (Kontext), "Requests with
+/// image or video inputs are limited to 2" (FLUX 3, video/replicate.rs).
+/// @see <https://replicate.com/black-forest-labs/flux-kontext-pro/llms.txt> (2026-12-23)
+/// @see <https://replicate.com/black-forest-labs/flux-3/llms.txt> (2026-12-23)
+pub(crate) fn check_safety_with_an_image(model: &str, extra: Option<&Value>, roles: &[&str]) -> Result<(), ProviderError> {
+    const WITH_AN_IMAGE: i64 = 2;
+    let asked = extra.and_then(|e| e["safety_tolerance"].as_i64());
+    if !roles.is_empty() && asked.is_some_and(|t| t > WITH_AN_IMAGE) {
+        return Err(ProviderError::InvalidRequest(format!("{model}: safety_tolerance is at most {WITH_AN_IMAGE} with an image")));
+    }
+    Ok(())
 }
 
 pub struct ReplicateProvider {
@@ -115,12 +166,13 @@ impl ReplicateProvider {
                 return (mapped.to_string(), None);
             }
         }
+        Self::native_model(model_id)
+    }
 
-        let native = if let Some(rest) = model_id.strip_prefix("replicate/") {
-            rest
-        } else {
-            model_id
-        };
+    /// The row's own model at Replicate, whatever the operator maps it to: it
+    /// says which input fields the row's request takes.
+    fn native_model(model_id: &str) -> (String, Option<String>) {
+        let native = model_id.strip_prefix("replicate/").unwrap_or(model_id);
 
         // Map litegen model names to Replicate owner/name pairs
         match native {
@@ -133,16 +185,18 @@ impl ReplicateProvider {
             // Official, versionless: "POST /v1/models/black-forest-labs/flux-3-image/predictions".
             // @see <https://replicate.com/black-forest-labs/flux-3-image/api/schema> (2026-11-03)
             "flux-3-image" => ("black-forest-labs/flux-3-image".into(), None),
+            // Official, versionless: "POST /v1/models/black-forest-labs/flux-3.1-image/predictions".
+            // @see <https://replicate.com/black-forest-labs/flux-3.1-image/api/schema> (2026-12-23)
+            "flux-3.1-image" => (FLUX_3_1_IMAGE.into(), None),
+            // Official and versionless too, under BFL's own names.
+            // @see <https://replicate.com/black-forest-labs> (2026-12-23)
+            "flux-2-pro" | "flux-2-max" | "flux-2-flex" | "flux-2-dev" | "flux-2-klein-9b" | "flux-2-klein-4b" | "flux-kontext-pro"
+            | "flux-kontext-max" | "flux-1.1-pro-ultra" | "flux-fill-pro" => (format!("black-forest-labs/{native}"), None),
             "sdxl" => (
                 "stability-ai/sdxl".into(),
                 Some("39ed52f2a78e934b3ba6e2a89f5b1c712de7dfea535525255b1aa35c5565e08b".into()),
             ),
             "sd3" => ("stability-ai/stable-diffusion-3".into(), None),
-            // Official, versionless: "POST /v1/models/stability-ai/stable-diffusion-3.5-large/predictions".
-            // @see <https://replicate.com/stability-ai/stable-diffusion-3.5-large/api/schema> (2026-11-04)
-            "sd3.5-large" => ("stability-ai/stable-diffusion-3.5-large".into(), None),
-            "sd3.5-large-turbo" => ("stability-ai/stable-diffusion-3.5-large-turbo".into(), None),
-            "sd3.5-medium" => ("stability-ai/stable-diffusion-3.5-medium".into(), None),
             _ => (native.to_string(), None),
         }
     }
@@ -165,15 +219,15 @@ impl ReplicateProvider {
     ///
     /// @see <https://replicate.com/black-forest-labs/flux-dev/api/schema> — `guidance`, `num_inference_steps`
     /// @see <https://replicate.com/black-forest-labs/flux-pro/api/schema> — `guidance`, `steps` (deprecated)
+    /// @see <https://replicate.com/black-forest-labs/flux-2-flex/api/schema> — `guidance`, `steps` (2026-12-23)
+    /// @see <https://replicate.com/black-forest-labs/flux-fill-pro/api/schema> — `guidance`, `steps` (2026-12-23)
     /// @see <https://replicate.com/stability-ai/stable-diffusion-3/api/schema> — `cfg`, `steps`
     /// @see <https://replicate.com/stability-ai/sdxl/versions> — `guidance_scale`, `num_inference_steps`
     fn input_field_names(owner_name: &str) -> (&'static str, &'static str) {
         match owner_name {
-            "black-forest-labs/flux-pro" => ("guidance", "steps"),
+            "black-forest-labs/flux-pro" | "black-forest-labs/flux-2-flex" | "black-forest-labs/flux-fill-pro" => ("guidance", "steps"),
             "black-forest-labs/flux-dev" => ("guidance", "num_inference_steps"),
             "stability-ai/stable-diffusion-3" => ("cfg", "steps"),
-            // SD 3.5: `cfg`; it has no steps input (its rows declare none).
-            "stability-ai/stable-diffusion-3.5-large" | "stability-ai/stable-diffusion-3.5-large-turbo" | "stability-ai/stable-diffusion-3.5-medium" => ("cfg", "steps"),
             // stability-ai/sdxl, and black-forest-labs/flux-schnell (whose
             // steps field is `num_inference_steps`; it has no guidance input).
             _ => ("guidance_scale", "num_inference_steps"),
@@ -274,9 +328,9 @@ impl ReplicateProvider {
         })?;
 
         let image_bytes = self.fetch_image_bytes(&image_url).await?;
-        // The FLUX and SD3 schemas default `output_format` to webp, and litegen
-        // sends one only when the caller names it: label the bytes as what they
-        // are. @see <https://replicate.com/black-forest-labs/flux-dev/api/schema> (2026-11-09)
+        // Label the bytes as what they are: SDXL's schema has no
+        // `output_format` to ask with.
+        // @see <https://replicate.com/stability-ai/sdxl/versions> (2026-11-09)
         let content_type = crate::proxy::materializer::sniff_image_mime(&image_bytes).unwrap_or("image/png");
 
         let mut metadata = HashMap::new();
@@ -313,11 +367,27 @@ impl ImageProvider for ReplicateProvider {
     }
 
     /// What Replicate can't take, refused before anything is quoted,
-    /// reserved or sent; `generate` asks it first: a tier it names.
-    fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &ImageExtras, _roles: &[&str]) -> Result<(), ProviderError> {
-        match extras.resolution.as_deref().filter(|t| replicate_resolution(t).is_none()) {
-            Some(tier) => Err(ProviderError::InvalidRequest(format!("{}: Replicate has no resolution {tier}", model.id))),
-            None => Ok(()),
+    /// reserved or sent; `generate` asks it first: a tier the model names,
+    /// what FLUX 3.1 Image refuses on either route
+    /// ([`flux_3_1_preflight`](super::bfl::flux_3_1_preflight)), FLUX.1 Fill
+    /// without a mask ("Optional if you provide an alpha mask in the original
+    /// image", which litegen doesn't read), and a Kontext edit past
+    /// [`check_safety_with_an_image`].
+    /// @see <https://replicate.com/black-forest-labs/flux-fill-pro/llms.txt> (2026-12-23)
+    fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &ImageExtras, roles: &[&str]) -> Result<(), ProviderError> {
+        let (native, _) = Self::native_model(&model.id);
+        if let Some(tier) = extras.resolution.as_deref().filter(|t| tier_input(&native, t).is_none()) {
+            return Err(ProviderError::InvalidRequest(format!("{}: Replicate has no resolution {tier}", model.id)));
+        }
+        match native.as_str() {
+            FLUX_3_1_IMAGE => super::bfl::flux_3_1_preflight(&model.id, extras, roles),
+            "black-forest-labs/flux-fill-pro" if !roles.contains(&"mask") => {
+                Err(ProviderError::InvalidRequest(format!("{}: send a mask, or a region to edit", model.id)))
+            }
+            "black-forest-labs/flux-kontext-pro" | "black-forest-labs/flux-kontext-max" => {
+                check_safety_with_an_image(&model.id, extras.extra.as_ref(), roles)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -340,24 +410,28 @@ impl ImageProvider for ReplicateProvider {
         self.preflight(model, base, extras, &roles)?;
         let (owner_name, version) = self.resolve_model_version(&model.id);
         let post_url = self.prediction_url(&owner_name, &version);
+        // What the input takes is the row's, whatever model it is mapped to.
+        let (native, _) = Self::native_model(&model.id);
 
-        // Build input object
-        let mut input = json!({
-            "prompt": base.prompt,
-        });
-
-        // Aspect ratio: prefer direct, fall back to size derivation
-        if let Some(ar) = extras.aspect_ratio.as_deref() {
-            input["aspect_ratio"] = Value::String(ar.to_string());
-        } else if let Some(size) = extras.size.as_deref() {
-            // Parse WxH into width/height for models that use those
-            let parts: Vec<&str> = size.split('x').collect();
-            if parts.len() == 2 {
-                if let (Ok(w), Ok(h)) = (parts[0].parse::<u64>(), parts[1].parse::<u64>()) {
-                    input["width"] = Value::Number(w.into());
-                    input["height"] = Value::Number(h.into());
-                }
+        // Build input object. A layout goes in its own field, on the row that
+        // declares one.
+        let mut input = match extras.layout.as_deref().filter(|_| native == FLUX_3_1_IMAGE) {
+            Some(layout) => {
+                let (prompt, boxes) = super::bfl::flux_3_1_layout(&base.prompt, layout);
+                json!({ "prompt": prompt, "bounding_boxes": boxes.to_string() })
             }
+            None => json!({ "prompt": base.prompt }),
+        };
+
+        // An exact size, for the models that take one, or a ratio. A size wins
+        // where a model takes both, as its price does: width and height
+        // "overrides aspect_ratio and resolution" (FLUX 3.1 Image).
+        let size = extras.size.as_deref().and_then(|s| s.split_once('x'));
+        if let Some((Ok(w), Ok(h))) = size.map(|(w, h)| (w.parse::<u64>(), h.parse::<u64>())) {
+            input["width"] = Value::Number(w.into());
+            input["height"] = Value::Number(h.into());
+        } else if let Some(ar) = extras.aspect_ratio.as_deref() {
+            input["aspect_ratio"] = Value::String(ar.to_string());
         }
 
         if let Some(seed) = base.seed {
@@ -368,7 +442,7 @@ impl ImageProvider for ReplicateProvider {
             input["negative_prompt"] = Value::String(np.to_string());
         }
 
-        let (guidance_field, steps_field) = Self::input_field_names(&owner_name);
+        let (guidance_field, steps_field) = Self::input_field_names(&native);
 
         if let Some(gc) = extras.guidance_scale {
             input[guidance_field] = json!(gc);
@@ -384,13 +458,17 @@ impl ImageProvider for ReplicateProvider {
             input["prompt_strength"] = json!(strength);
         }
 
-        if let Some(r) = extras.resolution.as_deref().and_then(replicate_resolution) {
-            input["resolution"] = Value::String(r.into());
+        // The tier asked for, or the row's own, which the request was priced
+        // at; an exact size stands in for either.
+        let own = || model.string_default("resolution").filter(|_| size.is_none());
+        if let Some((field, tier)) = extras.resolution.as_deref().or_else(own).and_then(|t| tier_input(&native, t)) {
+            input[field] = Value::String(tier.into());
         }
 
-        // Reference image as a URL, or a data URI of its own type: one
-        // `image`, or every reference in order where the model takes a list.
-        let list = takes_an_images_list(&owner_name);
+        // Reference image as a URL, or a data URI of its own type: in the
+        // model's one image input, or every reference in order where it takes
+        // a list, with a mask in its own field.
+        let image_input = image_input(&native);
         let mut images = Vec::new();
         for r in &materialized.refs {
             let image = match &r.form {
@@ -398,14 +476,24 @@ impl ImageProvider for ReplicateProvider {
                 MaterializedRefForm::Base64(b64) => crate::proxy::materializer::base64_data_uri(b64, Some("image/png")),
                 _ => continue,
             };
-            if list {
-                images.push(Value::String(image));
-            } else {
-                input["image"] = Value::String(image);
+            match image_input {
+                _ if r.role == "mask" => input["mask"] = Value::String(image),
+                ImageInput::One(field) => input[field] = Value::String(image),
+                ImageInput::List(_) => images.push(Value::String(image)),
             }
         }
-        if !images.is_empty() {
-            input["images"] = Value::Array(images);
+        if let (ImageInput::List(field), false) = (&image_input, images.is_empty()) {
+            input[*field] = Value::Array(images);
+            // FLUX.2 makes a square unless told otherwise; an edit that names no
+            // ratio keeps its first image's: "Use 'match_input_image' to match
+            // the first input image's aspect ratio."
+            // @see <https://replicate.com/black-forest-labs/flux-2-pro/llms.txt> (2026-12-23)
+            if native.starts_with("black-forest-labs/flux-2-") && input.get("aspect_ratio").is_none() {
+                input["aspect_ratio"] = Value::String("match_input_image".into());
+            }
+        }
+        if native == FLUX_3_1_IMAGE {
+            super::bfl::flux_3_1_defaults(&mut input, model, extras);
         }
 
         // Shallow-merge extra, never over what litegen sends.
@@ -415,8 +503,9 @@ impl ImageProvider for ReplicateProvider {
             }
         }
         // PixelGenie L9: the asked container, in Replicate's spelling
-        // ("webp", "jpg", "png").
-        if let Some(f) = extras.output_format.as_deref() {
+        // ("webp", "jpg", "png"), or the one the row says a caller gets: it
+        // isn't Replicate's own default on every row (FLUX 3's says png).
+        if let Some(f) = extras.output_format.as_deref().or_else(|| model.string_default("output_format")) {
             input["output_format"] = Value::String(if f == "jpeg" { "jpg" } else { f }.to_string());
         }
 
@@ -716,38 +805,6 @@ mod tests {
     /// @see <https://replicate.com/black-forest-labs/flux-dev/api/schema>
     /// @see <https://replicate.com/black-forest-labs/flux-pro/api/schema>
     /// @see <https://replicate.com/stability-ai/stable-diffusion-3/api/schema>
-    /// SD 3.5 (Large, Large Turbo, Medium) on Replicate, official and
-    /// versionless: guidance is `cfg` ("cfg … minimum 1, maximum 10"), no steps
-    /// input; jpeg goes as "jpg".
-    /// @see <https://replicate.com/stability-ai/stable-diffusion-3.5-large/api/schema> (2026-11-04)
-    #[tokio::test]
-    async fn sd3_5_rows_send_cfg_to_their_own_official_model() {
-        for (catalog_id, slug) in [
-            ("replicate/sd3.5-large", "stability-ai/stable-diffusion-3.5-large"),
-            ("replicate/sd3.5-large-turbo", "stability-ai/stable-diffusion-3.5-large-turbo"),
-            ("replicate/sd3.5-medium", "stability-ai/stable-diffusion-3.5-medium"),
-        ] {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path(format!("/v1/models/{slug}/predictions")))
-                .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "pred-1", "status": "succeeded", "output": [format!("{}/img.png", server.uri())] })))
-                .mount(&server)
-                .await;
-            Mock::given(method("GET")).and(path("/img.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"PNG".to_vec())).mount(&server).await;
-            let provider = make_provider(&format!("{}/v1", server.uri()));
-            let mut extras = make_extras();
-            extras.steps = None;
-            extras.guidance_scale = Some(4.5);
-            extras.output_format = Some("jpeg".into());
-            provider.generate(&ref_schema(catalog_id), &make_base("a koi pond", catalog_id), &extras, &empty_materialized()).await.expect("generate");
-            let received = server.received_requests().await.unwrap();
-            let post = received.iter().find(|r| r.method == wiremock::http::Method::POST).unwrap();
-            let input = &serde_json::from_slice::<Value>(&post.body).unwrap()["input"];
-            assert_eq!((input["cfg"].as_f64(), input["output_format"].as_str()), (Some(4.5), Some("jpg")), "{catalog_id}: {input}");
-            assert!(input.get("guidance_scale").is_none() && input.get("steps").is_none(), "{catalog_id}: {input}");
-        }
-    }
-
     #[tokio::test]
     async fn guidance_and_steps_use_each_models_own_input_names() {
         for (catalog_id, slug, guidance_key, steps_key) in [
@@ -1002,9 +1059,8 @@ mod tests {
         assert!(cdn.received_requests().await.unwrap().is_empty(), "a private address was fetched");
     }
 
-    /// The FLUX and SD3 schemas default `output_format` to webp ("webp", "jpg",
-    /// "png"; default webp), and litegen sends one only when the caller names
-    /// it: the result is labelled by its own bytes, not as png.
+    /// The result is labelled by its own bytes, not as png: a row may take a
+    /// webp or a jpeg, and SDXL's schema has no `output_format` to ask with.
     /// @see <https://replicate.com/black-forest-labs/flux-dev/api/schema> (2026-11-09)
     #[tokio::test]
     async fn a_result_is_labelled_with_the_type_its_bytes_are() {
@@ -1091,5 +1147,245 @@ mod tests {
         assert!(input.get("image").is_none(), "{input}");
         assert_eq!((input["resolution"].as_str(), input["aspect_ratio"].as_str()), (Some("1.5k"), Some("16:9")), "{input}");
         assert_eq!(input["grounding"], false, "{input}");
+    }
+
+    // ─── FLUX 3.1 Image, 2026-12-23 ─────────────────────────────────────────
+
+    /// The `input` Replicate is sent for `id`, seedless, posted to `slug`.
+    async fn input_sent_to(slug: &str, id: &str, extras: &ImageExtras, refs: &crate::proxy::materializer::MaterializedRequest) -> Value {
+        let server = refusing_server().await;
+        let mut base = make_base("x", id);
+        base.seed = None;
+        let _ = make_provider(&server.uri()).generate(&ref_schema(id), &base, extras, refs).await;
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.first().expect("nothing was sent").url.path(), format!("/models/{slug}/predictions"), "official: no version");
+        sent_input(&server).await
+    }
+
+    async fn flux_3_1_input(extras: &ImageExtras, refs: &crate::proxy::materializer::MaterializedRequest) -> Value {
+        input_sent_to("black-forest-labs/flux-3.1-image", "replicate/flux-3.1-image", extras, refs).await
+    }
+
+    fn bare_extras() -> ImageExtras {
+        let mut extras = make_extras();
+        (extras.steps, extras.guidance_scale, extras.aspect_ratio) = (None, None, None);
+        extras
+    }
+
+    fn url_refs(roles: &[&str]) -> crate::proxy::materializer::MaterializedRequest {
+        crate::proxy::materializer::MaterializedRequest {
+            refs: roles
+                .iter()
+                .enumerate()
+                .map(|(i, role)| crate::proxy::materializer::MaterializedRef {
+                    role: (*role).into(),
+                    form: MaterializedRefForm::Url(format!("https://x/{i}.png")),
+                    time_s: None,
+                })
+                .collect(),
+            cleanup: crate::proxy::materializer::Cleanup::empty(),
+        }
+    }
+
+    /// FLUX 3.1 Image on Replicate (an official model, versionless): litegen's
+    /// quality as `mode`, the tier as `resolution`, jpeg as "jpg". A request
+    /// naming no size and no tier runs at the row's 1K, which it was priced
+    /// at, not at Replicate's default ("'auto' picks from the prompt"). An
+    /// exact size goes alone: it "overrides aspect_ratio and resolution".
+    /// @see <https://replicate.com/black-forest-labs/flux-3.1-image/api/schema> (2026-12-23)
+    #[tokio::test]
+    async fn flux_3_1_image_gets_its_own_fields_in_replicates_spelling() {
+        let mut asked = bare_extras();
+        asked.aspect_ratio = Some("16:9".into());
+        asked.resolution = Some("2K".into());
+        asked.quality = Some("fast".into());
+        asked.output_format = Some("jpeg".into());
+        asked.extra = Some(json!({ "grounding": "auto", "mode": "quality", "mask": "other", "bounding_boxes": "[]", "resolution": "16MP" }));
+        assert_eq!(
+            flux_3_1_input(&asked, &empty_materialized()).await,
+            json!({ "prompt": "x", "aspect_ratio": "16:9", "resolution": "2k", "mode": "fast", "output_format": "jpg", "grounding": "auto" })
+        );
+        assert_eq!(
+            flux_3_1_input(&bare_extras(), &empty_materialized()).await,
+            json!({ "prompt": "x", "resolution": "1k", "mode": "quality", "output_format": "png" })
+        );
+        let mut sized = bare_extras();
+        sized.size = Some("1920x1080".into());
+        assert_eq!(
+            flux_3_1_input(&sized, &empty_materialized()).await,
+            json!({ "prompt": "x", "width": 1920, "height": 1080, "mode": "quality", "output_format": "png" })
+        );
+        // "Quality 2MP (1.5K)": the tier Replicate prices as 1.5K is `2MP`.
+        let mut tiered = bare_extras();
+        tiered.resolution = Some("1.5K".into());
+        assert_eq!(flux_3_1_input(&tiered, &empty_materialized()).await["resolution"], "2MP");
+    }
+
+    /// The mask beside the images it edits ("Black-and-white mask for a local
+    /// edit of the first input image: white areas may change, black areas are
+    /// kept. Must have the same aspect ratio as the first image."), the output
+    /// keeping that image's shape, and litegen's layout as `bounding_boxes`:
+    /// the same boxes BFL takes, here a JSON string. What BFL's own row
+    /// refuses is refused here too: more than 9 images beside a mask ("9 when
+    /// you also pass a mask"), more than 1000 characters a box.
+    /// @see <https://replicate.com/black-forest-labs/flux-3.1-image/api/schema> (2026-12-23)
+    #[tokio::test]
+    async fn flux_3_1_image_sends_its_mask_and_its_boxes() {
+        let input = flux_3_1_input(&bare_extras(), &url_refs(&["init", "init", "mask"])).await;
+        assert_eq!(input["images"], json!(["https://x/0.png", "https://x/1.png"]), "{input}");
+        assert_eq!((input["mask"].as_str(), input["aspect_ratio"].as_str()), (Some("https://x/2.png"), Some("match_first_image")), "{input}");
+        assert!(input.get("image").is_none(), "{input}");
+
+        let mut extras = bare_extras();
+        let object = |prompt: String| -> Vec<crate::types::LayoutItem> {
+            serde_json::from_value(json!([{ "box": { "x": 0.15, "y": 0.1, "w": 0.7, "h": 0.5 }, "kind": "object", "prompt": prompt }])).unwrap()
+        };
+        extras.layout = Some(object("a red fox".into()));
+        let input = flux_3_1_input(&extras, &empty_materialized()).await;
+        assert_eq!(input["prompt"], "x It shows a red fox <object_1>.");
+        let boxes: Value = serde_json::from_str(input["bounding_boxes"].as_str().expect("a JSON string")).unwrap();
+        assert_eq!(boxes, json!([{ "id": "object_1", "bbox": [0.1, 0.15, 0.6, 0.85], "desc": "a red fox" }]));
+
+        let schema = ref_schema("replicate/flux-3.1-image");
+        let ask = |extras: &ImageExtras, roles: &[&str]| make_provider("https://api.replicate.com/v1").preflight(&schema, &make_base("x", &schema.id), extras, roles);
+        let mut ten = vec!["init"; 10];
+        assert!(ask(&bare_extras(), &ten).is_ok());
+        ten.push("mask");
+        assert!(matches!(ask(&bare_extras(), &ten), Err(ProviderError::InvalidRequest(m)) if m.contains("at most 9 images beside a mask")));
+        extras.layout = Some(object("x".repeat(1001)));
+        assert!(matches!(ask(&extras, &[]), Err(ProviderError::InvalidRequest(m)) if m.contains("1001 characters")));
+    }
+
+    /// A row's `output_format` default is what the caller gets: FLUX 3 Image's
+    /// row says png, where Replicate's own default is webp.
+    /// @see <https://replicate.com/black-forest-labs/flux-3-image/api/schema> (2026-12-23)
+    #[tokio::test]
+    async fn an_unnamed_container_is_the_one_the_row_declares() {
+        for (id, slug, want) in [
+            ("replicate/flux-3-image", "black-forest-labs/flux-3-image", "png"),
+            ("replicate/flux-dev", "black-forest-labs/flux-dev", "webp"),
+        ] {
+            let input = input_sent_to(slug, id, &bare_extras(), &empty_materialized()).await;
+            assert_eq!(input["output_format"], want, "{id}: {input}");
+        }
+    }
+
+    // ─── BFL's other models on Replicate, 2026-12-23 ────────────────────────
+
+    /// Each of BFL's official models names its inputs its own way, and one it
+    /// doesn't declare never reaches it: FLUX.2 [pro], [max], [flex] and [dev]
+    /// take `input_images`, [klein] `images`, Kontext one `input_image`,
+    /// FLUX1.1 ultra an `image_prompt`, Fill an `image` and a `mask`; a tier is
+    /// a `resolution` ("2 MP") or `output_megapixels` ("2"). An edit that names
+    /// no ratio keeps its first image's (`match_input_image`) where Replicate's
+    /// own default would be 1:1; Kontext's own default is already that.
+    /// @see <https://replicate.com/black-forest-labs/flux-2-pro/api/schema> (2026-12-23)
+    /// @see <https://replicate.com/black-forest-labs/flux-2-klein-9b/api/schema> (2026-12-23)
+    /// @see <https://replicate.com/black-forest-labs/flux-kontext-pro/api/schema> (2026-12-23)
+    /// @see <https://replicate.com/black-forest-labs/flux-1.1-pro-ultra/api/schema> (2026-12-23)
+    /// @see <https://replicate.com/black-forest-labs/flux-fill-pro/api/schema> (2026-12-23)
+    #[tokio::test]
+    async fn each_bfl_route_is_sent_its_own_input_names() {
+        let u = |i: usize| format!("https://x/{i}.png");
+        let two = &["init", "init"][..];
+        for (name, roles, tier, fields) in [
+            ("flux-2-pro", two, Some("1.5K"), json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "resolution": "2 MP", "output_format": "webp" })),
+            ("flux-2-max", two, Some("2K"), json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "resolution": "4 MP", "output_format": "webp" })),
+            ("flux-2-flex", two, None, json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "resolution": "1 MP", "output_format": "webp" })),
+            ("flux-2-dev", two, None, json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "output_format": "webp" })),
+            ("flux-2-klein-9b", two, Some("1.5K"), json!({ "images": [u(0), u(1)], "aspect_ratio": "match_input_image", "output_megapixels": "2", "output_format": "jpg" })),
+            ("flux-2-klein-4b", two, None, json!({ "images": [u(0), u(1)], "aspect_ratio": "match_input_image", "output_megapixels": "1", "output_format": "jpg" })),
+            ("flux-kontext-pro", &["init"][..], None, json!({ "input_image": u(0), "output_format": "png" })),
+            ("flux-kontext-max", &["init"][..], None, json!({ "input_image": u(0), "output_format": "png" })),
+            ("flux-1.1-pro-ultra", &["redux"][..], None, json!({ "image_prompt": u(0), "output_format": "jpg" })),
+            ("flux-fill-pro", &["mask", "init"][..], None, json!({ "mask": u(0), "image": u(1), "output_format": "jpg" })),
+        ] {
+            let id = format!("replicate/{name}");
+            let slug = format!("black-forest-labs/{name}");
+            let mut extras = bare_extras();
+            extras.resolution = tier.map(str::to_string);
+            let mut want = fields;
+            want["prompt"] = json!("x");
+            assert_eq!(input_sent_to(&slug, &id, &extras, &url_refs(roles)).await, want, "{id}");
+            if name == "flux-fill-pro" {
+                continue;
+            }
+            // From text alone nothing stands in for a ratio; a ratio asked for goes.
+            let text = input_sent_to(&slug, &id, &extras, &empty_materialized()).await;
+            assert!(text.get("aspect_ratio").is_none(), "{id}: {text}");
+            extras.aspect_ratio = Some("16:9".into());
+            assert_eq!(input_sent_to(&slug, &id, &extras, &url_refs(roles)).await["aspect_ratio"], "16:9", "{id}");
+        }
+    }
+
+    /// FLUX.2 [flex] and Fill take `steps` and `guidance`; `extra` stands in
+    /// for no input litegen names, whichever name the model has for it.
+    #[tokio::test]
+    async fn flex_and_fill_take_steps_and_guidance() {
+        for (name, roles) in [("flux-2-flex", &[][..]), ("flux-fill-pro", &["init", "mask"][..])] {
+            let mut extras = bare_extras();
+            (extras.steps, extras.guidance_scale) = (Some(20), Some(6.0));
+            extras.extra = Some(json!({
+                "steps": 1, "guidance": 1.5, "input_image": "other", "input_images": ["other"], "image_prompt": "other", "output_megapixels": "4",
+                "prompt_upsampling": false
+            }));
+            let id = format!("replicate/{name}");
+            let input = input_sent_to(&format!("black-forest-labs/{name}"), &id, &extras, &url_refs(roles)).await;
+            assert_eq!((input["steps"].as_i64(), input["guidance"].as_f64()), (Some(20), Some(6.0)), "{id}: {input}");
+            assert_eq!(input["prompt_upsampling"], false, "{id}: {input}");
+            for k in ["input_image", "input_images", "image_prompt", "output_megapixels", "guidance_scale", "num_inference_steps"] {
+                assert!(input.get(k).is_none(), "{id} {k}: {input}");
+            }
+        }
+    }
+
+    /// Fill needs a mask ("Optional if you provide an alpha mask in the
+    /// original image", which litegen doesn't read), and Kontext takes a
+    /// `safety_tolerance` of at most 2 with an image ("2 is currently the
+    /// maximum allowed when input images are used"): both refused at the quote,
+    /// in the submit's words.
+    /// @see <https://replicate.com/black-forest-labs/flux-fill-pro/llms.txt> (2026-12-23)
+    /// @see <https://replicate.com/black-forest-labs/flux-kontext-pro/llms.txt> (2026-12-23)
+    #[tokio::test]
+    async fn fill_without_a_mask_and_a_lenient_kontext_edit_are_refused_at_the_quote() {
+        let server = refusing_server().await;
+        let provider = make_provider(&server.uri());
+        let mut lenient = bare_extras();
+        lenient.extra = Some(json!({ "safety_tolerance": 3 }));
+        for (id, extras, words) in [
+            ("replicate/flux-fill-pro", &bare_extras(), "replicate/flux-fill-pro: send a mask, or a region to edit"),
+            ("replicate/flux-kontext-max", &lenient, "replicate/flux-kontext-max: safety_tolerance is at most 2 with an image"),
+        ] {
+            let (schema, base) = (ref_schema(id), make_base("x", id));
+            let quoted = provider.preflight(&schema, &base, extras, &["init"]);
+            let submitted = provider.generate(&schema, &base, extras, &url_refs(&["init"])).await.map(drop);
+            for refused in [quoted, submitted] {
+                assert!(matches!(&refused, Err(ProviderError::InvalidRequest(m)) if m == words), "{id}: {refused:?}");
+            }
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing was sent");
+        // Without an image it may be as high as 6.
+        let id = "replicate/flux-kontext-max";
+        assert!(provider.preflight(&ref_schema(id), &make_base("x", id), &lenient, &[]).is_ok());
+    }
+
+    /// The operator's `model_mapping` renames the model on the wire and
+    /// nothing else: the request is still the row's, so FLUX 3's references
+    /// still go as `images`, and FLUX 3.1's quality as `mode`. A mapped row
+    /// used to send what the mapped name takes: one `image`, the last.
+    #[tokio::test]
+    async fn a_mapped_row_keeps_its_own_fields() {
+        for (id, field) in [("replicate/flux-3-image", None), ("replicate/flux-3.1-image", Some("mode"))] {
+            let server = refusing_server().await;
+            let mut provider = make_provider(&server.uri());
+            let mut cfg = provider.config.clone().unwrap();
+            cfg.model_mapping = [(id.to_string(), "acme/tuned-flux".to_string())].into_iter().collect();
+            provider.configure(cfg);
+            let _ = provider.generate(&ref_schema(id), &make_base("x", id), &bare_extras(), &url_refs(&["init", "init"])).await;
+            assert_eq!(server.received_requests().await.unwrap()[0].url.path(), "/models/acme/tuned-flux/predictions", "{id}");
+            let input = sent_input(&server).await;
+            assert_eq!(input["images"], json!(["https://x/0.png", "https://x/1.png"]), "{id}: {input}");
+            assert!(input.get("image").is_none() && field.is_none_or(|f| input.get(f).is_some()), "{id}: {input}");
+        }
     }
 }

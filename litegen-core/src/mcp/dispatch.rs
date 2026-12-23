@@ -33,6 +33,47 @@ const MAX_REPLY_BYTES: usize = 64 * 1024 * 1024;
 /// The spend tag every call through MCP carries.
 pub const MCP_TAG: &str = "mcp";
 
+/// `args` with what a tool sends when the agent leaves an argument out.
+/// `list_models` asks for the models whose provider is set up: the agent
+/// picks one to generate with, and the HTTP API lists the others too. An
+/// argument given, or `all: true`, is sent as given.
+pub fn with_defaults(spec: &ToolSpec, args: &JsonObject) -> JsonObject {
+    let mut args = args.clone();
+    let given = |name: &str| args.get(name).is_some_and(|v| !v.is_null());
+    if spec.def.name == "list_models" && !given("available") && args.get("all").and_then(Value::as_bool) != Some(true) {
+        args.insert("available".into(), Value::Bool(true));
+    }
+    args
+}
+
+/// `args` with the image `segment_image` names by generation id or URL read
+/// and put in as the base64 the API takes: the generation's file as the caller
+/// may read it, a URL with the materializer's SSRF-guarded, size-capped client.
+pub async fn with_named_image(shared: &McpShared, caller: &Caller, spec: &ToolSpec, mut args: JsonObject) -> Result<JsonObject, String> {
+    if spec.def.name != super::schema::SEGMENT {
+        return Ok(args);
+    }
+    let mut take = |name: &str| args.remove(name).filter(|v| !v.is_null());
+    let (id, url, image) = (take("image_generation_id"), take("image_url"), take("image"));
+    let bytes = match (id, url, image) {
+        (None, None, Some(image)) => {
+            args.insert("image".into(), image);
+            return Ok(args);
+        }
+        (Some(Value::String(id)), None, None) => {
+            let reply = get(shared, caller, &format!("/v1/generations/{}/assets/0", urlencoding::encode(&id))).await;
+            if !reply.status.is_success() {
+                return Err(format!("could not read the image of generation '{id}': HTTP {}", reply.status.as_u16()));
+            }
+            reply.body.to_vec()
+        }
+        (None, Some(Value::String(url)), None) => shared.state.materializer.fetch_url(&url).await.map_err(|e| format!("could not fetch image_url: {e}"))?,
+        _ => return Err("give exactly one of image_generation_id, image_url and image".to_string()),
+    };
+    args.insert("image".into(), Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)));
+    Ok(args)
+}
+
 /// The request for a JSON (or bodiless) operation.
 pub fn build_request(spec: &ToolSpec, plan: &ArgPlan, caller: &Caller, args: &JsonObject) -> Result<Request<Body>, String> {
     if plan.binary_in {

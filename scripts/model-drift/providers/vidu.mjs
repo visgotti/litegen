@@ -1,8 +1,9 @@
 // Vidu — the docs site serves a markdown twin of every page (`<page>.md`,
 // indexed by llms.txt). Sources: the Model Map's video tables (the lineup, with
 // resolution/duration per model; `typings: false`, since naming a model in a
-// lineup says nothing about the request it takes), and the endpoint pages for
-// the four endpoints our adapter routes between, which are every model's
+// lineup says nothing about the request it takes), the endpoint pages for the
+// four endpoints our video adapter routes between, and the one image page
+// (`POST /ent/v2/reference2image`, every image row's), which are every model's
 // typings. Since 2026-10 the API reference has one page per
 // model family and endpoint (`video-models/<family>/<endpoint>.md`), holding one
 // operation (a fenced `POST /ent/v2/<endpoint>` block and its body table) per
@@ -10,7 +11,8 @@
 // each operation's `model` row (its code-formatted values and `<id>:` value
 // definitions) plus the `"model"` of its request example — so marketing names
 // in prose and headings ("ViduQ3 Series") are not counted.
-// Mapping mirrors litegen-core/src/providers/video/vidu.rs (strip `vidu/`).
+// Mapping mirrors litegen-core/src/providers/video/vidu.rs (strip `vidu/`) and
+// image/vidu.rs (strip `vidu/image-`: the image models share the videos' ids).
 
 const DOCS = 'https://platform.vidu.com/docs';
 const ID = /^vidu[a-z0-9][\w.-]*$/i;
@@ -117,19 +119,19 @@ const ENDPOINTS = {
   'reference-to-video': 'reference2video',
 };
 
-/** One endpoint page of one model family (`vidu-q3`) — keyed `q3-image-to-video`. */
-const endpoint = (family, slug) => ({
-  key: `${family.replace(/^vidu-/, '')}-${slug}`,
-  url: `${DOCS}/api-reference/video-models/${family}/${slug}.md`,
+/** One page's `POST /ent/v2/<path>` operations. */
+const page = (key, slug, path) => ({
+  key,
+  url: `${DOCS}/api-reference/${slug}.md`,
   expect: 'text',
-  extract: (_md, body) => operations(body, ENDPOINTS[slug]).flatMap((op) => op.models),
+  extract: (_md, body) => operations(body, path).flatMap((op) => op.models),
   // Per operation: the endpoint and the models it accepts; then, for the
   // operations of models we carry, each body field's name, type, required and
   // literal values. Other models' operations stay one line, so their edits
   // don't churn this baseline (a new model surfaces as a new id instead).
   snapshot: (_md, body, { ours }) => {
     const carried = new Set(ours.map((s) => s.toLowerCase()));
-    return operations(body, ENDPOINTS[slug])
+    return operations(body, path)
       .map((op) => {
         const head = `POST ${op.path} · ${op.models.join(' ')}`;
         if (!op.models.some((m) => carried.has(m))) return `${head} (not carried)`;
@@ -142,9 +144,14 @@ const endpoint = (family, slug) => ({
   },
 });
 
-// The families whose pages exist for each endpoint (vidu-q4-preview has no
-// text-to-video or start-end-to-video page; vidu2.0 has no text-to-video, as
-// the Model Map says). vidu2.0's pages are
+/** One endpoint page of one model family (`vidu-q3`) — keyed `q3-image-to-video`. */
+const endpoint = (family, slug) => page(`${family.replace(/^vidu-/, '')}-${slug}`, `video-models/${family}/${slug}`, ENDPOINTS[slug]);
+
+// The families whose pages exist for each endpoint (vidu2.0 has no
+// text-to-video, as the Model Map says; vidu-q4-preview got its text-to-video
+// and start-end-to-video pages in 2026-12, and has a video-reference-edit page
+// for `viduq4-preview-video`, which needs a source video and is not carried).
+// vidu2.0's pages are
 // video-models/vidu-2-0/{image-to-video,start-end-to-video,reference-to-video}.md,
 // each a `POST /ent/v2/<endpoint>` operation whose `model` row and example send
 // `vidu2.0` (answering 200, 2026-11-11). llms.txt does not list them (checked
@@ -153,7 +160,7 @@ const endpoint = (family, slug) => ({
 // changed `pages` snapshot.
 const FAMILY_PAGES = {
   'vidu-2-0': ['image-to-video', 'start-end-to-video', 'reference-to-video'],
-  'vidu-q4-preview': ['image-to-video', 'reference-to-video'],
+  'vidu-q4-preview': Object.keys(ENDPOINTS),
   'vidu-q3': Object.keys(ENDPOINTS),
   'vidu-q2': Object.keys(ENDPOINTS),
   'vidu-q1': Object.keys(ENDPOINTS),
@@ -175,6 +182,16 @@ export default {
     'vidu/viduq2': 'viduq2',
     'vidu/viduq2-turbo': 'viduq2-turbo',
     'vidu/viduq1-classic': 'viduq1-classic',
+    'vidu/image-viduq2': 'viduq2',
+    'vidu/image-viduq1': 'viduq1',
+  },
+  // The image rows send two video ids to the image endpoint: each row's typings
+  // are its own endpoint's.
+  typingsFrom: {
+    'vidu/image-viduq2': ['image-generation'],
+    'vidu/image-viduq1': ['image-generation'],
+    'vidu/viduq2': ['q2-text-to-video'],
+    'vidu/viduq1': ['q1-text-to-video', 'q1-image-to-video', 'q1-start-end-to-video', 'q1-reference-to-video'],
   },
   sources: [
     {
@@ -193,6 +210,7 @@ export default {
           .join('\n\n'),
     },
     ...Object.entries(FAMILY_PAGES).flatMap(([family, slugs]) => slugs.map((slug) => endpoint(family, slug))),
+    page('image-generation', 'image-generation', 'reference2image'),
     {
       key: 'pages',
       index: true,
@@ -203,11 +221,10 @@ export default {
     },
   ],
   acknowledged: [
-    // Skipped 2026-09-11 when only the Model Map listed them; since the 2026-10
-    // docs restructure both have their own reference2video operation
-    // (video-models/vidu-q3/reference-to-video.md), so the premise of the skip
-    // no longer holds — re-decide.
-    { id: 'viduq3-drama', reason: 'skipped 2026-11-03: documented on reference2video, but the pricing page lists no price for it' },
-    { id: 'viduq3-ad', reason: 'skipped 2026-11-03: documented on reference2video, but the pricing page lists no price for it' },
+    // Each has its own reference2video operation (video-models/vidu-q3/
+    // reference-to-video.md); neither Vidu's international nor its China price
+    // page prices it.
+    { id: 'viduq3-drama', reason: 'skipped 2026-12-23: documented on reference2video, but the pricing page lists no price for it' },
+    { id: 'viduq3-ad', reason: 'skipped 2026-12-23: documented on reference2video, but the pricing page lists no price for it' },
   ],
 };

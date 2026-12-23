@@ -5,6 +5,18 @@ import { SeedModel } from '../types';
 
 export const seed: SeedModel[] = [
   {
+    id: "vidu/image-viduq1",
+    displayName: "Vidu Q1 Image",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.1 }],
+  },
+  {
+    id: "vidu/image-viduq2",
+    displayName: "Vidu Q2 Image",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.03 }],
+  },
+  {
     id: "vidu/vidu2.0",
     displayName: "Vidu 2.0",
     mediaType: MediaType.VIDEO,
@@ -80,6 +92,6 @@ export const seed: SeedModel[] = [
     id: "vidu/viduq4-preview",
     displayName: "Vidu Q4 Preview",
     mediaType: MediaType.VIDEO,
-    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.475 }],
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.4 }],
   },
 ];

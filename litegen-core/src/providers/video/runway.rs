@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::image::runway::{cancel_task, runway_uri, submit_task, RUNWAY_VERSION};
 use crate::providers::{
     ApiKeyPool, BaseGenerationRequest, HealthCheckResult, ProviderError, ProviderInstanceConfig,
     CancelOutcome, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
@@ -15,7 +16,8 @@ use crate::types::*;
 /// Runway video generation provider: gen4.5 (text- and image-to-video),
 /// gen4_turbo (image-to-video), and the third-party models Runway resells on
 /// the same endpoints ([`RESOLD`]: Veo, Gemini Omni Flash, Kling, MiniMax H3,
-/// Seedance, Grok Imagine, Wan, HappyHorse), each sent its own branch.
+/// Seedance, Grok Imagine, Wan, HappyWan, HappyHorse, PixVerse, Muse Video),
+/// each sent its own branch.
 ///
 /// Submits text-to-video / image-to-video tasks to the Runway API
 /// (`api.dev.runwayml.com`) with the required `X-Runway-Version: 2024-11-06` header.
@@ -48,9 +50,14 @@ enum Shape {
     /// `ratio`: the table's size at the asked (else default) aspect and tier.
     Size,
     /// The same, only when an aspect or a tier is asked: the mode's `ratio` is
-    /// optional and the image sets the shape otherwise. A tier alone is
-    /// `auto_<tier>` where the branch has those, else the default aspect.
+    /// optional and the image sets the shape otherwise. With no aspect asked, a
+    /// branch that has `auto_<tier>` always gets it, at the asked (else
+    /// default) tier: its own default tier is not the row's.
     SizeIfAsked,
+    /// `ratio`: the table's size at the default aspect and the asked (else
+    /// default) tier. Only its tier counts ("the video keeps the frame's shape
+    /// and `ratio` only sets the resolution tier").
+    TierBySize,
     /// `ratio`: the aspect itself ("16:9"), asked or default.
     Named,
     /// The aspect itself, only when asked.
@@ -60,12 +67,14 @@ enum Shape {
     AutoTier,
     /// No `ratio`.
     None,
+    /// The model has no branch for this mode.
+    NoMode,
 }
 
 /// A third-party video model Runway sells on `POST /v1/text_to_video` and
-/// `/v1/image_to_video`: its two branches of the request unions, read
-/// 2026-11-10. Prices, bounds and roles are on its catalog row.
-/// @see <https://docs.dev.runwayml.com/openapi.json> (2026-11-10)
+/// `/v1/image_to_video`: its branches of the request unions, read 2026-11-10
+/// and again 2026-12-23. Prices, bounds and roles are on its catalog row.
+/// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23)
 pub(crate) struct ResoldVideo {
     /// Runway's `model`, and the catalog id's suffix.
     wire: &'static str,
@@ -93,6 +102,10 @@ pub(crate) struct ResoldVideo {
 }
 
 const NO_SIZES: &[Size] = &[];
+
+/// PixVerse V7's prompt limit, in bytes.
+/// @see <https://docs.dev.runwayml.com/assets/inputs.md> (2026-12-23) — "Prompts accept up to 2,048 UTF-8 bytes"
+const PIXVERSE_V7_PROMPT_BYTES: usize = 2048;
 
 /// veo3.1, veo3.1_fast.
 const VEO3_1_SIZES: &[Size] = &[
@@ -138,6 +151,13 @@ const KLING3_0_4K_SIZES: &[Size] = &[
 const KLING_4_SIZES: &[Size] = &[
     ("1:1", "720p", "940:940"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1460:624"),
     ("1:1", "1080p", "1440:1440"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2200:940"),
+    ("1:1", "4k", "2880:2880"), ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"), ("21:9", "4k", "4396:1884"),
+];
+
+/// kling_4_5: "480p ratios generate a draft preview".
+const KLING_4_5_SIZES: &[Size] = &[
+    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
+    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
 ];
 
 /// kling_4_flash.
@@ -159,11 +179,28 @@ const SEEDANCE2_FAST_SIZES: &[Size] = &[
     ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
 ];
 
-/// seedance2_5.
+/// seedance2_5. Runway deprecates its first 4K sizes for these: `3840:1646`
+/// "Use \"4398:1886\" instead.", `3840:2880` "Use \"3326:2494\" instead.",
+/// `3840:3840` "Use \"2880:2880\" instead.", `2880:3840` "Use \"2494:3326\"
+/// instead." (`x-stainless-enum-deprecations`, 2026-12-23).
 const SEEDANCE2_5_SIZES: &[Size] = &[
     ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
     ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
     ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
+    ("1:1", "4k", "2880:2880"), ("3:4", "4k", "2494:3326"), ("4:3", "4k", "3326:2494"), ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"), ("21:9", "4k", "4398:1886"),
+];
+
+/// seedance2_5_flash.
+const SEEDANCE2_5_FLASH_SIZES: &[Size] = &[
+    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
+    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
+];
+
+/// seedance2_6: "there is no 480p output"; its 4K sizes as on seedance2_5.
+const SEEDANCE2_6_SIZES: &[Size] = &[
+    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
+    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
+    ("1:1", "4k", "2880:2880"), ("3:4", "4k", "2494:3326"), ("4:3", "4k", "3326:2494"), ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"), ("21:9", "4k", "4398:1886"),
 ];
 
 /// grok_imagine_1_5_lite.
@@ -180,20 +217,43 @@ const WAN3_SIZES: &[Size] = &[
     ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1648"), ("4:3", "1080p", "1648:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"),
 ];
 
+/// happywan.
+const HAPPYWAN_SIZES: &[Size] = &[
+    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
+    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
+    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
+];
+
+/// happywan_prime: happywan's sizes and a 4K tier (UHD at 16:9; the 17:9 DCI
+/// `4096:2160` exists at no other tier, so it is not offered).
+const HAPPYWAN_PRIME_SIZES: &[Size] = &[
+    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
+    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
+    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
+    ("1:1", "4k", "2880:2880"), ("3:4", "4k", "2502:3336"), ("4:3", "4k", "3336:2502"), ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"), ("21:9", "4k", "4410:1890"),
+];
+
+/// muse_video_2.
+const MUSE_VIDEO_2_SIZES: &[Size] = &[
+    ("1:1", "", "720:720"), ("3:4", "", "720:960"), ("4:3", "", "960:720"), ("9:16", "", "720:1280"), ("16:9", "", "1280:720"), ("21:9", "", "1680:720"),
+];
+
 /// happyhorse_1_0.
 const HAPPYHORSE_1_0_SIZES: &[Size] = &[
     ("1:1", "720p", "960:960"), ("3:4", "720p", "832:1108"), ("4:3", "720p", "1108:832"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"),
     ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1662"), ("4:3", "1080p", "1662:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"),
 ];
 
-/// Every resold video model litegen carries (models/runway.yaml).
-/// @see <https://docs.dev.runwayml.com/guides/pricing.md> (2026-11-10)
+/// Every resold video model litegen carries (models/runway.yaml). Not carried:
+/// hailuo3_highspeed and hailuo3_lite, which have no price on the pricing
+/// guide.
+/// @see <https://docs.dev.runwayml.com/guides/pricing.md> (2026-12-23)
 const RESOLD: &[ResoldVideo] = &[
     ResoldVideo { wire: "veo3.1", sizes: VEO3_1_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
     ResoldVideo { wire: "veo3.1_fast", sizes: VEO3_1_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "gemini_omni_flash", sizes: GEMINI_OMNI_FLASH_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "gemini_omni_flash_1.1", sizes: GEMINI_OMNI_FLASH_1_1_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 5, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "gemini_omni_flash_1.2", sizes: GEMINI_OMNI_FLASH_1_1_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 5, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "gemini_omni_flash", sizes: GEMINI_OMNI_FLASH_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
+    ResoldVideo { wire: "gemini_omni_flash_1.1", sizes: GEMINI_OMNI_FLASH_1_1_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 5, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "gemini_omni_flash_1.2", sizes: GEMINI_OMNI_FLASH_1_1_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 5, references_i2v: 0, t2v_needs_prompt: false },
     ResoldVideo { wire: "kling2.5_turbo_pro", sizes: KLING2_5_TURBO_PRO_SIZES, t2v: Shape::Size, i2v: Shape::None, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: false },
     ResoldVideo { wire: "kling3.0_standard", sizes: KLING3_0_STANDARD_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: false },
     ResoldVideo { wire: "kling3.0_pro", sizes: KLING3_0_PRO_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: false },
@@ -203,17 +263,24 @@ const RESOLD: &[ResoldVideo] = &[
     ResoldVideo { wire: "klingO3_4k", sizes: KLING3_0_4K_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 7, t2v_needs_prompt: false },
     ResoldVideo { wire: "kling_4", sizes: KLING_4_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 10, t2v_needs_prompt: true },
     ResoldVideo { wire: "kling_4_flash", sizes: KLING_4_FLASH_SIZES, t2v: Shape::Size, i2v: Shape::None, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 10, t2v_needs_prompt: true },
-    ResoldVideo { wire: "hailuo3", sizes: NO_SIZES, t2v: Shape::Named, i2v: Shape::NamedIfAsked, auto_tiers: false, resolution: &[("768P", "768P"), ("2K", "2K")], resolution_t2v: true, resolution_i2v: true, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "kling_4_5", sizes: KLING_4_5_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
+    ResoldVideo { wire: "hailuo3", sizes: NO_SIZES, t2v: Shape::Named, i2v: Shape::NamedIfAsked, auto_tiers: false, resolution: &[("768P", "768p"), ("2K", "2k")], resolution_t2v: true, resolution_i2v: true, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: false },
     ResoldVideo { wire: "h3_max", sizes: NO_SIZES, t2v: Shape::None, i2v: Shape::None, auto_tiers: false, resolution: &[("480P", "480p"), ("768P", "768p")], resolution_t2v: true, resolution_i2v: true, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "seedance2", sizes: SEEDANCE2_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "seedance2_fast", sizes: SEEDANCE2_FAST_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "seedance2_mini", sizes: SEEDANCE2_FAST_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "seedance2_5", sizes: SEEDANCE2_5_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 30, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "seedance2", sizes: SEEDANCE2_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: true },
+    ResoldVideo { wire: "seedance2_fast", sizes: SEEDANCE2_FAST_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: true },
+    ResoldVideo { wire: "seedance2_mini", sizes: SEEDANCE2_FAST_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: true },
+    ResoldVideo { wire: "seedance2_5", sizes: SEEDANCE2_5_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 30, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "seedance2_5_flash", sizes: SEEDANCE2_5_FLASH_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "seedance2_6", sizes: SEEDANCE2_6_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 30, references_i2v: 0, t2v_needs_prompt: false },
     ResoldVideo { wire: "grok_imagine_1_5", sizes: NO_SIZES, t2v: Shape::Named, i2v: Shape::None, auto_tiers: false, resolution: &[("480p", "480p"), ("720p", "720p"), ("1080p", "1080p")], resolution_t2v: true, resolution_i2v: true, references_t2v: 7, references_i2v: 0, t2v_needs_prompt: true },
     ResoldVideo { wire: "grok_imagine_1_5_lite", sizes: GROK_IMAGINE_1_5_LITE_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "wan3", sizes: WAN3_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "wan3_prime", sizes: WAN3_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "wan3", sizes: WAN3_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "wan3_prime", sizes: WAN3_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "happywan", sizes: HAPPYWAN_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 50, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo { wire: "happywan_prime", sizes: HAPPYWAN_PRIME_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 50, references_i2v: 0, t2v_needs_prompt: false },
     ResoldVideo { wire: "happyhorse_1_0", sizes: HAPPYHORSE_1_0_SIZES, t2v: Shape::Size, i2v: Shape::None, auto_tiers: false, resolution: &[("720p", "720p"), ("1080p", "1080p")], resolution_t2v: false, resolution_i2v: true, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
+    ResoldVideo { wire: "pixverse_v7", sizes: NO_SIZES, t2v: Shape::Named, i2v: Shape::None, auto_tiers: false, resolution: &[("480p", "480p"), ("720p", "720p"), ("1080p", "1080p"), ("2k", "2k")], resolution_t2v: true, resolution_i2v: true, references_t2v: 30, references_i2v: 0, t2v_needs_prompt: true },
+    ResoldVideo { wire: "muse_video_2", sizes: MUSE_VIDEO_2_SIZES, t2v: Shape::Size, i2v: Shape::NoMode, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 20, references_i2v: 0, t2v_needs_prompt: false },
 ];
 
 /// Which request a catalog id takes.
@@ -289,7 +356,7 @@ impl RunwayProvider {
         // URL or a data URI of its own type; one Runway cannot take is
         // refused here.
         let prompt_image: Option<String> = match materialized.refs.iter().find(|r| r.role == "first_frame" || r.role == "init") {
-            Some(r) => crate::providers::image::runway::runway_uri(&r.form)?,
+            Some(r) => runway_uri(&r.form)?,
             None => None,
         };
 
@@ -362,8 +429,8 @@ impl RunwayProvider {
         let aspect = || extras.aspect_ratio.clone().or_else(|| default("aspect_ratio"));
         let tier = || extras.resolution.clone().or_else(|| default("resolution"));
         let auto = |t: String| format!("auto_{}", t.to_lowercase());
-        let size = || {
-            let aspect = aspect().unwrap_or_default();
+        let size = |aspect: Option<String>| {
+            let aspect = aspect.unwrap_or_default();
             let tier = tier().unwrap_or_else(|| r.sizes.first().map_or("", |s| s.1).to_string());
             r.sizes
                 .iter()
@@ -372,18 +439,83 @@ impl RunwayProvider {
                 .ok_or_else(|| ProviderError::InvalidRequest(format!("{} has no {aspect} size at {tier:?}", model.id)))
         };
         match shape {
-            Shape::None => Ok(None),
+            Shape::None | Shape::NoMode => Ok(None),
             Shape::Named => Ok(aspect()),
             Shape::NamedIfAsked => Ok(extras.aspect_ratio.clone()),
             Shape::AutoTier => Ok(tier().map(auto)),
-            Shape::SizeIfAsked if !asked => Ok(None),
             Shape::SizeIfAsked if extras.aspect_ratio.is_none() && r.auto_tiers => Ok(tier().map(auto)),
-            Shape::Size | Shape::SizeIfAsked => size(),
+            Shape::SizeIfAsked if !asked => Ok(None),
+            Shape::Size | Shape::SizeIfAsked => size(aspect()),
+            Shape::TierBySize => size(default("aspect_ratio")),
+        }
+    }
+
+    /// What Runway can't take of a resold model's request, from its params,
+    /// prompt and image roles alone: `preflight` asks it for the quote, and
+    /// `generate` before it builds the body.
+    ///
+    /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23)
+    /// @see <https://docs.dev.runwayml.com/assets/inputs.md> (2026-12-23)
+    fn refusal(r: &ResoldVideo, model: &ModelSchema, base: &BaseGenerationRequest, extras: &VideoExtras, roles: &[&str]) -> Option<String> {
+        let has = |role: &str| roles.contains(&role);
+        let (first, last) = (has("first_frame") || has("init"), has("last_frame"));
+        let references = roles.iter().any(|role| !matches!(*role, "first_frame" | "init" | "last_frame"));
+        let prompt = !base.prompt.trim().is_empty();
+        let tier = extras.resolution.as_deref().or(model.string_default("resolution"));
+        let extra = |key: &str| extras.extra.as_ref().and_then(|e| e.get(key));
+        // Veo: "This model does not support generating with only a last frame".
+        // Kling 4.5 and HappyWan take one alone; litegen's rows all ask for a
+        // first (`needs_first_frame`), so every promptImage array leads with it.
+        if last && !first {
+            return Some("a last frame needs a first frame".into());
+        }
+        if first && r.i2v == Shape::NoMode {
+            return Some("makes video from text and reference images; it takes no frame image".into());
+        }
+        if references && (if first { r.references_i2v } else { r.references_t2v }) == 0 {
+            return Some(format!(
+                "reference images go {}",
+                if first { "without a start frame (text-to-video)" } else { "with a start frame (image-to-video)" }
+            ));
+        }
+        if !first && r.t2v_needs_prompt && !prompt {
+            return Some("text-to-video needs a prompt (or attach a first_frame)".into());
+        }
+        match r.wire {
+            // "`promptText` is required except when image-to-video uses only
+            // frames"; Flash: "it may be omitted only for image-to-video
+            // without references".
+            "kling_4" | "kling_4_flash" if references && !prompt => Some("reference images need a prompt".into()),
+            // `hdr`: "Requires a 1080p or 4K ratio."
+            "kling_4" if extra("hdr") == Some(&Value::Bool(true)) && tier == Some("720p") => Some("`hdr` needs resolution 1080p or 4k".into()),
+            // "a last frame requires `promptText`".
+            "kling_4_5" if last && !prompt => Some("a last frame needs a prompt".into()),
+            // "A last keyframe and `multiPrompt` cannot be combined."
+            "klingO3_standard" | "klingO3_pro" | "klingO3_4k" if last && extra("providerSettings").is_some_and(|p| p.get("multiPrompt").is_some()) => {
+                Some("a last frame can't go with providerSettings.multiPrompt".into())
+            }
+            // "Requests with image references are capped at 720p."
+            "grok_imagine_1_5" if references && tier == Some("1080p") => Some("makes at most 720p with reference images".into()),
+            // `dynamicRange`: "Only 4K supports `hdr`."
+            "happywan_prime" if extra("dynamicRange").and_then(Value::as_str) == Some("hdr") && tier != Some("4k") => {
+                Some("`dynamicRange: hdr` needs resolution 4k".into())
+            }
+            // "Keyframes cannot use `3840:2160` or `4096:2160`."
+            "happywan_prime" if first && tier == Some("4k") && extras.aspect_ratio.as_deref() == Some("16:9") => {
+                Some("a frame takes no 16:9 at 4k: leave aspect_ratio out for the frame's own shape".into())
+            }
+            // "Prompts accept up to 2,048 UTF-8 bytes": the row counts characters.
+            "pixverse_v7" if base.prompt.len() > PIXVERSE_V7_PROMPT_BYTES => Some(format!(
+                "takes a prompt of at most {PIXVERSE_V7_PROMPT_BYTES} UTF-8 bytes; this one is {}",
+                base.prompt.len()
+            )),
+            _ => None,
         }
     }
 
     /// The endpoint and body of a resold model's request: image-to-video when
     /// a start frame comes, else text-to-video, each with only its own fields.
+    /// The preflight refused what the branch can't take ([`Self::refusal`]).
     fn resold_request(
         &self,
         r: &ResoldVideo,
@@ -392,7 +524,6 @@ impl RunwayProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<(&'static str, Value), ProviderError> {
-        use crate::providers::image::runway::runway_uri;
         let (mut first, mut last, mut references) = (None, None, Vec::new());
         for rf in &materialized.refs {
             let Some(uri) = runway_uri(&rf.form)? else { continue };
@@ -402,24 +533,8 @@ impl RunwayProvider {
                 _ => references.push(json!({ "uri": uri })),
             }
         }
-        // Veo: "This model does not support generating with only a last frame";
-        // every promptImage array here leads with its first frame.
-        if last.is_some() && first.is_none() {
-            return Err(ProviderError::InvalidRequest(format!("{}: a last frame needs a first frame", model.id)));
-        }
         let i2v = first.is_some();
-        let (shape, references_max, resolution_field) =
-            if i2v { (r.i2v, r.references_i2v, r.resolution_i2v) } else { (r.t2v, r.references_t2v, r.resolution_t2v) };
-        if !references.is_empty() && references_max == 0 {
-            return Err(ProviderError::InvalidRequest(format!(
-                "{}: reference images go {}",
-                model.id,
-                if i2v { "without a start frame (text-to-video)" } else { "with a start frame (image-to-video)" }
-            )));
-        }
-        if !i2v && r.t2v_needs_prompt && base.prompt.is_empty() {
-            return Err(ProviderError::InvalidRequest(format!("{}: text-to-video needs a prompt (or attach a first_frame)", model.id)));
-        }
+        let (shape, resolution_field) = if i2v { (r.i2v, r.resolution_i2v) } else { (r.t2v, r.resolution_t2v) };
 
         // `extra` first, so nothing below can be replaced by it.
         let mut body = json!({});
@@ -495,6 +610,17 @@ impl VideoProvider for RunwayProvider {
             .is_some_and(|c| !c.api_key.is_empty() || self.key_pool.is_some())
     }
 
+    /// What a model Runway resells can't take ([`Self::refusal`]), refused
+    /// before anything is quoted, reserved or sent; `generate` asks it first.
+    fn preflight(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &VideoExtras, roles: &[&str]) -> Result<(), ProviderError> {
+        let Some(Native::Resold(r)) = Self::resolve_model(&model.id) else { return Ok(()) };
+        if let Some(why) = Self::refusal(r, model, base, extras, roles) {
+            return Err(ProviderError::InvalidRequest(format!("{}: {why}", model.id)));
+        }
+        let shape = if roles.iter().any(|role| matches!(*role, "first_frame" | "init")) { r.i2v } else { r.t2v };
+        Self::resold_ratio(r, shape, model, extras).map(|_| ())
+    }
+
     /// Submit a task: `POST {api_base}/text_to_video` (or `/image_to_video`
     /// when an init image is supplied), with `X-Runway-Version: 2024-11-06`.
     ///
@@ -508,71 +634,21 @@ impl VideoProvider for RunwayProvider {
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
         let api_key = self.api_key()?;
+        // The quote asked the same before anything was reserved.
+        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        self.preflight(model, base, extras, &roles)?;
         let (endpoint, body) = match Self::resolve_model(&model.id) {
             Some(Native::Gen4(model_name)) => self.gen4_request(model_name, model, base, extras, materialized)?,
             Some(Native::Resold(r)) => self.resold_request(r, model, base, extras, materialized)?,
             None => return Err(ProviderError::ModelNotSupported { model: model.id.clone(), provider: "runway".into() }),
         };
-        let url = format!("{}/{}", self.api_base(), endpoint);
-
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .post(&url)
-                .authorized(&self.auth, &api_key)?
-                .header("X-Runway-Version", "2024-11-06")
-                .header("Content-Type", "application/json")
-                .json(&body),
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: format!("Runway request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            // Only a connection that never opened is safe to retry: a request
-            // that timed out may have been accepted and billed.
-            retryable: e.is_connect(),
-        })?;
-
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let resp_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let err = resp_json["message"]
-                .as_str()
-                .or_else(|| resp_json["error"].as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| text.chars().take(200).collect());
-            if let Some(e) = crate::providers::rate_limited("runway", status, retry_after, &format!("Runway API error: {err}"), Some(&resp_json)) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message: format!("Runway API error: {err}"),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(resp_json),
-                // Turned away, not run: "429 | If the client makes too many requests … | Yes".
-                // @see <https://docs.dev.runwayml.com/errors/errors.md>
-                retryable: status.as_u16() == 429 || status.is_server_error(),
-            });
-        }
-        let resp_json: Value = serde_json::from_str(&text).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to parse Runway response: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: false,
-        })?;
-
-        let job_id = resp_json["id"]
-            .as_str()
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "Runway response missing id".to_string(),
-                status_code: None,
-                provider_error: Some(resp_json.clone()),
-                retryable: false,
-            })?
-            .to_string();
-
+        let request = self
+            .client
+            .post(format!("{}/{endpoint}", self.api_base()))
+            .authorized(&self.auth, &api_key)?
+            .header("X-Runway-Version", RUNWAY_VERSION)
+            .json(&body);
+        let job_id = submit_task(request).await?;
         Ok(VideoGenerationHandle {
             provider_job_id: job_id,
             provider: "runway".to_string(),
@@ -594,7 +670,7 @@ impl VideoProvider for RunwayProvider {
             self.client
                 .get(format!("{}/tasks/{}", self.api_base(), handle.provider_job_id))
                 .authorized(&self.auth, &api_key)?
-                .header("X-Runway-Version", "2024-11-06"),
+                .header("X-Runway-Version", RUNWAY_VERSION),
         )
         .send()
         .await
@@ -667,59 +743,14 @@ impl VideoProvider for RunwayProvider {
         ))
     }
 
-    /// Cancel a task that has not finished (`DELETE {api_base}/tasks/{id}`).
-    /// The same call DELETES a finished task — refunding nothing and dropping
-    /// its output — so the task's status is read first and a finished one is
-    /// left alone.
-    ///
-    /// @see <https://docs.dev.runwayml.com/openapi.json> — `DELETE /v1/tasks/{id}`, "Cancel or delete
-    /// a task": "Tasks that are running, pending, or throttled can be canceled by invoking this
-    /// method. Invoking this method for other tasks will delete them." 204 on success; 404 for a
-    /// task already deleted or aborted.
+    /// Cancel a task that has not finished ([`cancel_task`]).
     async fn cancel(&self, handle: &VideoGenerationHandle) -> Result<CancelOutcome, ProviderError> {
         let api_key = self.api_key()?;
-        let url = format!("{}/tasks/{}", self.api_base(), handle.provider_job_id);
-        let failed = |e: reqwest::Error| ProviderError::RequestFailed {
-            message: format!("runway cancel failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
+        let task = |method: reqwest::Method| -> Result<reqwest::RequestBuilder, ProviderError> {
+            let builder = self.client.request(method, format!("{}/tasks/{}", self.api_base(), handle.provider_job_id));
+            Ok(builder.authorized(&self.auth, &api_key)?.header("X-Runway-Version", RUNWAY_VERSION))
         };
-        let task = crate::providers::inject_trace_headers(
-            self.client
-                .get(&url)
-                .authorized(&self.auth, &api_key)?
-                .header("X-Runway-Version", "2024-11-06"),
-        )
-        .send()
-        .await
-        .map_err(failed)?;
-        if task.status().as_u16() == 404 {
-            return Ok(CancelOutcome::NotFound);
-        }
-        let task: Value = task.json().await.unwrap_or(Value::Null);
-        if matches!(task["status"].as_str(), Some("SUCCEEDED" | "FAILED" | "CANCELLED")) {
-            return Ok(CancelOutcome::AlreadyFinished);
-        }
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .delete(&url)
-                .authorized(&self.auth, &api_key)?
-                .header("X-Runway-Version", "2024-11-06"),
-        )
-        .send()
-        .await
-        .map_err(failed)?;
-        match resp.status().as_u16() {
-            200..=299 => Ok(CancelOutcome::Requested),
-            404 => Ok(CancelOutcome::NotFound),
-            code => Err(ProviderError::RequestFailed {
-                message: format!("runway cancel answered {code}"),
-                status_code: Some(code),
-                provider_error: resp.json().await.ok(),
-                retryable: code >= 500,
-            }),
-        }
+        cancel_task(task(reqwest::Method::GET)?, task(reqwest::Method::DELETE)?).await
     }
 
     async fn health_check(&self) -> HealthCheckResult {
@@ -1197,8 +1228,10 @@ mod tests {
     /// Every aspect × resolution a resold row offers reaches Runway in a shape
     /// its branch takes, in both modes: a `ratio` that is the aspect itself,
     /// `auto_<tier>`, or a size of that aspect (within 4.5%) larger at each
-    /// higher tier; a `resolution` field only as one of the row's tiers.
-    /// Driven through `generate()` against a server that refuses every submit.
+    /// higher tier; a `resolution` field only as one of the row's tiers. On a
+    /// row whose frame sets the shape, an image-to-video size says the tier
+    /// only. Driven through `generate()` against a server that refuses every
+    /// submit.
     #[tokio::test]
     async fn every_aspect_and_resolution_a_resold_row_offers_reaches_runway_in_a_shape_it_takes() {
         let server = refusing_server().await;
@@ -1212,7 +1245,7 @@ mod tests {
             .filter(|m| m.media_type == crate::capabilities::MediaType::Video && !m.id.starts_with("runway/gen4"))
             .cloned()
             .collect();
-        assert_eq!(rows.len(), 25);
+        assert_eq!(rows.len(), 32);
         let mut checked = 0;
         for m in &rows {
             let aspects: Vec<Option<String>> = match m.params.get("aspect_ratio") {
@@ -1223,10 +1256,19 @@ mod tests {
                 Some(crate::capabilities::schema::ParamSpec::String(s)) => s.enum_values.iter().cloned().map(Some).collect(),
                 _ => vec![None],
             };
+            let frame_shapes = matches!(m.params.get("aspect_ratio"), Some(crate::capabilities::schema::ParamSpec::AspectRatio(a)) if a.frames_set_shape.is_some());
             for (mode, materialized) in [("/text_to_video", empty_materialized()), ("/image_to_video", refs(&["first_frame"]))] {
+                // Muse Video 2 is on /v1/text_to_video only.
+                if mode == "/image_to_video" && !m.capabilities.image_to_video {
+                    continue;
+                }
                 for aspect in &aspects {
                     let mut last_pixels = 0.0;
                     for tier in &tiers {
+                        // HappyWan Prime: "Keyframes cannot use `3840:2160`".
+                        if m.id == "runway/happywan_prime" && mode == "/image_to_video" && (aspect.as_deref(), tier.as_deref()) == (Some("16:9"), Some("4k")) {
+                            continue;
+                        }
                         let before = server.received_requests().await.unwrap().len();
                         let extras = extras_with(aspect.as_deref(), tier.as_deref(), 5.0);
                         let err = provider.generate(m, &make_base("a lighthouse at dusk", &m.id), &extras, &materialized).await.unwrap_err();
@@ -1243,12 +1285,12 @@ mod tests {
                         if let Some(t) = ratio.strip_prefix("auto_") {
                             assert!(tier.as_deref().is_some_and(|tier| tier.eq_ignore_ascii_case(t)), "{} {mode} sent {ratio} for {tier:?}", m.id);
                         } else if aspect.as_deref() == Some(ratio) {
-                            // The aspect itself (hailuo3, grok_imagine_1_5).
+                            // The aspect itself (hailuo3, grok_imagine_1_5, pixverse_v7).
                         } else {
                             let aspect = aspect.as_deref().unwrap_or_else(|| panic!("{} sent ratio {ratio} with no aspect", m.id));
                             let f = |s: &str| s.split_once(':').map(|(a, b)| (a.parse::<f64>().unwrap(), b.parse::<f64>().unwrap())).unwrap();
                             let ((w, h), (a, b)) = (f(ratio), f(aspect));
-                            assert!(((w / h) / (a / b)).ln().abs() < 0.045, "{} {mode} {aspect} {tier:?} sent {ratio}", m.id);
+                            assert!((frame_shapes && mode == "/image_to_video") || ((w / h) / (a / b)).ln().abs() < 0.045, "{} {mode} {aspect} {tier:?} sent {ratio}", m.id);
                             assert!(w * h > last_pixels, "{} {mode} {aspect}: {tier:?} ({ratio}) is no larger than the tier below", m.id);
                             last_pixels = w * h;
                         }
@@ -1257,11 +1299,11 @@ mod tests {
                 }
             }
         }
-        assert!(checked > 300, "only {checked} cells checked");
+        assert!(checked > 450, "only {checked} cells checked");
     }
 
     /// A resold model gets exactly its own branch's fields, mode by mode.
-    /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-11-10)
+    /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23)
     #[tokio::test]
     async fn a_resold_model_sends_its_own_branchs_fields() {
         let server = refusing_server().await;
@@ -1303,7 +1345,8 @@ mod tests {
         let (path, body) = send("runway/hailuo3", extras_with(None, None, 5.0), refs(&["reference", "reference", "reference"]), None, None).await;
         assert_eq!(path, "/text_to_video");
         assert_eq!(body["references"].as_array().map(Vec::len), Some(3));
-        assert_eq!((body["ratio"].as_str(), body["resolution"].as_str()), (Some("16:9"), Some("768P")));
+        // `768p`: Runway deprecates its uppercase spelling ("Use \"768p\" instead.").
+        assert_eq!((body["ratio"].as_str(), body["resolution"].as_str()), (Some("16:9"), Some("768p")));
 
         // H3 Max: a resolution field, spelled as Runway's enum, and no ratio.
         let (_, body) = send("runway/h3_max", extras_with(None, Some("480P"), 5.0), refs(&["first_frame"]), None, None).await;
@@ -1315,15 +1358,25 @@ mod tests {
         let (_, body) = send("runway/happyhorse_1_0", extras_with(Some("4:3"), Some("1080p"), 5.0), refs(&["first_frame"]), None, None).await;
         assert_eq!((body.get("ratio"), body["resolution"].as_str()), (None, Some("1080p")));
 
-        // Seedance 2.0 image-to-video: no ratio unless asked; a tier alone is
-        // the default aspect at that tier.
+        // Seedance image-to-video: "the video keeps the frame's shape and `ratio`
+        // only sets the resolution tier", so the priced tier always goes.
         let (_, body) = send("runway/seedance2", extras_with(None, None, 5.0), refs(&["first_frame"]), None, None).await;
-        assert!(body.get("ratio").is_none(), "{body}");
+        assert_eq!(body["ratio"], "1280:720");
         let (_, body) = send("runway/seedance2", extras_with(None, Some("480p"), 5.0), refs(&["first_frame"]), None, None).await;
         assert_eq!(body["ratio"], "864:496");
-        // Wan 3.0 image-to-video: a tier alone is auto_<tier>.
+        let (_, body) = send("runway/seedance2_6", extras_with(None, Some("4k"), 5.0), refs(&["first_frame", "last_frame"]), None, None).await;
+        assert_eq!(body["ratio"], "3840:2160");
+        // Wan 3.0 image-to-video "must use `auto_480p`, `auto_720p`, or
+        // `auto_1080p`"; with nothing asked, the row's 720p, not Runway's 1080p.
+        let (_, body) = send("runway/wan3", extras_with(None, None, 5.0), refs(&["first_frame"]), None, None).await;
+        assert_eq!(body["ratio"], "auto_720p");
         let (_, body) = send("runway/wan3", extras_with(None, Some("1080p"), 5.0), refs(&["first_frame"]), None, None).await;
         assert_eq!(body["ratio"], "auto_1080p");
+        // Gemini Omni Flash image-to-video: always a size ("default `1280:720`").
+        let (_, body) = send("runway/gemini_omni_flash_1.2", extras_with(Some("9:16"), Some("360p"), 5.0), refs(&["first_frame"]), None, None).await;
+        assert_eq!(body["ratio"], "360:640");
+        let (_, body) = send("runway/gemini_omni_flash_1.2", extras_with(None, None, 5.0), refs(&["first_frame"]), None, None).await;
+        assert_eq!(body["ratio"], "1280:720");
 
         // Kling 3.0 Pro: its one size; audio only when asked; extra can't
         // replace owned fields.
@@ -1331,6 +1384,52 @@ mod tests {
         e.extra = Some(json!({ "cfgScale": 0.3, "ratio": "auto", "references": [], "promptImage": "x", "resolution": "4k", "audio": true, "duration": 99 }));
         let (_, body) = send("runway/kling3.0_pro", e, empty_materialized(), None, None).await;
         assert_eq!(body, json!({ "model": "kling3.0_pro", "promptText": "a lighthouse at dusk", "ratio": "1920:1080", "duration": 5, "cfgScale": 0.3 }));
+
+        // Kling 4.0 since 2026-12-01: 4K sizes, and `hdr` beside them.
+        let mut e = extras_with(Some("21:9"), Some("4k"), 5.0);
+        e.extra = Some(json!({ "hdr": true }));
+        let (_, body) = send("runway/kling_4", e, empty_materialized(), None, None).await;
+        assert_eq!(body, json!({ "model": "kling_4", "promptText": "a lighthouse at dusk", "ratio": "4396:1884", "duration": 5, "hdr": true }));
+
+        // Kling 4.5: the tier as a size from text, as auto_<tier> from frames.
+        let (_, body) = send("runway/kling_4_5", extras_with(Some("3:4"), Some("480p"), 45.0), empty_materialized(), None, None).await;
+        assert_eq!(body, json!({ "model": "kling_4_5", "promptText": "a lighthouse at dusk", "ratio": "560:752", "duration": 45 }));
+        let (_, body) = send("runway/kling_4_5", extras_with(None, None, 5.0), refs(&["first_frame", "last_frame"]), None, None).await;
+        assert_eq!(body["ratio"], "auto_1080p");
+        assert_eq!(body["promptImage"].as_array().map(Vec::len), Some(2));
+
+        // PixVerse V7: the aspect itself from text, none from a frame, the
+        // tier in `resolution` on both.
+        let mut e = extras_with(Some("2:3"), Some("2k"), 8.0);
+        e.audio = Some(false);
+        let (path, body) = send("runway/pixverse_v7", e, refs(&["reference"]), Some(9), None).await;
+        assert_eq!(path, "/text_to_video");
+        assert_eq!(body, json!({
+            "model": "pixverse_v7", "promptText": "a lighthouse at dusk", "ratio": "2:3", "resolution": "2k", "duration": 8, "audio": false, "seed": 9,
+            "references": [{ "uri": "https://example.com/reference0.png" }],
+        }));
+        let (path, body) = send("runway/pixverse_v7", extras_with(None, None, 5.0), refs(&["first_frame"]), None, None).await;
+        assert_eq!(path, "/image_to_video");
+        assert_eq!(body, json!({ "model": "pixverse_v7", "promptText": "a lighthouse at dusk", "promptImage": "https://example.com/first_frame0.png", "resolution": "720p", "duration": 5 }));
+
+        // HappyWan: a frame's own shape unless an aspect is asked, always at
+        // the priced tier; Prime's 4K and its HDR.
+        let (_, body) = send("runway/happywan", extras_with(None, None, 5.0), refs(&["first_frame"]), None, None).await;
+        assert_eq!(body["ratio"], "auto_1080p");
+        let (_, body) = send("runway/happywan", extras_with(Some("1:1"), Some("720p"), 5.0), refs(&["first_frame"]), None, None).await;
+        assert_eq!(body["ratio"], "960:960");
+        let mut e = extras_with(Some("4:3"), Some("4k"), 5.0);
+        e.extra = Some(json!({ "dynamicRange": "hdr" }));
+        let (_, body) = send("runway/happywan_prime", e, refs(&["first_frame"]), None, None).await;
+        assert_eq!((body["ratio"].as_str(), body["dynamicRange"].as_str()), (Some("3336:2502"), Some("hdr")));
+
+        // Muse Video 2: text and references only, one 720p tier.
+        let (path, body) = send("runway/muse_video_2", extras_with(Some("21:9"), None, 10.0), refs(&["reference"]), None, None).await;
+        assert_eq!(path, "/text_to_video");
+        assert_eq!(body, json!({
+            "model": "muse_video_2", "promptText": "a lighthouse at dusk", "ratio": "1680:720", "duration": 10,
+            "references": [{ "uri": "https://example.com/reference0.png" }],
+        }));
     }
 
     /// Requests a branch cannot take are refused before any call:
@@ -1338,20 +1437,48 @@ mod tests {
     ///   without a frame; Seedance with one);
     /// - a last frame without a first ("does not support generating with only
     ///   a last frame");
-    /// - a text-only request without the prompt text-to-video requires.
-    /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-11-10)
+    /// - a text-only request without the prompt text-to-video requires;
+    /// - Kling 4.0 and 4.0 Flash references without a prompt, Kling 4.0 HDR at
+    ///   720p, a Kling 4.5 last frame without a prompt, a Kling O3 last frame
+    ///   with `multiPrompt`;
+    /// - Grok Imagine references at 1080p; HappyWan Prime HDR below 4K, and a
+    ///   frame at 16:9 4K; a PixVerse prompt over 2,048 bytes.
+    ///
+    /// The preflight refuses each in the same words, so the quote does too.
+    /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23)
+    /// @see <https://docs.dev.runwayml.com/assets/inputs.md> (2026-12-23)
     #[tokio::test]
     async fn a_request_a_branch_cannot_take_is_refused_before_any_call() {
         let server = refusing_server().await;
         let provider = make_provider(&server.uri());
-        for (id, prompt, materialized) in [
-            ("runway/klingO3_pro", "x", refs(&["reference"])),
-            ("runway/seedance2", "x", refs(&["first_frame", "reference"])),
-            ("runway/veo3.1", "x", refs(&["last_frame"])),
-            ("runway/veo3.1", "", empty_materialized()),
+        let plain = || extras_with(None, None, 5.0);
+        let with = |aspect, tier, extra: Value| {
+            let mut e = extras_with(aspect, tier, 5.0);
+            e.extra = Some(extra);
+            e
+        };
+        let accents = "é".repeat(1025);
+        for (id, prompt, extras, roles) in [
+            ("runway/klingO3_pro", "x", plain(), &["reference"][..]),
+            ("runway/seedance2", "x", plain(), &["first_frame", "reference"][..]),
+            ("runway/veo3.1", "x", plain(), &["last_frame"][..]),
+            ("runway/veo3.1", "", plain(), &[][..]),
+            ("runway/kling_4", "", plain(), &["first_frame", "reference"][..]),
+            ("runway/kling_4_flash", "", plain(), &["first_frame", "reference"][..]),
+            ("runway/kling_4", "x", with(None, Some("720p"), json!({ "hdr": true })), &[][..]),
+            ("runway/kling_4_5", "", plain(), &["first_frame", "last_frame"][..]),
+            ("runway/klingO3_pro", "x", with(None, None, json!({ "providerSettings": { "multiPrompt": [] } })), &["first_frame", "last_frame"][..]),
+            ("runway/grok_imagine_1_5", "x", extras_with(None, Some("1080p"), 5.0), &["reference"][..]),
+            ("runway/happywan_prime", "x", with(None, None, json!({ "dynamicRange": "hdr" })), &[][..]),
+            ("runway/happywan_prime", "x", extras_with(Some("16:9"), Some("4k"), 5.0), &["first_frame"][..]),
+            ("runway/pixverse_v7", accents.as_str(), plain(), &[][..]),
+            ("runway/muse_video_2", "x", plain(), &["first_frame"][..]),
         ] {
-            let err = provider.generate(&ref_schema(id), &make_base(prompt, id), &extras_with(None, None, 5.0), &materialized).await.unwrap_err();
-            assert!(matches!(err, ProviderError::InvalidRequest(_)), "{id}: {err:?}");
+            let (schema, base) = (ref_schema(id), make_base(prompt, id));
+            let err = provider.generate(&schema, &base, &extras, &refs(roles)).await.unwrap_err();
+            let ProviderError::InvalidRequest(words) = &err else { panic!("{id} {roles:?}: {err:?}") };
+            let quoted = provider.preflight(&schema, &base, &extras, roles);
+            assert!(matches!(&quoted, Err(ProviderError::InvalidRequest(q)) if q == words), "{id} {roles:?}: {quoted:?} at the quote, {words} at submit");
         }
         assert!(server.received_requests().await.unwrap().is_empty(), "a refused request reached Runway");
     }

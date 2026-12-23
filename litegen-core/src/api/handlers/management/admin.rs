@@ -11,10 +11,10 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::Utc;
 
-use super::{audit, bad_request, ctx_of, internal, not_found, require_gateway_admin, store, DeletedResponse};
+use super::{audit, bad_request, ctx_of, err, internal, not_found, require_gateway_admin, store, DeletedResponse};
 use crate::api::middleware::{AppState, KeyContext};
 use crate::capabilities::schema::ModelSchema;
-use crate::management::runtime;
+use crate::management::{key_import, runtime};
 use crate::management::store::ManagementStore;
 use crate::management::types::*;
 use crate::shared::events::SharedEvent;
@@ -381,6 +381,157 @@ pub async fn put_provider(
     store_provider(&state, &ctx, store, &name, existing.as_ref(), &incoming.or(&previous), &settings).await
 }
 
+/// POST /v1/admin/providers/import-keys — Copy provider API keys from a file
+/// on the server's disk into its database, encrypted, without showing them.
+/// The file is a `.env` file, a YAML or JSON file of variables, or a
+/// litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
+/// whose key each is, with the region or api_base set beside them. Only files
+/// the operator listed in `provider_key_files` can be read. The answer names
+/// each provider, the variables used and a key's last four characters, never
+/// a key. Start with `dry_run` to see what would change.
+#[utoipa::path(
+    operation_id = "admin_import_provider_keys",
+    post,
+    path = "/v1/admin/providers/import-keys",
+    request_body = ImportProviderKeysRequest,
+    responses(
+        (status = 200, description = "What was imported, provider by provider. A provider's new key serves the next request.", body = ImportProviderKeysResponse),
+        (status = 400, description = "Nothing was imported. `key_file_required`: several files are listed, so name one. `key_file_unreadable`: a directory, over 1 MiB, or not text, JSON or YAML as its name says. `unknown_provider`, `unknown_provider_field`, `variable_not_found`: `providers` or `variables` names something that isn't there. `variable_not_importable`: `variables` names a setting of litegen's own. `secrets_key_missing`: litegen has no key to encrypt with.", body = ErrorResponse),
+        (status = 403, description = "`key_import_disabled`: the operator listed no file. `key_file_not_allowed`: not a file they listed. Also when the caller isn't the gateway's admin.", body = ErrorResponse),
+    ),
+    tag = "Gateway"
+)]
+pub async fn import_provider_keys(
+    State(state): State<Arc<AppState>>,
+    ctx: Option<Extension<KeyContext>>,
+    Json(body): Json<ImportProviderKeysRequest>,
+) -> Response {
+    let (ctx, store) = admin_or_return!(state, ctx);
+    match import_keys(&state, &ctx, store, body).await {
+        Ok(done) => (StatusCode::OK, Json(done)).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+async fn import_keys(
+    state: &AppState,
+    ctx: &KeyContext,
+    store: &dyn ManagementStore,
+    body: ImportProviderKeysRequest,
+) -> Result<ImportProviderKeysResponse, Response> {
+    let refuse = |r: key_import::Refusal| err(r.status, r.code, &r.message);
+    if let Some(unknown) = body.providers.iter().flatten().find(|p| !runtime::known_provider(p)) {
+        return Err(bad_request("unknown_provider", &format!("litegen has no provider '{unknown}'. It has: {}", runtime::all_provider_names().join(", "))));
+    }
+    let (listed, wanted) = (state.router.config.provider_key_files.clone(), body.file.clone());
+    let keyed = state.secrets_key.is_some();
+    // The disk is read off the async threads.
+    let read = tokio::task::spawn_blocking(move || {
+        let path = key_import::allowed_file(&listed, wanted.as_deref())?;
+        // Said before the file is read, and after it is known to be allowed.
+        if !keyed {
+            return Err(key_import::Refusal {
+                status: StatusCode::BAD_REQUEST,
+                code: "secrets_key_missing",
+                message: "storing provider keys needs LITEGEN__SECRETS_KEY, which encrypts them: set it to the output of `openssl rand -base64 32`, keep a copy apart from the database, and restart litegen".into(),
+            });
+        }
+        key_import::read(&path).map(|file| (path, file))
+    });
+    let (path, file) = read.await.map_err(|e| internal(&e.to_string()))?.map_err(refuse)?;
+    let matched = key_import::match_providers(&file.variables, &body.variables).map_err(refuse)?;
+
+    let mut done = ImportProviderKeysResponse {
+        file: path.display().to_string(),
+        dry_run: body.dry_run,
+        data: Vec::new(),
+        unmatched: matched.unmatched,
+        other_variables: matched.other_variables,
+        unreadable_lines: file.unreadable_lines,
+        warnings: file.warnings,
+    };
+    let mut failed = None;
+    for (name, found) in matched.providers {
+        if body.providers.as_ref().is_some_and(|only| !only.contains(&name)) {
+            continue;
+        }
+        match import_key(state, ctx, store, &name, found, &body, &mut done.warnings).await {
+            Ok(outcome) => done.data.push(outcome),
+            Err(refused) => {
+                failed = Some(refused);
+                break;
+            }
+        }
+    }
+    // What went in is recorded even when a later provider's save failed.
+    let stored: Vec<&str> = done
+        .data
+        .iter()
+        .filter(|p| !body.dry_run && matches!(p.status, ProviderKeyImportStatus::Imported | ProviderKeyImportStatus::Replaced))
+        .map(|p| p.provider.as_str())
+        .collect();
+    if !stored.is_empty() {
+        audit(state, ctx, None, "provider.import_keys", "provider_key_file", &done.file, Some(serde_json::json!({ "providers": stored })));
+    }
+    match failed {
+        Some(refused) => Err(refused),
+        None => Ok(done),
+    }
+}
+
+/// Store what a key file has for provider `name`, unless that isn't enough,
+/// is stored already, or would replace another key without being told to.
+/// The file's keys replace the stored ones whole, so an old pool never goes
+/// on serving beside a new key; a region or api_base it doesn't set stays.
+async fn import_key(
+    state: &AppState,
+    ctx: &KeyContext,
+    store: &dyn ManagementStore,
+    name: &str,
+    found: key_import::Found,
+    asked: &ImportProviderKeysRequest,
+    warnings: &mut Vec<String>,
+) -> Result<ImportedProviderKey, Response> {
+    let outcome = |status, detail: Option<String>| ImportedProviderKey {
+        provider: name.to_string(),
+        status,
+        variables: found.variables.clone(),
+        key_hint: hint_of(&found.secrets),
+        detail,
+    };
+    if let Some(missing) = &found.missing {
+        return Ok(outcome(ProviderKeyImportStatus::Incomplete, Some(missing.clone())));
+    }
+    if check_sent(found.api_base.as_deref(), None).is_err() {
+        return Ok(outcome(ProviderKeyImportStatus::Incomplete, Some("the file's api_base for it is not an http(s) URL".into())));
+    }
+    let (existing, previous, stored) = opened_row(state, store, name).await?;
+    let settings = ProviderSettings {
+        api_base: found.api_base.clone().or_else(|| stored.api_base.clone()),
+        region: found.region.clone().or_else(|| stored.region.clone()),
+        ..stored.clone()
+    };
+    let status = if previous.is_empty() {
+        ProviderKeyImportStatus::Imported
+    } else if previous == found.secrets && settings == stored {
+        return Ok(outcome(ProviderKeyImportStatus::Unchanged, None));
+    } else if asked.overwrite {
+        ProviderKeyImportStatus::Replaced
+    } else {
+        let hint = hint_of(&previous).unwrap_or_default();
+        return Ok(outcome(ProviderKeyImportStatus::Kept, Some(format!("another key ({hint}) is stored: overwrite: true replaces it"))));
+    };
+    if settings.api_base.as_deref().is_some_and(|b| runtime::shown_api_base(b) != b) && !runtime::encrypts_credentials(&state.router.overrides().gateway) {
+        warnings.push(format!("{name}'s api_base has a user name or password in it, which the database keeps in plain text until the gateway setting encrypt_provider_credentials is on"));
+    }
+    if asked.dry_run {
+        return Ok(outcome(status, None));
+    }
+    let view = save_provider(state, ctx, store, name, existing.as_ref(), &found.secrets, &settings).await?;
+    let off = (!view.enabled).then(|| "stored, but the provider is switched off: set enabled to true to use it".to_string());
+    Ok(outcome(status, off))
+}
+
 /// PATCH /v1/admin/providers/{name} — Change some of a provider's runtime
 /// config and keep the rest. A field sent is set, `null` clears it (it
 /// falls back to env/YAML), and a field left out keeps its stored value.
@@ -547,28 +698,47 @@ async fn store_provider(
     secrets: &ProviderSecrets,
     settings: &ProviderSettings,
 ) -> Response {
+    match save_provider(state, ctx, store, name, existing, secrets, settings).await {
+        Ok(view) => (StatusCode::OK, Json(view)).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+/// The hint a provider's keys are shown by: the last four characters of the
+/// first there is.
+fn hint_of(secrets: &ProviderSecrets) -> Option<String> {
+    secrets.api_key.as_ref().or(secrets.api_keys.as_ref()).or(secrets.key_id.as_ref()).and_then(|s| runtime::key_hint(s))
+}
+
+/// [`store_provider`], with its view rather than its answer.
+async fn save_provider(
+    state: &AppState,
+    ctx: &KeyContext,
+    store: &dyn ManagementStore,
+    name: &str,
+    existing: Option<&StoredProviderConfig>,
+    secrets: &ProviderSecrets,
+    settings: &ProviderSettings,
+) -> Result<ProviderConfigView, Response> {
     let encrypt = runtime::encrypts_credentials(&state.router.overrides().gateway);
     let sealed = match runtime::seal_config(state.secrets_key.as_ref(), encrypt, secrets, settings) {
         Ok(s) => s,
         Err(runtime::SealError::KeyMissing) => {
-            return bad_request("secrets_key_missing", "storing provider secrets needs LITEGEN__SECRETS_KEY configured");
+            return Err(bad_request("secrets_key_missing", "storing provider secrets needs LITEGEN__SECRETS_KEY configured"));
         }
-        Err(runtime::SealError::Failed(e)) => return internal(&e),
+        Err(runtime::SealError::Failed(e)) => return Err(internal(&e)),
     };
-    let hint_source = secrets.api_key.clone().or_else(|| secrets.api_keys.clone()).or_else(|| secrets.key_id.clone());
     let now = Utc::now();
     let row = StoredProviderConfig {
         provider: name.to_string(),
         ciphertext: sealed.ciphertext,
         nonce: sealed.nonce,
-        display_hint: hint_source.as_deref().and_then(runtime::key_hint),
+        display_hint: hint_of(secrets),
         settings_json: sealed.settings_json,
         created_at: existing.map(|e| e.created_at).unwrap_or(now),
         updated_at: now,
     };
-    if let Err(e) = store.upsert_provider_config(&row).await {
-        return internal(&e.to_string());
-    }
+    store.upsert_provider_config(&row).await.map_err(|e| internal(&e.to_string()))?;
     // This replica may not have heard of a switch of the setting yet, and the
     // switch's own pass may have read the rows before this write: read the
     // stored setting after it, and store the row again if it changed.
@@ -582,14 +752,9 @@ async fn store_provider(
         Err(e) => tracing::warn!(provider = %name, error = %e, "could not read encrypt_provider_credentials after a provider save; its row stays as saved until the next save of the gateway settings"),
     }
     runtime::announce(state, SharedEvent::Reload).await;
-    if let Err(e) = runtime::apply_provider(state, store, name).await {
-        return internal(&e);
-    }
+    runtime::apply_provider(state, store, name).await.map_err(|e| internal(&e))?;
     audit(state, ctx, None, "provider.configure", "provider", name, audited_settings(settings));
-    match runtime::provider_view(state, store, name).await {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => internal(&e),
-    }
+    runtime::provider_view(state, store, name).await.map_err(|e| internal(&e))
 }
 
 /// DELETE /v1/admin/providers/{name} — Drop the runtime config; the provider

@@ -436,7 +436,6 @@
 .stage[data-focus]:not([data-focus='']) .wire[data-link='app'],
 .stage[data-focus='gateway']:not([data-focus='']) .wire,
 .stage[data-focus='openai'] .wire[data-link='openai'],
-.stage[data-focus='stability'] .wire[data-link='stability'],
 .stage[data-focus='replicate'] .wire[data-link='replicate'],
 .stage[data-focus='bfl'] .wire[data-link='bfl'],
 .stage[data-focus='ideogram'] .wire[data-link='ideogram'],

@@ -1,7 +1,7 @@
 ## 概述 › 模型列表
 | 模型名称 | model 参数值 | 支持能力 | 视频时长（秒） | 清晰度档位 | 画面宽高比（文生/全能） | 选型建议 |
 | Kling-Video-v4-flash | kling-video-v4-flash | 文生 / 图生（首帧）/ 全能视频生成（参考图、参考视频、主体输入） | 3 ~ 20 | 720p | 21:9、16:9、9:16、1:1；全能另支持 adaptive | 生成时长大幅度缩短，性价比高 |
-| Kling-Video-v4 | kling-video-v4 | 文生 / 图生（含首尾帧）/ 全能视频生成（参考图、参考视频、主体、音色混合输入） | 3 ~ 30 | 720p / 1080p | 21:9、16:9、9:16、1:1；全能另支持 adaptive | 新一代旗舰：单次最长 30 秒，支持 21:9 宽画幅，全能视频生成单任务最多组合 15 项参考素材 |
+| Kling-Video-v4 | kling-video-v4 | 文生 / 图生（含首尾帧）/ 全能视频生成（参考图、参考视频、主体、音色混合输入） | 3 ~ 30 | 720p / 1080p / 4K | 21:9、16:9、9:16、1:1；全能另支持 adaptive | 新一代旗舰：单次最长 30 秒，支持 21:9 宽画幅与 4K 输出，支持 HDR（需 1080p 或 4K），全能视频生成单任务最多组合 15 项参考素材 |
 | Kling-Video-V3 | kling-video-v3 | 文生 / 图生（含首尾帧、元素） | 3 ~ 15 | 720p / 1080p / 4K | 16:9、9:16、1:1 | 支持原生音频、多镜头、元素引用与 4K |
 | Kling-Video-V3-omni | kling-video-v3-omni | 全能视频生成（文/图/视频多模态输入、视频编辑） | 3 ~ 15 | 720p / 1080p / 4K | 16:9、9:16、1:1 | 需要参考视频、视频编辑等多模态混合输入场景 |
 | Kling-Video-V3-turbo | kling-video-v3-turbo | 文生 / 图生 | 3 ~ 15 | 720p / 1080p | 16:9、9:16、1:1 | V3 快速版，生成更快、成本更低，适合批量生成；参数精简（无音频、多镜头） |
@@ -21,7 +21,8 @@ POST https://tokenhub.tencentmaas.com/v1/wand/kling/text-to-video
 | settings | 否 | object | 输出配置，子字段见下表（各模型支持的字段不同）。 |
 | options | 否 | object | 通用配置，子字段见下表。 |
 | 子字段 | 适用模型 | 描述 |
-| resolution | 全部 | 清晰度。v4-flash：720p；v3：720p / 1080p / 4k；其余：720p / 1080p。默认值：v4 为 1080p，其余为 720p。 |
+| resolution | 全部 | 清晰度。v4-flash：720p；v4 / v3：720p / 1080p / 4k；其余：720p / 1080p。默认值：v4 为 1080p，其余为 720p。 |
+| dynamic_range | 仅 v4 | 动态范围。枚举：sdr（默认）/ hdr。仅当 resolution 为 1080p 或 4k 时支持 hdr。输出动态范围由本参数控制，仅在 prompt 中描述“HDR”不会启用。 |
 | aspect_ratio | 全部 | 画面宽高比。枚举：16:9 / 9:16 / 1:1（v4 /v4-flash 另支持 21:9）。 |
 | duration | 全部 | 时长（秒）。v4-flash：3~20 整数；v4：3~30 整数；V3 / V3 Turbo：3~15 整数；V2.6 / V2.5 Turbo：5 / 10。未指定时若 prompt 中含明确时长要求则按 prompt 识别结果取值；v4 / v4-flash 均未识别到时默认 10 秒，其余模型默认 5 秒。 |
 | multi_shot | 仅 V3 | 是否生成多镜头视频，默认 true；设为 false 时多镜头提示词不产生多镜头输出。 |
@@ -59,7 +60,8 @@ POST https://tokenhub.tencentmaas.com/v1/wand/kling/image-to-video
 | voice_id | 条件必选 | string | 音色 ID，type=voice 时必选。由「音色管理」创建后查询获得，也可使用系统预置音色。 |
 | id | 条件必选 | string | 素材索引 ID，type=voice 时必选；同一任务内不得重复，在 prompt 中以 @id 形式引用该音色。 |
 | 子字段 | 适用模型 | 描述 |
-| resolution | 全部 | 清晰度。v4-flash：720p；V3：720p / 1080p / 4k；其余：720p / 1080p。「默认值：v4 为 1080p，其余为 720p。」注意：V2.6 使用首尾帧生成时仅支持 720p、audio=native 时仅支持 1080p；V2.5 Turbo 使用首尾帧生成时仅支持 1080p。 |
+| resolution | 全部 | 清晰度。v4-flash：720p；v4 / V3：720p / 1080p / 4k；其余：720p / 1080p。「默认值：v4 为 1080p，其余为 720p。」注意：V2.6 使用首尾帧生成时仅支持 720p、audio=native 时仅支持 1080p；V2.5 Turbo 使用首尾帧生成时仅支持 1080p。 |
+| dynamic_range | 仅 v4 | 动态范围。枚举：sdr（默认）/ hdr。仅当 resolution 为 1080p 或 4k 时支持 hdr。输出动态范围由本参数控制，仅在 prompt 中描述“HDR”不会启用。 |
 | duration | 全部 | 时长（秒）。v4-flash：3~20 整数；v4：3~30 整数；V3 / V3 Turbo：3~15 整数；V2.6 / V2.5 Turbo：5 / 10。未指定时若 prompt 中含明确时长要求则按 prompt 识别结果取值；v4 / v4-flash 均未识别到时默认 10 秒，其余模型默认 5 秒。 |
 | multi_shot | 仅 V3 | 是否生成多镜头视频，默认 true。 |
 | audio | 仅 V3 / V2.6 | 音频。枚举：native / off（默认 off）。注意：V2.6 图生视频在 audio=native 时仅支持 1080p。 |
@@ -81,7 +83,8 @@ POST https://tokenhub.tencentmaas.com/v1/wand/kling/omni-video
 | voice_id | 条件必选 | string | 音色 ID，type=voice 时必选。由「音色管理」创建后查询获得，也可使用系统预置音色。 |
 | id | 条件必选 | string | 素材索引 ID，type=voice 时必选；同一任务内不得重复，在 prompt 中以 @id 形式引用该音色。 |
 | 子字段 | 必选 | 描述 |
-| resolution | 否 | 清晰度。v4-flash：720p；v4 / V3 Omni：720p / 1080p；O1：720p / 1080p。V3 Omni 另支持 4k，v4 暂不支持 4k。默认值：v4 为 1080p，V3 Omni / O1 为 720p。 |
+| resolution | 否 | 清晰度。v4-flash：720p；v4 / V3 Omni：720p / 1080p / 4k；O1：720p / 1080p。默认值：v4 为 1080p，V3 Omni / O1 为 720p。 |
+| dynamic_range | 否 | 动态范围。仅 kling-video-v4 支持（Kling 4.0 能力），枚举：sdr（默认）/ hdr。仅当 resolution 为 1080p 或 4k 时支持 hdr。输出动态范围由本参数控制，仅在 prompt 中描述“HDR”不会启用。 |
 | aspect_ratio | 条件必选 | 画面宽高比。v4 / v4-flash：21:9 / 16:9 / 9:16 / 1:1 / adaptive，默认 adaptive；V3 Omni / O1：16:9 / 9:16 / 1:1，默认 16:9。V3 Omni / O1 在无首帧且无参考视频时必填。 |
 | duration | 否 | 时长（秒）。v4-flash：3~20；v4：3~30；V3 Omni：3~15；O1：3~10（O1 仅用首帧且无其他参考时仅支持 5 / 10）。v4 / v4-flash 未指定且未传入 base_video 时默认 10 秒（传入 base_video 时取其时长四舍五入）；其余模型默认值：5。 |
 | multi_shot | 否 | 仅 V3 Omni。是否生成多镜头视频，默认 true。 |

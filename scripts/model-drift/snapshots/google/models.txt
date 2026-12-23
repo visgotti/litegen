@@ -3,5 +3,6 @@ gemini-3-pro-image
 gemini-3.1-flash-image
 gemini-3.1-flash-lite-image
 gemini-nano-banana-2.1
-gemini-omni-1.1-flash
+gemini-nano-banana-3
 gemini-omni-1.2-flash
+genie-4

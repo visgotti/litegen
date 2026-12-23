@@ -775,9 +775,9 @@
   }
 }
 
-## fal-ai/recraft/v4/text-to-vector — active text-to-image
+## recraft/v4.1/flash/text-to-image — active text-to-image (spec written for fal-ai/recraft/v4.1/flash/text-to-image)
 {
-  "POST /fal-ai/recraft/v4/text-to-vector (application/json)": {
+  "POST /fal-ai/recraft/v4.1/flash/text-to-image (application/json)": {
     "properties": {
       "background_color": {
         "anyOf": [

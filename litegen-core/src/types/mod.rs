@@ -259,9 +259,17 @@ pub enum ImageBackground {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ReferenceImage {
+    /// Where the image comes from. `generation`: a stored litegen image, by its
+    /// generation id; this is how to edit or animate one litegen just made.
+    /// `url`: a public http(s) URL. `base64`: the image itself. `blob`: a part
+    /// of a multipart request.
     #[serde(rename = "type")]
     pub kind: RefImageKind,
+    /// The generation id, URL, base64 data or part name that `type` says it is.
     pub value: String,
+    /// What the model uses the image for, such as `init` (the image to edit),
+    /// `mask` or `first_frame`: one of the model's `ref_inputs.roles`. Left
+    /// out, the model's default role.
     #[serde(default)]
     pub role: Option<String>,
     /// Seconds from the start of the clip, on a `keyframe` reference (3D doc

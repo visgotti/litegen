@@ -143,32 +143,24 @@ impl OpenAiProvider {
         }
     }
 
-    /// GPT Image 2.5 output-token cost of `quality` relative to `medium`, the
-    /// quality the catalog's base cost is priced at.
+    /// The output tokens of a GPT Image 2.5 or 2.6 image at `quality`, relative
+    /// to `medium`, the quality the catalog's base cost is priced at.
     ///
-    /// OpenAI's token calculator (the guide's "Calculating costs" section) puts
-    /// a 1024x1024 `gpt-image-2.5` image at 196 / 439 / 1,756 / 3,122 / 7,024
-    /// output tokens for low / medium / high / xhigh / max. `max` is 16x
-    /// `medium`, so the flat GPT Image factors (high 2x, anything unknown 1x)
-    /// would bill a `max` image at a sixteenth of its cost. `auto` depends on
-    /// the generated image, so it stays at the medium anchor.
-    ///
-    /// The calculator is a client-rendered component, so the counts are not
-    /// page text: they come from its script's grid (`low:16, medium:24,
-    /// high:48, xhigh:64, max:96` for "gpt-image-2.5") and formula, re-derived
-    /// 2026-11-09.
-    /// @see <https://developers.openai.com/api/docs/guides/image-generation#calculating-costs>
-    /// @see <https://developers.openai.com/_astro/GptImageTokenCalculator.react.Ul9pMTwf.js>
-    fn gpt_image_2_5_quality_factor(quality: &str) -> f64 {
-        const MEDIUM_TOKENS: f64 = 439.0;
+    /// The guide's "Calculating costs" table at 1024 × 1024, for low / medium /
+    /// high / xhigh / max: 196 / 439 / 1,756 / 3,122 / 7,024 tokens for
+    /// GPT-Image-2.5 and 824 / 1,449 / 1,756 / 3,122 / 7,024 for GPT-Image-2.6.
+    /// `auto` "depends on the generated image", so it stays at the medium anchor.
+    /// @see <https://developers.openai.com/api/docs/guides/image-generation.md> ("Calculating costs", 2026-12-23)
+    fn token_quality_factor(model: &str, quality: &str) -> f64 {
+        let (low, medium) = if model.starts_with("gpt-image-2.6") { (824.0, 1_449.0) } else { (196.0, 439.0) };
         let tokens = match quality {
-            "low" => 196.0,
+            "low" => low,
             "high" => 1_756.0,
             "xhigh" => 3_122.0,
             "max" => 7_024.0,
-            _ => MEDIUM_TOKENS,
+            _ => medium,
         };
-        tokens / MEDIUM_TOKENS
+        tokens / medium
     }
 
     /// GPT Image 2's price by quality, relative to the medium image the
@@ -298,11 +290,11 @@ impl OpenAiProvider {
         if let Some(q) = extras.quality.as_deref() {
             form = form.text("quality", q.to_string());
         }
-        // `extra` adds the endpoint's own fields; it cannot replace one litegen
-        // sets, and `moderation` — which only the generations body and the
-        // JSON edit body take — is not a multipart edit field.
-        // @see <https://developers.openai.com/api/reference/resources/images/methods/edit>
-        for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k) || k == "moderation") {
+        // `extra` adds the endpoint's own fields (`moderation` too, a multipart
+        // edit field since 2026-12: "Controls content filtering for GPT Image
+        // edits."); it cannot replace one litegen sets.
+        // @see <https://raw.githubusercontent.com/openai/openai-openapi/main/openapi.json> — `CreateImageEditRequest` (2026-12-23)
+        for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)) {
             let s = match v {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
@@ -573,8 +565,8 @@ impl ImageProvider for OpenAiProvider {
             .and_then(|(w, h)| Some(w.parse::<f64>().ok()? * h.parse::<f64>().ok()?))
             .unwrap_or(1024.0 * 1024.0);
         let size_factor = (pixels / (1024.0 * 1024.0)).max(1.0);
-        let quality_factor = if model_name.starts_with("gpt-image-2.5") {
-            Self::gpt_image_2_5_quality_factor(quality)
+        let quality_factor = if ["gpt-image-2.5", "gpt-image-2.6"].iter().any(|family| model_name.starts_with(family)) {
+            Self::token_quality_factor(&model_name, quality)
         } else {
             Self::gpt_image_2_quality_factor(quality)
         };
@@ -926,34 +918,22 @@ mod tests {
             .base_cost_usd
     }
 
-    /// GPT Image 2.5 adds `xhigh` and `max`, and its output tokens per quality
-    /// are not GPT Image 2's. OpenAI's token calculator (the guide's
-    /// "Calculating costs" component, "gpt-image-2.5" at 1024x1024): low 196,
-    /// medium 439, high 1,756, xhigh 3,122, max 7,024 output tokens. The flat
-    /// factors billed `max`, which they did not know, at the medium price: a
-    /// sixteenth of its cost.
-    /// @see <https://developers.openai.com/api/docs/guides/image-generation#calculating-costs> (2026-11-09)
-    /// @see <https://developers.openai.com/_astro/GptImageTokenCalculator.react.Ul9pMTwf.js> (the grid and formula)
+    /// GPT Image 2.5 and 2.6 add `xhigh` and `max`, and their output tokens per
+    /// quality are neither GPT Image 2's nor each other's: the guide's
+    /// "Calculating costs" table at 1024 × 1024. The flat factors billed `max`,
+    /// which they did not know, at the medium price.
+    /// @see <https://developers.openai.com/api/docs/guides/image-generation.md> ("Calculating costs", 2026-12-23)
     #[tokio::test]
-    async fn gpt_image_2_5_estimate_scales_with_the_documented_quality_tokens() {
+    async fn gpt_image_2_5_and_2_6_estimates_scale_with_the_published_quality_tokens() {
         let provider = OpenAiProvider::new();
-        for id in [
-            "openai/gpt-image-2.5-sunburst",
-            "openai/gpt-image-2.5-flare",
-        ] {
-            let medium = estimated_cost(&provider, id, "medium").await;
-            for (quality, tokens) in [
-                ("low", 196.0),
-                ("high", 1_756.0),
-                ("xhigh", 3_122.0),
-                ("max", 7_024.0),
-            ] {
-                let got = estimated_cost(&provider, id, quality).await;
-                let want = medium * tokens / 439.0;
-                assert!(
-                    (got - want).abs() < 1e-9,
-                    "{id} {quality}: estimated {got}, OpenAI's calculator implies {want}"
-                );
+        for (family, tokens) in [("2.5", [196.0, 439.0, 1_756.0, 3_122.0, 7_024.0]), ("2.6", [824.0, 1_449.0, 1_756.0, 3_122.0, 7_024.0])] {
+            for id in [format!("openai/gpt-image-{family}-sunburst"), format!("openai/gpt-image-{family}-flare")] {
+                let medium = estimated_cost(&provider, &id, "medium").await;
+                for (quality, tokens_at) in ["low", "medium", "high", "xhigh", "max"].into_iter().zip(tokens) {
+                    let got = estimated_cost(&provider, &id, quality).await;
+                    let want = medium * tokens_at / tokens[1];
+                    assert!((got - want).abs() < 1e-9, "{id} {quality}: estimated {got}, OpenAI's table implies {want}");
+                }
             }
         }
     }
@@ -1214,17 +1194,20 @@ mod tests {
             "{body}"
         );
 
-        // The multipart edit path: one part each, and no `moderation`, which
-        // the edits endpoint does not take (W12).
+        // The multipart edit path: one part each, `moderation` too, which the
+        // edits endpoint takes since 2026-12 ("Controls content filtering for
+        // GPT Image edits").
+        // @see <https://raw.githubusercontent.com/openai/openai-openapi/main/openapi.json> (CreateImageEditRequest.moderation, 2026-12-23)
         let server = MockServer::start().await;
         answered(&server, "/v1/images/edits").await;
         let p = make_provider_with_base(&format!("{}/v1/images/generations", server.uri()));
         extras.extra = Some(json!({ "model": "gpt-image-2.5-sunburst", "n": 8, "moderation": "low", "user": "u1" }));
         p.generate(&schema, &base, &extras, &edit_refs()).await.unwrap();
         let form = String::from_utf8_lossy(&server.received_requests().await.unwrap()[0].body).to_string();
-        for (part, count) in [("model", 1), ("n", 1), ("moderation", 0), ("user", 1)] {
-            assert_eq!(form.matches(&format!("name=\"{part}\"")).count(), count, "{part}: {form}");
+        for part in ["model", "n", "moderation", "user"] {
+            assert_eq!(form.matches(&format!("name=\"{part}\"")).count(), 1, "{part}: {form}");
         }
+        assert!(form.contains("name=\"moderation\"\r\n\r\nlow\r\n"), "{form}");
         assert!(form.contains("gpt-image-2\r\n") && !form.contains("gpt-image-2.5-sunburst"), "{form}");
     }
 

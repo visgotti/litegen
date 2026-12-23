@@ -12,8 +12,15 @@ models:
   # names. The answer is {seeds, finish_reasons, images: [base64]}; a
   # finish_reason that is not null ("Filter reason: prompt", "Filter reason:
   # output image", "Filter reason: input image", "Inference error") is a refusal.
-  # The same models are carried direct as stability/* (models/stability.yaml):
-  # these rows bill to the customer's AWS account.
+  # These rows bill to the customer's AWS account, and are the last Stability
+  # image models litegen carries: Stability AI retired its own API on 2026-12-10
+  # (tests/fixtures/retired-models.yaml), and Bedrock serves its own copies.
+  #
+  # All three are Legacy since 2026-11-09 and shut down on 2027-05-09, each:
+  # "**Legacy date:** November 9, 2026", "**EOL date:** May 9, 2027". AWS names
+  # no successor. "New customers can't use Legacy models and existing customers
+  # may lose access to Legacy models after 15 days of inactivity."
+  # @see https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.md (2026-12-23)
   # @see https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-stability-diffusion.md (2026-11-04)
   # @see https://aws.amazon.com/bedrock/pricing/ — "Stability AI model | Price per generated image"; the figures are
   #   AWS's metered unit map, https://b0.p.awsstatic.com/pricing/2.0/meteredUnitMaps/bedrockfoundationmodels/USD/current/bedrockfoundationmodels.json (2026-11-04)
@@ -21,14 +28,15 @@ models:
   # Stable Diffusion 3.5 Large: text-to-image, or image-to-image with
   # `mode: image-to-image` + `image` + `strength` ("image-to-image requires the
   # prompt, image, and strength parameters"; litegen sends 0.5 when none is
-  # asked, as for the direct stability/sd3.5 rows).
+  # asked).
   # @see https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-diffusion-3-5-large.md (2026-11-04)
   - id: bedrock/stability.sd3-5-large-v1:0
     provider: bedrock
     media_type: image
     display_name: Stable Diffusion 3.5 Large (Bedrock)
-    description: Stability AI's SD3.5 Large on Amazon Bedrock (us-west-2) — text-to-image and image-to-image, 1 MP.
+    description: "DEPRECATED: 2027-05-09, AWS shuts it down (new Bedrock customers can no longer use it). Stability AI's SD3.5 Large on Amazon Bedrock (us-west-2) — text-to-image and image-to-image, 1 MP."
     docs_url: https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-diffusion-3-5-large.html
+    retires_at: 2027-05-09
     # "Stable Diffusion 3.5 Large | Price per generated image": $0.08 (us-west-2).
     pricing: { base_cost_usd: 0.08 }
     capabilities: { text_to_image: true, image_to_image: true }
@@ -68,8 +76,9 @@ models:
     provider: bedrock
     media_type: image
     display_name: Stable Image Core (Bedrock)
-    description: Stability AI's Stable Image Core on Amazon Bedrock (us-west-2) — fast, affordable text-to-image.
+    description: "DEPRECATED: 2027-05-09, AWS shuts it down (new Bedrock customers can no longer use it). Stability AI's Stable Image Core on Amazon Bedrock (us-west-2) — fast, affordable text-to-image."
     docs_url: https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-diffusion-stable-image-core-text-image-request-response.html
+    retires_at: 2027-05-09
     # "Stable Image Core | Price per generated image": $0.04 (us-west-2).
     pricing: { base_cost_usd: 0.04 }
     capabilities: { text_to_image: true, image_to_image: false }
@@ -97,8 +106,9 @@ models:
     provider: bedrock
     media_type: image
     display_name: Stable Image Ultra (Bedrock)
-    description: Stability AI's Stable Image Ultra on Amazon Bedrock (us-west-2) — photorealistic text-to-image and image-to-image.
+    description: "DEPRECATED: 2027-05-09, AWS shuts it down (new Bedrock customers can no longer use it). Stability AI's Stable Image Ultra on Amazon Bedrock (us-west-2) — photorealistic text-to-image and image-to-image."
     docs_url: https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-diffusion-stable-ultra-text-image-request-response.html
+    retires_at: 2027-05-09
     # "Stable Image Ultra | Price per generated image": $0.14 (us-west-2).
     pricing: { base_cost_usd: 0.14 }
     capabilities: { text_to_image: true, image_to_image: true }

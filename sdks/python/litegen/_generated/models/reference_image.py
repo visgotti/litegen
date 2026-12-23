@@ -14,8 +14,10 @@ class ReferenceImage:
     """
     Attributes:
         type (RefImageKind):
-        value (str):
-        role (Union[None, Unset, str]):
+        value (str): The generation id, URL, base64 data or part name that `type` says it is.
+        role (Union[None, Unset, str]): What the model uses the image for, such as `init` (the image to edit),
+            `mask` or `first_frame`: one of the model's `ref_inputs.roles`. Left
+            out, the model's default role.
         time_s (Union[None, Unset, float]): Seconds from the start of the clip, on a `keyframe` reference (3D doc
             §5): the video shows this image at that time.
     """

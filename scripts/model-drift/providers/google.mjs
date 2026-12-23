@@ -1,136 +1,120 @@
-// Google (Gemini API) — the docs site's markdown twins (`<page>.md.txt`) plus
-// the API's public discovery document; the HTML pages are large and the
-// list-models API needs a key.
+// Google (Gemini API) — the docs site's markdown twins (`<page>.md`) plus the
+// API's public discovery document; the list-models API needs a key. The docs
+// live on aistudio.google.com/docs since 2026-11 (ai.google.dev/gemini-api/docs
+// redirects there), and since 2026-12 their tables are HTML (see `markdown`).
 //   models           the "Generative media models" table of the models overview
 //                    (every endpoint id in that section: the section is the scope,
-//                    so a new media family — e.g. `gemini-nano-banana-*` — cannot
-//                    slip past a name filter)
+//                    so a new media family — e.g. `genie-4` — cannot slip past a
+//                    name filter)
 //   veo              the Veo guide: model codes, the request-parameter table, the
 //                    request keys its REST samples send and the per-model limits
 //                    (it documents the `:predictLongRunning` surface we call)
 //   image-generation the generateContent image guide ("Nano Banana"): the
-//                    aspect-ratio × size tables (### Aspect ratios and image size,
-//                    up to the next ## heading), the reference-image limits table
-//                    and the request keys its REST samples send
+//                    aspect-ratio × size tables, the reference-image limits, the
+//                    `imageConfig.background` values, the upscale and hard-mask
+//                    rules and the request keys its REST samples send
 //   discovery        index: the v1beta discovery document — the methods our
 //                    adapters call (generateContent, predictLongRunning, predict)
 //                    and the request schemas they fill (GenerationConfig,
-//                    ImageConfig, ResponseFormatConfig.image, Part/Blob/FileData);
-//                    Veo's instances/parameters are untyped there (`any`), so the
-//                    veo guide stays the evidence for those
+//                    ImageConfig, ResponseFormatConfig.image, Part, ImageMetadata,
+//                    Blob/FileData); Veo's instances/parameters are untyped there
+//                    (`any`), so the veo guide stays the evidence for those
 //   imagen           the Imagen model card — the overview abbreviates the
 //                    family to `imagen-4.0-generate`, the card has real ids.
 //                    Imagen 4 is shut down (overview: "Imagen 4 (Shut down)");
 //                    when Google deletes the card this source 404s — drop it then
 //   lifecycle        index: the deprecations table rows for our models, so a
 //                    newly announced shutdown date shows up as a changed snapshot
-//   pages            index: image/video docs pages listed in llms.txt
+//   pages            index: image/video/world docs pages listed in llms.txt
 // Mapping mirrors litegen-core/src/providers/image/google.rs `resolve_model`
 // and video/google.rs `resolve_model` (strip `google/`; the id is the
-// `models/{id}:generateContent` / `:predictLongRunning` path segment). The
-// image adapter's Imagen `:predict` branch is unreachable for carried models
+// `models/{id}:generateContent` / `:predictLongRunning` path segment; the
+// upscale row is Nano Banana 3 with `imageConfig.task: UPSCALE`). The image
+// adapter's Imagen `:predict` branch is unreachable for carried models
 // (`resolve_model` never yields an `imagen-*` id).
 
 import { shutDownIds } from '../extract.mjs';
 
-const DOCS = 'https://ai.google.dev/gemini-api/docs';
+const DOCS = 'https://aistudio.google.com/docs';
 const DISCOVERY = 'https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta';
 
-// Image/video generation ids only — the deprecations page lists many text/audio LLMs.
-const MEDIA_ID = /^(?:gemini-[\w.-]*(?:image|nano-banana)[\w.-]*|gemini-omni[\w.-]*|imagen-[\w.-]+|veo-[\w.-]+)$/;
+// Image/video/world generation ids only — the deprecations page lists many text/audio LLMs.
+const MEDIA_ID = /^(?:gemini-[\w.-]*(?:image|nano-banana)[\w.-]*|gemini-omni[\w.-]*|imagen-[\w.-]+|veo-[\w.-]+|genie-[\w.-]+)$/;
+
+const TAG_ROW = /<tr\b[^>]*>([\s\S]*?)<\/tr>/g;
+const TAG_CELL = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/g;
+/** A tab's label: a short line of its own ("REST", "C#", "Veo 3 (Deprecated)"). */
+const TAB = /^[A-Za-z0-9][\w .+#()/-]{0,59}$/;
 
 /**
- * Google's docs moved to Markdoc (seen 2026-11-03): headings carry
- * `{% id="…" %}`, tables are `{% table %}` blocks of `* cell` items with `---`
- * between rows, cells hold `{% section %}` / `{% icon /%}` tags, and tabs are
- * `{% tab title=… %}`. This turns that back into plain markdown — pipe tables,
- * bare headings, a tab as a `####` heading — so the extractors read either.
+ * A docs page as plain markdown the extractors can read. As served since
+ * 2026-12: tables are HTML with markdown inside the cells (some are pipe
+ * tables), headings end in `{#id .class}`, a tab is its bare label on a line of
+ * its own above the block it titles, and a code sample's `# comment` starts its
+ * line. Gives pipe tables, bare headings, a tab as a `####` heading, and those
+ * comments indented so none reads as a heading.
  */
 export function markdown(md) {
-  const out = [];
   const lines = String(md).split('\n');
-  const tags = /\{%[^%]*%\}/g;
-  const cell = (c) => c.replace(tags, ' ').replace(/\s+/g, ' ').trim();
+  const out = [];
+  const cell = (c) => c.replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|');
+  const pipes = (r) => `| ${r.join(' | ')} |`;
+  let fence = null;
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
-    if (/^\s*\{%\s*table\b[^%]*%\}\s*$/.test(l)) {
-      const rows = [];
-      let row = [];
-      let indent = null;
-      for (i++; i < lines.length && !/^\s*\{%\s*\/table\s*%\}\s*$/.test(lines[i]); i++) {
-        const t = lines[i];
-        if (/^\s*---\s*$/.test(t)) {
-          if (row.length) rows.push(row);
-          row = [];
-          continue;
-        }
-        const item = t.match(/^(\s*)\*\s+(.*)$/);
-        // A cell starts at the table's own indent; a deeper bullet is the cell's content.
-        if (item && (indent === null || item[1].length <= indent)) {
-          indent ??= item[1].length;
-          row.push(item[2]);
-        } else if (t.trim() && row.length) {
-          row[row.length - 1] += ` ${t.trim()}`;
-        }
-      }
-      if (row.length) rows.push(row);
-      if (rows.length) {
-        const [head, ...body] = rows.map((r) => r.map(cell));
-        out.push(`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...body.map((r) => `| ${r.join(' | ')} |`));
-      }
-      continue;
+    const t = l.trim();
+    const ticks = t.match(/^`{3,}/)?.[0];
+    if (fence) {
+      if (t === ticks && ticks.length >= fence.length) fence = null;
+      out.push(l.startsWith('#') ? ` ${l}` : l);
+    } else if (ticks) {
+      fence = ticks;
+      out.push(l);
+    } else if (t === '<table>') {
+      const html = [];
+      while (++i < lines.length && lines[i].trim() !== '</table>') html.push(lines[i]);
+      const [head, ...body] = [...html.join('\n').matchAll(TAG_ROW)].map((r) => [...r[1].matchAll(TAG_CELL)].map((c) => cell(c[1])));
+      if (head) out.push(pipes(head), pipes(head.map(() => '---')), ...body.map(pipes));
+    } else if (/^#+ /.test(l)) {
+      out.push(l.replace(/\s*\{#[^}]*\}\s*$/, ''));
+    } else if (/^\|(?:\s*:?-+:?\s*\|)+$/.test(t)) {
+      out.push(pipes(cells(t).map(() => '---'))); // whatever its alignment marks
+    } else {
+      const next = lines.slice(i + 1).find((x) => x.trim())?.trim() ?? '';
+      const alone = !lines[i - 1]?.trim() && !lines[i + 1]?.trim();
+      out.push(alone && TAB.test(t) && /^(?:```|\||<table>$)/.test(next) ? `#### ${t}` : l);
     }
-    // `{% tab title=Veo 3.1 Preview %}` or `{% tab filename="sample.sh" label="REST" %}`.
-    const tab = l.match(/^\s*\{%\s*tab\b(.*?)%\}\s*$/);
-    if (tab) {
-      const attrs = tab[1];
-      const name = attrs.match(/\blabel="([^"]*)"/)?.[1] ?? attrs.match(/\btitle="([^"]*)"/)?.[1] ?? attrs.match(/\btitle=(.*?)\s*$/)?.[1];
-      if (name) out.push(`#### ${name.trim()}`);
-      continue;
-    }
-    if (/^\s*\{%.*%\}\s*$/.test(l)) continue; // a tag alone on its line
-    out.push(/^#+ /.test(l) ? l.replace(/\s*\{%[^%]*%\}\s*$/, '') : l);
   }
   return out.join('\n');
 }
 
-/**
- * Lines after the `from` heading line up to (not including) the `to` line
- * (default: the next heading at the same or higher level). `from` / `to` match
- * a trimmed line exactly (string) or by pattern (RegExp).
- */
-function section(md, from, to) {
+/** Lines under the `heading` line, up to the next heading at the same or a higher level. */
+function section(md, heading) {
   const lines = md.split('\n');
-  const is = (l, m) => (m instanceof RegExp ? m.test(l.trim()) : l.trim() === m);
-  const start = lines.findIndex((l) => is(l, from));
-  if (start < 0) throw new Error(`section "${from}" not found — the page was restructured`);
+  const is = (l) => (heading instanceof RegExp ? heading.test(l.trim()) : l.trim() === heading);
+  const start = lines.findIndex(is);
+  if (start < 0) throw new Error(`section "${heading}" not found — the page was restructured`);
   const level = lines[start].trim().match(/^#+/)[0].length;
-  const end = lines.findIndex((l, i) =>
-    i > start && (to ? is(l, to) : /^#+ /.test(l) && l.match(/^#+/)[0].length <= level),
-  );
-  if (to && end < 0) throw new Error(`section end "${to}" not found — the page was restructured`);
+  const end = lines.findIndex((l, i) => i > start && /^#+ /.test(l) && l.match(/^#+/)[0].length <= level);
   return lines.slice(start + 1, end < 0 ? undefined : end);
 }
 
-const cells = (row) => row.split('|').slice(1, -1).map((c) => c.trim());
+const cells = (row) => row.split(/(?<!\\)\|/).slice(1, -1).map((c) => c.trim());
 const backticked = (s) => [...s.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]);
 
 /** Ids in the "Model code" rows (`| Model code | **Gemini API** `a` `b` |`) of a section. */
 const modelCodes = (lines) => lines.filter((l) => /^\|\s*Model code\s*\|/.test(l)).flatMap(backticked);
 
 /**
- * The image-generation page's "Model selection" bullets — `**Nickname ([Model
- * name](…)) (`model-id`):**` — as `model-id — Nickname / Model name`. Its
- * tables are headed by those names only, so this is what ties them to an id.
+ * The image-generation page's "Model selection" bullets — `**Nickname**: The
+ * [Model name](…) model (`id`).`, wrapped over several lines — as `model-id —
+ * Nickname / Model name`. Its tables are headed by those names only, so this is
+ * what ties them to an id.
  */
 function modelSelection(md) {
   const text = section(md, '## Model selection').join(' ');
-  // `**Nickname ([Model name](…)) (`id`):**`, or since 2026-11
-  // `**Nickname**: The [Model name](…) model (`id`).`
-  const rows = [
-    ...[...text.matchAll(/\*\*([^*(]+?)\s*\(\[([^\]]+)\]\([^)]*\)\)\s*\(`([^`]+)`\):\*\*/g)],
-    ...[...text.matchAll(/\*\*([^*]+?)\*\*:\s*The\s+\[([^\]]+)\]\([^)]*\)\s+model\s+\(`([^`]+)`\)/g)],
-  ].map(([, nickname, name, id]) => `${id} — ${nickname.trim()} / ${name.trim()}`);
+  const rows = [...text.matchAll(/\*\*([^*]+?)\*\*:\s*The\s+\[([^\]]+)\]\([^)]*\)\s+model\s+\(`([^`]+)`\)/g)]
+    .map(([, nickname, name, id]) => `${id} — ${nickname.trim()} / ${name.trim()}`);
   if (rows.length === 0) throw new Error('"## Model selection" lists no `model-id` bullets — the page was restructured');
   return rows.join('\n');
 }
@@ -151,13 +135,36 @@ function tablesWithHeadings(lines) {
   return out.join('\n').trim() + '\n';
 }
 
-/** JSON keys the page's REST samples send (sorted, unique): a new or renamed request field changes this list. */
+/** A section's first list, each bullet on one line however it wraps; `label` is a line the list must follow. */
+function bullets(lines, label) {
+  const start = label ? lines.findIndex((l) => l.trim() === label) + 1 : 0;
+  if (label && start === 0) throw new Error(`"${label}" not found — the page was restructured`);
+  const out = [];
+  for (const l of lines.slice(start)) {
+    if (/^\* /.test(l)) out.push(l.trim());
+    else if (/^\s+\S/.test(l) && out.length) out[out.length - 1] += ` ${l.trim()}`;
+    else if (l.trim() && (out.length || label)) break;
+  }
+  if (out.length === 0) throw new Error(`no list ${label ? `after "${label}"` : 'in the section'} — the page was restructured`);
+  return out.join('\n') + '\n';
+}
+
+/**
+ * Keys the page's REST samples send (sorted, unique): a new or renamed request
+ * field changes this list. A sample is JSON in a curl body, or a jq program,
+ * which writes its keys bare (`imageMetadata: {referenceType: "MASK"}`).
+ */
 function restKeys(md) {
   const keys = new Set();
   let inRest = false;
+  let inCode = false;
   for (const l of md.split('\n')) {
     if (/^#+ /.test(l)) inRest = /^#+ REST\s*$/.test(l);
-    else if (inRest) for (const m of l.matchAll(/\\?"([A-Za-z_]\w*)\\?"\s*:/g)) keys.add(m[1]);
+    else if (/^\s*```/.test(l)) inCode = !inCode;
+    else if (inRest && inCode) {
+      for (const m of l.matchAll(/\\?"([A-Za-z_]\w*)\\?"\s*:/g)) keys.add(m[1]);
+      for (const m of l.replace(/"(?:[^"\\]|\\.)*"/g, '""').matchAll(/(?:^|[{,])\s*([A-Za-z_]\w*):(?=\s)/g)) keys.add(m[1]);
+    }
   }
   if (keys.size === 0) throw new Error('no REST samples found — the page was restructured');
   return [...keys].sort().join('\n') + '\n';
@@ -172,13 +179,15 @@ const LISTED = [...CALLED, 'predict'];
 
 // Request schemas the adapters fill → the properties to keep (null: all).
 // `prose: true` keeps descriptions where they carry the allowed values
-// (ImageConfig's aspectRatio / imageSize are plain strings).
+// (ImageConfig's aspectRatio / imageSize are plain strings) or the rule
+// (ImageMetadata: one base image, a mask of its size).
 const SCHEMAS = {
   GenerateContentRequest: { keep: ['contents', 'generationConfig'] },
   Content: { keep: ['parts'] },
-  Part: { keep: ['text', 'inlineData', 'fileData'] },
+  Part: { keep: ['text', 'inlineData', 'fileData', 'imageMetadata'] },
   Blob: {},
   FileData: {},
+  ImageMetadata: { prose: true },
   GenerationConfig: {},
   ImageConfig: { prose: true },
   ResponseFormatConfig: { keep: ['image'] },
@@ -220,6 +229,8 @@ function discoveryExcerpt(doc) {
 export default {
   provider: 'google',
   models: {
+    'google/gemini-nano-banana-3': 'gemini-nano-banana-3',
+    'google/gemini-nano-banana-3-upscale': 'gemini-nano-banana-3',
     'google/gemini-3.1-flash-image': 'gemini-3.1-flash-image',
     'google/gemini-3.1-flash-lite-image': 'gemini-3.1-flash-lite-image',
     'google/gemini-2.5-flash-image': 'gemini-2.5-flash-image',
@@ -229,26 +240,24 @@ export default {
   sources: [
     {
       key: 'models',
-      url: `${DOCS}/models.md.txt`,
+      url: `${DOCS}/models.md`,
       expect: 'text',
-      // Endpoint cells are ``` id ``` (a cell may hold several ids).
-      // A row marked "(Shut down)" lists a model that is gone (audit D2).
       // The Endpoint cell (the last) holds the id(s), in single or triple backticks.
+      // A row marked "(Shut down)" lists a model that is gone (audit D2).
       extract: (raw) =>
         section(markdown(raw), '## Generative media models')
           .filter((l) => l.startsWith('|') && !/^\|\s*-/.test(l) && !/\(Shut down\)/i.test(l))
-          .flatMap((l) => [...(cells(l).at(-1) ?? '').matchAll(/`+([^`]+)`+/g)].flatMap((m) => m[1].trim().split(/\s+/)))
-          .filter((id) => MEDIA_ID.test(id)),
+          .flatMap((l) => [...(cells(l).at(-1) ?? '').matchAll(/`+([^`]+)`+/g)].flatMap((m) => m[1].trim().split(/\s+/))),
     },
     {
       key: 'veo',
-      url: `${DOCS}/veo.md.txt`,
+      url: `${DOCS}/veo.md`,
       expect: 'text',
       // The page still lists the previews its own banner says "was shut
       // down"; those are gone (audit D1).
       extract: (raw) => {
         const md = markdown(raw);
-        const dead = new Set(shutDownIds(md));
+        const dead = new Set(shutDownIds(md.replace(/^> ?/gm, '')));
         return modelCodes(section(md, '## Model versions')).filter((id) => !dead.has(id));
       },
       snapshot: (raw, _body, _ctx, md = markdown(raw)) =>
@@ -268,21 +277,22 @@ export default {
     },
     {
       key: 'image-generation',
-      // Moved from /generate-content/image-generation.md.txt (2026-11-03). The
-      // plain page documents the Interactions API since 2026-11 (its REST
-      // samples send `input`, `generation_config`); `?generate-content=true` is
-      // the generateContent variant the image adapter calls and the YAML cites
-      // (same tables, `contents` / `generationConfig.imageConfig` samples;
-      // 2026-11-16).
-      url: `${DOCS}/image-generation.md.txt?generate-content=true`,
+      // The plain page documents the Interactions API (its REST samples send
+      // `input`, `generation_config`); `?generate-content=true` is the
+      // generateContent variant the image adapter calls and the YAML cites
+      // (same tables, `contents` / `generationConfig.imageConfig` samples).
+      url: `${DOCS}/image-generation.md?generate-content=true`,
       expect: 'text',
       // A version number after `gemini-` skips image file names like gemini-native-image.png;
       // `gemini-nano-banana-<n>` is the naming Google adopted with Nano Banana 2.1.
       extract: /\bgemini-(?:[\d.]+-[a-z0-9-]*image[a-z0-9-]*|nano-banana(?:-[a-z0-9]+(?:\.\d+)*)*)(?!\.(?:png|jpe?g|gif|webp|svg))/g,
       snapshot: (raw, _body, _ctx, md = markdown(raw)) =>
         `# models the page documents (the tables below are headed by their names)\n${modelSelection(md)}\n` +
-        `# aspect ratio x size tables\n${tablesWithHeadings(section(md, '### Aspect ratios and image size', /^## /))}\n` +
+        `# aspect ratio x size tables\n${tablesWithHeadings(section(md, '### Aspect ratios and image size'))}\n` +
         `# reference image limits\n${tablesWithHeadings(section(md, /^### Use up to \d+ reference images$/))}\n` +
+        `# background values\n${tablesWithHeadings(section(md, '### Native alpha transparency'))}\n` +
+        `# upscale rules\n${bullets(section(md, '#### Direct upsampling rules and billing'))}\n` +
+        `# hard mask requirements\n${bullets(section(md, '### Hard mask-based editing'), '**Hard mask requirements:**')}\n` +
         `# request keys in the REST samples\n${restKeys(md)}`,
     },
     {
@@ -300,14 +310,14 @@ export default {
     },
     {
       key: 'imagen',
-      url: `${DOCS}/models/imagen.md.txt`,
+      url: `${DOCS}/models/imagen.md`,
       expect: 'text',
       extract: (raw) => modelCodes(markdown(raw).split('\n')),
     },
     {
       key: 'lifecycle',
       index: true,
-      url: `${DOCS}/deprecations.md.txt`,
+      url: `${DOCS}/deprecations.md`,
       expect: 'text',
       extract: (raw) =>
         markdown(raw).split('\n').filter((l) => l.startsWith('|')).map((l) => backticked(cells(l)[0] ?? '')[0]).filter((id) => id && MEDIA_ID.test(id)),
@@ -326,12 +336,10 @@ export default {
     {
       key: 'pages',
       index: true,
-      url: `${DOCS}/llms.txt`,
+      url: 'https://aistudio.google.com/llms.txt',
       expect: 'text',
-      // The index links aistudio.google.com/docs/<page>.md since 2026-11 (it linked
-      // ai.google.dev/gemini-api/docs/<page>.md.txt before).
       extract: (md) =>
-        [...md.matchAll(/(?:\/gemini-api\/docs|aistudio\.google\.com\/docs)\/([\w./-]*(?:image|imagen|video|veo|omni|banana)[\w.-]*)\.md(?:\.txt)?\b/g)]
+        [...md.matchAll(/aistudio\.google\.com\/docs\/([\w./-]*(?:image|imagen|video|veo|omni|banana|genie)[\w.-]*)\.md\b/g)]
           .map((m) => m[1])
           .filter((p) => !/understanding|robotics/.test(p)),
     },
@@ -341,19 +349,21 @@ export default {
       id: 'imagen-4.0-generate',
       reason: 'the models overview abbreviates the Imagen 4 family; the imagen source carries the real ids (imagen-4.0-*generate-001)',
     },
-    // Deprecated upstream. Google's migration targets: gemini-3.1-flash-image is
-    // carried; veo-3.1-* has the video adapter but no google row (leonardo/veo3.1
-    // carries Veo 3.1).
-    // @see https://ai.google.dev/gemini-api/docs/deprecations
-    // gemini-omni-1.1-flash stays unacknowledged on purpose, as a weekly reminder (re-read 2026-11-03):
-    // the Interactions API returns its video inline from a call that blocks until the video is done,
-    // and background execution lists "standard Gemini models … and Managed Agents", not Omni. A
-    // blocking submit outlasts the router's 120 s attempt, and each retry is a new billed video.
-    // Add it when Omni runs with background=true (aistudio.google.com/docs/background-execution.md).
+    // Two ids stay unacknowledged on purpose, as a weekly reminder (re-read 2026-12-23):
+    // - gemini-omni-1.2-flash (video, priced): the Interactions API is its only surface, and its guide
+    //   documents one call that blocks until the video is done ("Set `background=false` … for faster,
+    //   synchronous unary generation"; Google's own sample script waits 600 s, 900+ for 4K). A blocking
+    //   submit outlasts the router's 120 s attempt after Google has billed it. background-execution.md
+    //   still names "standard Gemini models … and Managed Agents", not Omni. Add it when Omni runs with
+    //   background=true: then it is a submit and a poll of GET /v1beta/interactions/{id}.
+    // - genie-4 (world generation): a live WebRTC/WebSocket session a user steers, billed by the
+    //   second it streams; no clip is returned. Skip or not is the user's call.
     { id: 'imagen-4.0-generate-001', reason: 'skipped 2026-09-11: Imagen 4 is deprecated and its announced shutdown (2026-08-17) has passed' },
     { id: 'imagen-4.0-ultra-generate-001', reason: 'skipped 2026-09-11: Imagen 4 is deprecated and its announced shutdown (2026-08-17) has passed' },
     { id: 'imagen-4.0-fast-generate-001', reason: 'skipped 2026-09-11: Imagen 4 is deprecated and its announced shutdown (2026-08-17) has passed' },
-    { id: 'veo-3.0-generate-001', reason: 'skipped 2026-09-11: Veo 3.0 is deprecated (earliest shutdown 2026-06-30); its successor veo-3.1 has the video adapter but no google row (leonardo/veo3.1 carries Veo 3.1)' },
-    { id: 'veo-3.0-fast-generate-001', reason: 'skipped 2026-09-11: Veo 3.0 is deprecated (earliest shutdown 2026-06-30); its successor veo-3.1 has the video adapter but no google row (leonardo/veo3.1 carries Veo 3.1)' },
+    // The Veo guide's "Model versions" still lists both; the deprecations table shuts them down 2026-06-30.
+    // @see https://aistudio.google.com/docs/deprecations#veo-models (2026-12-23)
+    { id: 'veo-3.0-generate-001', reason: 'skipped 2026-09-11: Google shut Veo 3.0 down 2026-06-30; its Veo 3.1 previews followed 2026-10-22 (leonardo/veo3.1 carries Veo 3.1)' },
+    { id: 'veo-3.0-fast-generate-001', reason: 'skipped 2026-09-11: Google shut Veo 3.0 down 2026-06-30; its Veo 3.1 previews followed 2026-10-22 (leonardo/veo3.1 carries Veo 3.1)' },
   ],
 };

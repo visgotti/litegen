@@ -1,0 +1,59 @@
+# notice
+(no retirement notice)
+
+# POST /image-generation/kling-4.0 request body
+| Field Path | Type | Required | Default | Enum |
+| --- | --- | ---: | --- | --- |
+| `contents` | array | Yes | - | - |
+| `contents[].type` | string | Yes | - | `prompt`, `refer_image`, `element` |
+| `settings` | object | No | - | - |
+| `settings.result_type` | string | No | `single` | `single`, `series` |
+| `settings.n` | int | No | `1` | - |
+| `settings.series_amount` | int | No | `4` | - |
+| `settings.resolution` | string | No | `2k` | `2k`, `4k`, `8k` |
+| `settings.aspect_ratio` | string | No | `auto` | `16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `3:2`, `2:3`, `21:9`, `auto` |
+| `options` | object | No | - | - |
+| `options.callback_url` | string | No | - | - |
+| `options.external_task_id` | string | No | - | - |
+| `options.watermark_info` | object | No | - | - |
+| `options.watermark_info.enabled` | boolean | No | `false` | - |
+
+# field notes
+- `contents`: The reference format is shown below. See the parameter descriptions below for details:
+- `contents[].type`: Input materials must include a prompt; prompt is required and must not be empty.
+- `contents[].type`: A maximum of 10 images and elements combined is allowed. Prompts do not count toward the reference limit.
+- `contents[].type.prompt`: Text prompt, required; may include positive and negative descriptions.
+- `contents[].type.prompt`: Prompts can be templated to meet different image generation needs.
+- `contents[].type.prompt`: The prompt length limit depends on the total number of reference images and elements:
+    - 7 or fewer reference images and elements in total: English-only prompts must not exceed 50,000 characters, and non-English-only prompts must not exceed 21,000 characters. Mixed-language prompts must satisfy: English character count / 50,000 + non-English character count / 21,000 ≤ 1.
+    - 8–10 reference images and elements in total: English-only prompts must not exceed 10,000 characters, and non-English-only prompts must not exceed 4,200 characters. Mixed-language prompts must satisfy: English character count / 10,000 + non-English character count / 4,200 ≤ 1.
+- `contents[].type.prompt`: Defined in JSON format as follows:
+- `contents[].type.refer_image`: Parameters for reference image input materials.
+- `contents[].type.refer_image`: Defined in JSON format as follows:
+- `contents[].type.refer_image`: Accepts an image URL or Base64-encoded data. The URL must be accessible, and the value must not be empty.
+- `contents[].type.refer_image`: Supported image formats: .jpg/.jpeg/.png.
+- `contents[].type.refer_image`: Each image file must not exceed 30 MB. Both width and height must be at least 300 px, and the aspect ratio must be within 2:5–5:2.
+- `contents[].type.element`: Parameters for reference element input materials.
+- `contents[].type.element`: Defined in JSON format as follows:
+- `contents[].type.element`: Only multi-image elements (elements customized using images) are supported. Different element types have different scopes of applicability; distinguish between them accordingly.
+- `contents[].type.element`: The total number of reference images and elements must not exceed 10.
+- `contents[].type.element`: For more information about official elements, see the [Element Library](https://kling.ai/document-api/api/image/4-0/elements).
+- `settings.result_type`: single: Single image mode. Multiple independent images can be generated using n;
+  - series: A series of related images. In series mode, images in the same series share a group_id and are returned in their order within the series.
+- `settings.n`: Optional in single image mode
+- `settings.n`: Value range: [1,9].
+- `settings.n`: This parameter has no effect when result_type=series. The number of images in the series is specified by series_amount.
+- `settings.series_amount`: Type: integer/string; optional in series mode
+- `settings.series_amount`: Value range: [2,10] or the string auto.
+- `settings.series_amount`: auto intelligently selects the number of images to generate (2–10) based on the input content. When using auto, it consumes concurrency corresponding to the actual number of images generated.
+- `settings.series_amount`: Only takes effect when result_type=series.
+- `settings.resolution`: 2k: 2K high-res;
+  - 4k: 4K high-res;
+  - 8k: 8K ultra-high-res;
+- `settings.aspect_ratio`: auto: Intelligently determines the image aspect ratio based on the input content. Applies to both single image mode and series mode.
+- `options.callback_url`: If configured, the server proactively sends notifications when the task status changes
+- `options.callback_url`: For the notification message schema, see the [Callback Protocol](https://kling.ai/document-api/api/get-started/callbacks)
+- `options.external_task_id`: Providing this ID does not overwrite the system-generated task ID, but it can be used to query the task
+- `options.external_task_id`: Ensure that IDs are unique within a single user account
+- `options.watermark_info`: Defined using the enabled parameter:
+- `options.watermark_info`: Custom watermarks are not currently supported

@@ -1,7 +1,8 @@
 //! Partial image edits reaching real vendors' wire formats (PixelGenie 3D doc
 //! §4): one white-edits mask, converted to each vendor's own convention, and a
-//! region sent as each vendor's own box. The app runs with OpenAI, Stability
-//! and Ideogram pointed at a local stand-in that records what arrives.
+//! region sent as each vendor's own box. The app runs with OpenAI, BFL,
+//! Google, Ideogram and Stability pointed at a local stand-in that records
+//! what arrives.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -56,6 +57,8 @@ async fn app_with_vendors(server: &MockServer) -> axum::Router {
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         for (name, base) in [
             ("openai", format!("{uri}/v1/images/generations")),
+            ("bfl", uri.clone()),
+            ("google", uri.clone()),
             ("stability", uri.clone()),
             ("ideogram", uri.clone()),
         ] {
@@ -118,6 +121,103 @@ async fn openai_receives_the_mask_transparent_where_the_caller_painted_white() {
     }
 }
 
+/// An image out of a JSON body, sent as base64 or as a data URI.
+fn json_image(v: &Value) -> RgbaImage {
+    let sent = v.as_str().unwrap_or_else(|| panic!("no image: {v}"));
+    let data = sent.split_once(";base64,").map_or(sent, |(_, data)| data);
+    image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(data).unwrap()).unwrap().to_rgba8()
+}
+
+/// FLUX 3.1 Image's `mask`: "white may change, black is kept", beside the
+/// image it edits, "the first of `images`". A region is drawn as that mask.
+/// @see <https://docs.bfl.ml/api-reference/utility/generate-an-image-with-flux-3-1.md> (2026-12-23)
+#[tokio::test]
+async fn bfl_receives_a_white_mask_as_sent_and_a_region_drawn_as_one() {
+    for by_region in [false, true] {
+        let server = MockServer::start().await;
+        // What BFL is sent is all that matters: it takes no job.
+        Mock::given(method("POST"))
+            .and(path("/v1/flux-3.1-image"))
+            .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" })))
+            .mount(&server)
+            .await;
+        let app = app_with_vendors(&server).await;
+        let init = init_png(32, 32);
+        let body = if by_region {
+            edit_body("bfl/flux-3.1-image", &init, None, json!({ "region": { "x": 4, "y": 4, "w": 8, "h": 8 } }))
+        } else {
+            edit_body("bfl/flux-3.1-image", &init, Some(&mask_png(32, 32, (4, 4, 8, 8))), json!({}))
+        };
+        let _ = post(&app, body).await;
+        let sent: Value = serde_json::from_slice(&sent_to(&server, "/v1/flux-3.1-image").await).unwrap();
+        let mask = json_image(&sent["mask"]);
+        assert_eq!(mask.dimensions(), (32, 32));
+        for (x, y, p) in mask.enumerate_pixels() {
+            let inside = (4..12).contains(&x) && (4..12).contains(&y);
+            assert_eq!(p[0] >= 128, inside, "white edits at {x},{y} (region: {by_region})");
+        }
+        assert_eq!(sent["images"].as_array().map(Vec::len), Some(1), "the mask is not one of the images: {sent}");
+        assert_eq!(json_image(&sent["images"][0]), image::load_from_memory(&init).unwrap().to_rgba8());
+        assert_eq!(sent["prompt"], "make the visor glow cyan");
+    }
+}
+
+/// Gemini Nano Banana 3's hard mask, "White pixels (> 127) are editable": a PNG
+/// marked `MASK` beside the `BASE_IMAGE` it edits. A region is drawn as that
+/// mask. This would catch a mask left out, inverted, mislabelled or sent as one
+/// more reference, each of which Google would still answer with an image.
+/// @see <https://aistudio.google.com/docs/image-generation?generate-content=true#hard-mask-editing> (2026-12-23)
+#[tokio::test]
+async fn google_receives_a_white_mask_as_sent_and_a_region_drawn_as_one() {
+    const AT: &str = "/models/gemini-nano-banana-3:generateContent";
+    for by_region in [false, true] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(AT))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "candidates": [{ "content": { "parts": [
+                { "inlineData": { "mimeType": "image/png", "data": b64(&init_png(32, 32)) } }
+            ] } }] })))
+            .mount(&server)
+            .await;
+        let app = app_with_vendors(&server).await;
+        let init = init_png(32, 32);
+        let body = if by_region {
+            edit_body("google/gemini-nano-banana-3", &init, None, json!({ "region": { "x": 4, "y": 4, "w": 8, "h": 8 } }))
+        } else {
+            edit_body("google/gemini-nano-banana-3", &init, Some(&mask_png(32, 32, (4, 4, 8, 8))), json!({}))
+        };
+        let (s, resp) = post(&app, body).await;
+        assert_eq!(s, StatusCode::OK, "{resp}");
+        let sent: Value = serde_json::from_slice(&sent_to(&server, AT).await).unwrap();
+        let images: Vec<&Value> = sent["contents"][0]["parts"].as_array().unwrap().iter().filter(|p| p["inlineData"].is_object()).collect();
+        assert_eq!(images.len(), 2, "the image and its mask: {sent}");
+        let named = |kind: &str| images.iter().find(|p| p["imageMetadata"]["referenceType"] == kind).unwrap_or_else(|| panic!("no {kind}: {sent}"));
+        assert_eq!(json_image(&named("BASE_IMAGE")["inlineData"]["data"]), image::load_from_memory(&init).unwrap().to_rgba8());
+        assert_eq!(named("MASK")["inlineData"]["mimeType"], "image/png");
+        let mask = json_image(&named("MASK")["inlineData"]["data"]);
+        assert_eq!(mask.dimensions(), (32, 32));
+        for (x, y, p) in mask.enumerate_pixels() {
+            let inside = (4..12).contains(&x) && (4..12).contains(&y);
+            assert_eq!(p[0] >= 128, inside, "white edits at {x},{y} (region: {by_region})");
+        }
+    }
+}
+
+/// `stability/inpaint`'s last catalog row, added as a runtime model. Stability
+/// AI retired its image API (2026-12-10), so no catalog row grows a mask
+/// itself (`native_grow`) any more; its adapter still does.
+async fn add_retired_stability_inpaint(app: &axum::Router) {
+    let yaml = include_str!("fixtures/retired-models.yaml");
+    let retired = litegen::capabilities::CapabilityRegistry::from_yaml_strs(&[("retired-models.yaml", yaml)]).expect("the fixture loads");
+    let row = serde_json::to_string(retired.get("stability/inpaint").expect("the row")).unwrap();
+    let resp = app
+        .clone()
+        .oneshot(Request::post("/v1/admin/models").header("content-type", "application/json").body(Body::from(row)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+}
+
 #[tokio::test]
 async fn stability_receives_the_white_mask_as_sent_and_an_explicit_grow_mask() {
     let server = MockServer::start().await;
@@ -127,6 +227,7 @@ async fn stability_receives_the_white_mask_as_sent_and_an_explicit_grow_mask() {
         .mount(&server)
         .await;
     let app = app_with_vendors(&server).await;
+    add_retired_stability_inpaint(&app).await;
     let sent_mask = mask_png(32, 32, (4, 4, 8, 8));
     let (s, resp) = post(&app, edit_body("stability/inpaint", &init_png(32, 32), Some(&sent_mask), json!({}))).await;
     assert_eq!(s, StatusCode::OK, "{resp}");
@@ -150,6 +251,7 @@ async fn stability_grows_its_own_mask_when_asked() {
         .mount(&server)
         .await;
     let app = app_with_vendors(&server).await;
+    add_retired_stability_inpaint(&app).await;
     let (s, _) = post(&app, edit_body("stability/inpaint", &init_png(32, 32), Some(&mask_png(32, 32, (4, 4, 8, 8))), json!({ "mask_grow_px": 6 }))).await;
     assert_eq!(s, StatusCode::OK);
     let body = sent_to(&server, "/v2beta/stable-image/edit/inpaint").await;

@@ -9,6 +9,13 @@ minor release may change behaviour, and says how here.
 
 ### Added
 
+- `available=True` on `models.list`: only the models whose provider is set up
+  for the caller (`is_available`), so a generation would reach a vendor. The
+  listing also keeps to the model allowlists of the limits that apply to the
+  caller, as generations always have.
+- `admin.providers.import_keys` on both clients: copies provider keys from a
+  file on the server into its database, encrypted, and answers with names and
+  last-four hints, never a key. The operator lists the files it may read.
 - `health.ready()` on the sync and async clients: the readiness probe
   (`GET /health/ready`, no credential needed), `{"status", "checks": {"db",
   "providers"}}`, as the TypeScript SDK's `health.ready()`. While the server

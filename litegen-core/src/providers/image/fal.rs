@@ -28,8 +28,114 @@ const OWNED_FIELDS: &[&str] = &[
     "prompt", "num_images", "image_size", "seed", "negative_prompt", "guidance_scale",
     "num_inference_steps", "strength", "style", "image_url", "sync_mode", "output_format", "format",
     "image_urls", "aspect_ratio", "resolution", "expand_left", "expand_top", "expand_right", "expand_bottom",
-    "mask_url", "colors",
+    "mask_url", "colors", "bounding_boxes",
+    // Bria's names for the prompt, the steps, the container and the canvas.
+    "instruction", "steps_num", "output_type", "canvas_size", "original_image_size", "original_image_location",
+    // The person of a try-on, and what they wear or hold (`PersonFields`).
+    "human_image_url", "garment_image_url", "person_image_url", "garment_image_urls", "product_image_urls",
 ];
+
+/// The names one endpoint gives the fields most of fal's endpoints share.
+struct FieldNames {
+    prompt: &'static str,
+    steps: &'static str,
+    output_format: &'static str,
+}
+
+/// `endpoint`'s names for the prompt, the step count and the container:
+/// fast-sdxl's container is `format` ("enum": ["jpeg", "png"]); Bria's edits
+/// take the prompt as `instruction`, its GenFill the steps as `steps_num`,
+/// and its 2x/4x upscaler the container as `output_type`.
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/fast-sdxl> (2026-11-03)
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/edit> (2026-12-23)
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/virtual-try-on> (2026-12-23)
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/genfill/v2> (2026-12-23)
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/increase-resolution> (2026-12-23)
+fn field_names(endpoint: &str) -> FieldNames {
+    let shared = FieldNames { prompt: "prompt", steps: "num_inference_steps", output_format: "output_format" };
+    match endpoint {
+        "fal-ai/fast-sdxl" => FieldNames { output_format: "format", ..shared },
+        "bria/fibo-2/edit" | "bria/fibo-edit-1.5/edit" | "bria/fibo-edit-1.5/virtual-try-on" | "bria/fibo-edit-1.5/product-holding" => {
+            FieldNames { prompt: "instruction", ..shared }
+        }
+        "bria/genfill/v2" => FieldNames { prompt: "instruction", steps: "steps_num", ..shared },
+        "bria/increase-resolution" => FieldNames { output_format: "output_type", ..shared },
+        _ => shared,
+    }
+}
+
+/// The two fields of an endpoint that dresses a person or puts something in
+/// their hands: the person's (litegen's init image), and the garments' or
+/// products' (its reference images), a list where the endpoint takes several.
+struct PersonFields {
+    person: &'static str,
+    references: &'static str,
+    several: bool,
+}
+
+/// `endpoint`'s names for them. `None` for every other endpoint.
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-pro/v1/vto> (2026-12-23)
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/virtual-try-on> (2026-12-23)
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/product-holding> (2026-12-23)
+fn person_fields(endpoint: &str) -> Option<PersonFields> {
+    Some(match endpoint {
+        "fal-ai/flux-pro/v1/vto" => PersonFields { person: "human_image_url", references: "garment_image_url", several: false },
+        "bria/fibo-edit-1.5/virtual-try-on" => PersonFields { person: "person_image_url", references: "garment_image_urls", several: true },
+        "bria/fibo-edit-1.5/product-holding" => PersonFields { person: "person_image_url", references: "product_image_urls", several: true },
+        _ => return None,
+    })
+}
+
+/// The longest description of a `bounding_boxes` entry ("maxLength": 500).
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-image> (2026-12-23)
+const MAX_BOX_DESCRIPTION: usize = 500;
+
+/// A layout box in words: an object's own, or a text box's words quoted
+/// ("quote the exact wording inside `desc`").
+/// @see <https://docs.bfl.ml/flux_3_1/flux31_image_bounding_boxes.md> (2026-12-23)
+fn box_description(item: &crate::types::LayoutItem) -> String {
+    match item.kind {
+        crate::capabilities::LayoutKind::Object => item.prompt.clone().unwrap_or_default(),
+        crate::capabilities::LayoutKind::Text => format!("text reading \"{}\"", item.text.as_deref().unwrap_or_default()),
+    }
+}
+
+/// litegen's layout as the FLUX 3 family's `bounding_boxes` on fal, and the
+/// prompt with each box's label: "draw each described object inside its box.
+/// Box edges are fractions of the image size, with (0, 0) at the top-left.
+/// Name boxes in the prompt by label, e.g. `A red fox <fox> sits under a red
+/// umbrella <umbrella>`."
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-image> (2026-12-23)
+fn flux_3_boxes(prompt: &str, layout: &[crate::types::LayoutItem]) -> (String, Vec<Value>) {
+    let (mut objects, mut texts) = (0, 0);
+    let mut named = Vec::new();
+    let mut boxes = Vec::new();
+    for item in layout {
+        let label = match item.kind {
+            crate::capabilities::LayoutKind::Object => {
+                objects += 1;
+                format!("object_{objects}")
+            }
+            crate::capabilities::LayoutKind::Text => {
+                texts += 1;
+                format!("text_{texts}")
+            }
+        };
+        let description = box_description(item);
+        let b = item.bounds;
+        named.push(format!("{description} <{label}>"));
+        boxes.push(json!({
+            "label": label,
+            "description": description,
+            "box": { "x_min": b.x, "y_min": b.y, "x_max": (b.x + b.w).min(1.0), "y_max": (b.y + b.h).min(1.0) },
+        }));
+    }
+    (format!("{} It shows {}.", prompt.trim_end(), named.join(", ")), boxes)
+}
+
+/// Bria Expand's largest canvas: "Area must be under 25 megapixels."
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/expand> (2026-12-23)
+const BRIA_CANVAS_PIXELS: u64 = 25_000_000;
 
 /// Fal.ai image generation provider.
 ///
@@ -160,6 +266,8 @@ impl FalProvider {
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-pro/v1/erase> (2026-11-04)
             "flux-pro-fill" => "fal-ai/flux-pro/v1/fill",
             "flux-pro-erase" => "fal-ai/flux-pro/v1/erase",
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-pro/v1/vto> (2026-12-23)
+            "flux-pro-vto" => "fal-ai/flux-pro/v1/vto",
             "sdxl" | "sdxl-lightning" => "fal-ai/fast-sdxl",
             // No SD 3.5 Medium or AuraFlow arm: fal removed
             // fal-ai/stable-diffusion-v35-medium and fal-ai/aura-flow from its
@@ -189,6 +297,8 @@ impl FalProvider {
             "recraft-v4.1-utility" => "fal-ai/recraft/v4.1/utility/text-to-image",
             "recraft-v4.1-utility-pro" => "fal-ai/recraft/v4.1/utility/pro/text-to-image",
             "recraft-v4.1-flash" => "recraft/v4.1/flash/text-to-image",
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/v4.1/flash/v2/text-to-image> (2026-12-23)
+            "recraft-v4.1-flash-v2" => "recraft/v4.1/flash/v2/text-to-image",
             // Recraft V4 style references, vectorize and upscale (2026-11-04).
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/v4/style/text-to-image> (2026-11-04)
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft/upscale/creative> (2026-11-04)
@@ -197,6 +307,8 @@ impl FalProvider {
             "recraft-v4-style-vector" => "recraft/v4/style/text-to-vector",
             "recraft-v4-style-pro-vector" => "recraft/v4/style/pro/text-to-vector",
             "recraft-vectorize" => "fal-ai/recraft/vectorize",
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/vectorize/pro> (2026-12-23)
+            "recraft-vectorize-pro" => "recraft/vectorize/pro",
             "recraft-upscale-crisp" => "fal-ai/recraft/upscale/crisp",
             "recraft-upscale-creative" => "fal-ai/recraft/upscale/creative",
             // Background removal (PixelGenie L8).
@@ -204,6 +316,42 @@ impl FalProvider {
             "bria-rmbg-2" => "fal-ai/bria/background/remove",
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/birefnet/v2>
             "birefnet-v2" => "fal-ai/birefnet/v2",
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/rmbg-3> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/remove-background> (2026-12-23)
+            "bria-rmbg-3" => "bria/rmbg-3",
+            "recraft-remove-background" => "recraft/remove-background",
+            // Bria's FIBO models: a generation and an edit endpoint for 2.0 and 1.5.
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/generate> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/edit> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-gen-1.5/text-to-image> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/edit> (2026-12-23)
+            "bria-fibo-2" => "bria/fibo-2/generate",
+            "bria-fibo-2-edit" => "bria/fibo-2/edit",
+            "bria-fibo-gen-1.5" => "bria/fibo-gen-1.5/text-to-image",
+            "bria-fibo-edit-1.5" => "bria/fibo-edit-1.5/edit",
+            // Bria's image operations.
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/genfill/v2> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/eraser> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/expand> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/replace-background> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/increase-resolution> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/upscale/image/exact> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/guided-remove-background> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/extract-object> (2026-12-23)
+            "bria-genfill-v2" => "bria/genfill/v2",
+            "bria-eraser" => "bria/fibo-edit-1.5/eraser",
+            "bria-expand" => "bria/fibo-edit-1.5/expand",
+            "bria-replace-background" => "bria/replace-background",
+            "bria-increase-resolution" => "bria/increase-resolution",
+            "bria-upscale-exact" => "bria/upscale/image/exact",
+            "bria-guided-remove-background" => "bria/guided-remove-background",
+            "bria-extract-object" => "bria/extract-object",
+            // A person (init) and what they wear or hold (references):
+            // `person_fields`.
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/virtual-try-on> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/product-holding> (2026-12-23)
+            "bria-virtual-try-on" => "bria/fibo-edit-1.5/virtual-try-on",
+            "bria-product-holding" => "bria/fibo-edit-1.5/product-holding",
             // FLUX 3 (each with an /edit-image twin, `edit_twin`).
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-image> (2026-11-04)
             "flux-3-image" => "blackforestlabs/flux-3/text-to-image",
@@ -214,6 +362,11 @@ impl FalProvider {
             // litegen sends none.
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/klein/base/text-to-image/lora> (2026-11-04)
             "flux-3-image-klein-base" => "blackforestlabs/flux-3/klein/base/text-to-image/lora",
+            // FLUX 3.1 and its fast mode (each with an /edit-image twin).
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/text-to-image> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/text-to-image> (2026-12-23)
+            "flux-3.1-image" => "blackforestlabs/flux-3.1/text-to-image",
+            "flux-3.1-image-fast" => "blackforestlabs/flux-3.1/fast/text-to-image",
             _ => return None,
         })
     }
@@ -227,6 +380,10 @@ impl FalProvider {
             "blackforestlabs/flux-3/klein/text-to-image" => Some("blackforestlabs/flux-3/klein/edit-image"),
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/klein/base/edit-image/lora> (2026-11-04)
             "blackforestlabs/flux-3/klein/base/text-to-image/lora" => Some("blackforestlabs/flux-3/klein/base/edit-image/lora"),
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/edit-image> (2026-12-23)
+            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/edit-image> (2026-12-23)
+            "blackforestlabs/flux-3.1/text-to-image" => Some("blackforestlabs/flux-3.1/edit-image"),
+            "blackforestlabs/flux-3.1/fast/text-to-image" => Some("blackforestlabs/flux-3.1/fast/edit-image"),
             // FLUX.2: `{endpoint}/edit`, "image_urls … A maximum of 4 images"
             // on dev, turbo, flash and klein; [pro], [max] and [flex] state no
             // maximum (the rows keep BFL's 8).
@@ -263,25 +420,47 @@ impl FalProvider {
     }
 
     /// Endpoints that take their references as one `image_urls` list without
-    /// an edit twin: Recraft V4's style endpoints ("image_urls … maxItems 10").
+    /// an edit twin: Recraft V4's style endpoints ("image_urls … maxItems 10")
+    /// and Bria's FIBO edits ("1-4 images to edit").
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/v4/style/text-to-image> (2026-11-04)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/edit> (2026-12-23)
     fn lists_images(endpoint: &str) -> bool {
         matches!(
             endpoint,
             "recraft/v4/style/text-to-image" | "recraft/v4/style/pro/text-to-image" | "recraft/v4/style/text-to-vector" | "recraft/v4/style/pro/text-to-vector"
+                | "bria/fibo-2/edit" | "bria/fibo-edit-1.5/edit"
         )
     }
 
-    /// litegen's tier as FLUX 3 Image's on fal: "768sq", "1k", "1.5k", "2k", "4k".
-    fn flux_3_tier(tier: &str) -> Option<&'static str> {
-        match tier {
-            "0.75K" => Some("768sq"),
-            "1K" => Some("1k"),
-            "1.5K" => Some("1.5k"),
-            "2K" => Some("2k"),
-            "4K" => Some("4k"),
+    /// litegen's tier as `endpoint` names it, for the rows that declare a
+    /// `resolution`: FLUX 3 and 3.1 Image "768sq", "1k", "1.5k", "2k", "4k";
+    /// FIBO 2 "1K" ("about one megapixel") and "2K"; FIBO Gen 1.5 "1MP" and
+    /// "4MP". Which of them a row offers is the catalog's to say.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-image> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/generate> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-gen-1.5/text-to-image> (2026-12-23)
+    fn vendor_tier(endpoint: &str, tier: &str) -> Option<&'static str> {
+        match (endpoint, tier) {
+            ("bria/fibo-2/generate", "1K") => Some("1K"),
+            ("bria/fibo-2/generate", "2K") => Some("2K"),
+            ("bria/fibo-gen-1.5/text-to-image", "1K") => Some("1MP"),
+            ("bria/fibo-gen-1.5/text-to-image", "2K") => Some("4MP"),
+            ("bria/fibo-2/generate" | "bria/fibo-gen-1.5/text-to-image", _) => None,
+            (_, "0.75K") => Some("768sq"),
+            (_, "1K") => Some("1k"),
+            (_, "1.5K") => Some("1.5k"),
+            (_, "2K") => Some("2k"),
+            (_, "4K") => Some("4k"),
             _ => None,
         }
+    }
+
+    /// Whether `endpoint` can't run without `mask_url`. Bria's FIBO edits take
+    /// one and don't need it.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-pro/v1/fill> (2026-11-04)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/eraser> (2026-12-23)
+    fn needs_mask(endpoint: &str) -> bool {
+        matches!(endpoint, "fal-ai/flux-pro/v1/fill" | "fal-ai/flux-pro/v1/erase" | "bria/genfill/v2" | "bria/fibo-edit-1.5/eraser")
     }
 
     /// Parse a size string "WxH" into {width, height}.
@@ -384,11 +563,13 @@ impl FalProvider {
     }
 
     /// One image in, one `image` out: background removal (PixelGenie L8,
-    /// `sync_mode` on) and Recraft's vectorize and upscalers. Only the image,
-    /// the endpoint's own knobs from `extra`, then the asked container, so
-    /// `extra` cannot change it. Bria's optional `prompt` is billed $0.03
-    /// instead of $0.018 and is never sent.
-    async fn image_op(&self, endpoint: &str, extras: &ImageExtras, materialized: &MaterializedRequest, sync_mode: bool) -> Result<GenerationOutput, ProviderError> {
+    /// `sync_mode` on), Recraft's vectorizers and upscalers and Bria's 2x/4x
+    /// upscaler. Only the image, the endpoint's own knobs from `extra`, then
+    /// the asked container under the endpoint's name for it, so `extra` cannot
+    /// change it. RMBG 2.0's optional `prompt` is billed $0.03 instead of
+    /// $0.018, and litegen's background removal takes none, so neither RMBG is
+    /// sent one.
+    async fn image_op(&self, endpoint: &str, container: &str, model: &ModelSchema, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
         // The init image (the preflight refused a request without one).
         let image_url = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
             MaterializedRefForm::Url(u) => Some(u.clone()),
@@ -396,7 +577,7 @@ impl FalProvider {
             MaterializedRefForm::MultipartField { .. } => None,
         });
         let mut body = json!({ "image_url": image_url });
-        if sync_mode {
+        if model.capabilities.background_removal {
             body["sync_mode"] = Value::Bool(true);
         }
         if let Some(obj) = body.as_object_mut() {
@@ -405,21 +586,10 @@ impl FalProvider {
             }
         }
         if let Some(f) = extras.output_format.as_deref() {
-            body["output_format"] = Value::String(f.to_string());
+            body[container] = Value::String(f.to_string());
         }
         let answer = self.run(endpoint, &body).await?;
-        let at = answer["image"]["url"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Fal response has no image".into(),
-            status_code: None,
-            provider_error: Some(answer.clone()),
-            retryable: false,
-        })?;
-        Ok(GenerationOutput {
-            data: self.result_bytes(at).await?,
-            content_type: answer["image"]["content_type"].as_str().unwrap_or("image/png").to_string(),
-            metadata: HashMap::new(),
-            more: Vec::new(),
-        })
+        self.answer_image(model, answer).await
     }
 
     /// FLUX.2 [pro] outpaint's body: the init image, and the pixels to add to
@@ -455,13 +625,66 @@ impl FalProvider {
         body
     }
 
-    /// Whether `endpoint` takes one init image and nothing else, answering
-    /// one `image`: background removal (`sync_mode` on), and Recraft's
-    /// vectorize and upscalers.
+    /// Bria Expand's body: the init image, and litegen's `expand` as the
+    /// canvas Bria takes: `canvas_size` [width, height] with the original at
+    /// `original_image_location` [x, y], at its own size, which is read from
+    /// its bytes (the row's images come as base64). "What should appear in the
+    /// expanded area" is the prompt, left out when there is none. A canvas of
+    /// 25 megapixels or more is refused here, since only the bytes say how
+    /// large the image is.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/expand> (2026-12-23)
+    fn bria_expand_body(model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
+        use base64::Engine;
+        let refuse = |why: &str| ProviderError::InvalidRequest(format!("{}: {why}", model.id));
+        let b64 = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
+            MaterializedRefForm::Base64(b64) => Some(b64.as_str()),
+            _ => None,
+        });
+        let b64 = b64.ok_or_else(|| refuse("needs the init image's bytes"))?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|_| refuse("the init image is not base64"))?;
+        let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()
+            .and_then(|r| r.into_dimensions().ok())
+            .ok_or_else(|| refuse("the init image's size could not be read"))?;
+        let e = extras.expand.unwrap_or_default();
+        let canvas = [u64::from(w) + u64::from(e.left) + u64::from(e.right), u64::from(h) + u64::from(e.top) + u64::from(e.bottom)];
+        if canvas[0] * canvas[1] >= BRIA_CANVAS_PIXELS {
+            return Err(refuse(&format!("the expanded canvas must be under 25 megapixels; this one is {} x {}", canvas[0], canvas[1])));
+        }
+        let mime = crate::proxy::materializer::sniff_image_mime(&bytes).unwrap_or("image/png");
+        let mut body = json!({
+            "image_url": format!("data:{mime};base64,{b64}"),
+            "canvas_size": canvas,
+            "original_image_size": [w, h],
+            "original_image_location": [e.left, e.top],
+        });
+        if !base.prompt.trim().is_empty() {
+            body["prompt"] = Value::String(base.prompt.clone());
+        }
+        if let Some(seed) = base.seed {
+            body["seed"] = json!(seed);
+        }
+        if let Some(obj) = body.as_object_mut() {
+            for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)) {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        Ok(body)
+    }
+
+    /// Whether `endpoint` takes one init image and its own knobs, with no
+    /// prompt and no seed, answering one `image`: background removal
+    /// (`sync_mode` on), Recraft's vectorizers and upscalers, and Bria's 2x/4x
+    /// upscaler.
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft/vectorize> (2026-11-04)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/increase-resolution> (2026-12-23)
     fn image_op_endpoint(model: &ModelSchema, endpoint: &str) -> bool {
         model.capabilities.background_removal
-            || matches!(endpoint, "fal-ai/recraft/vectorize" | "fal-ai/recraft/upscale/crisp" | "fal-ai/recraft/upscale/creative")
+            || matches!(
+                endpoint,
+                "fal-ai/recraft/vectorize" | "recraft/vectorize/pro" | "fal-ai/recraft/upscale/crisp" | "fal-ai/recraft/upscale/creative" | "bria/increase-resolution"
+            )
     }
 
     /// The endpoint a request goes to, by its images' roles, and whether it
@@ -486,31 +709,30 @@ impl FalProvider {
         })
     }
 
-    /// The first image of fal's `{images: [{url, content_type}]}` answer,
-    /// downloaded.
-    async fn first_image(&self, model: &ModelSchema, resp_json: Value) -> Result<GenerationOutput, ProviderError> {
-        let images = resp_json["images"].as_array().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Fal response missing images array".to_string(),
+    /// The image of fal's answer, downloaded: the first of `images`
+    /// (`{images: [{url, content_type}]}`), else the one `image` that the
+    /// one-image operations and every Bria endpoint answer with (Bria's
+    /// `images` can be empty beside it).
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/generate> (2026-12-23) —
+    ///   FiboGenerateOutput requires `image`; `images` has "default": []
+    async fn answer_image(&self, model: &ModelSchema, resp_json: Value) -> Result<GenerationOutput, ProviderError> {
+        let listed = resp_json["images"].as_array().and_then(|images| images.first());
+        let made = listed.unwrap_or(&resp_json["image"]);
+        let image_url = made["url"].as_str().ok_or_else(|| ProviderError::RequestFailed {
+            message: "Fal response has no image".to_string(),
             status_code: None,
             provider_error: Some(resp_json.clone()),
             retryable: false,
         })?;
-        let first_image = images.first().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Fal response has empty images array".to_string(),
-            status_code: None,
-            provider_error: None,
-            retryable: false,
-        })?;
-        let image_url = first_image["url"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Fal image missing url".to_string(),
-            status_code: None,
-            provider_error: None,
-            retryable: false,
-        })?;
-        let content_type = first_image["content_type"].as_str().unwrap_or("image/jpeg").to_string();
+        // Every answer names its type; without one, fal's defaults: jpeg for a generated list, png for an operation.
+        let unnamed = if listed.is_some() { "image/jpeg" } else { "image/png" };
+        let content_type = made["content_type"].as_str().unwrap_or(unnamed).to_string();
         let image_bytes = self.result_bytes(image_url).await?;
         let mut metadata = HashMap::new();
-        metadata.insert("url".to_string(), Value::String(image_url.to_string()));
+        // A `sync_mode` answer is the image itself, as a `data:` URI.
+        if !image_url.starts_with("data:") {
+            metadata.insert("url".to_string(), Value::String(image_url.to_string()));
+        }
         metadata.insert("model".to_string(), Value::String(model.id.clone()));
         Ok(GenerationOutput {
             data: image_bytes,
@@ -560,33 +782,61 @@ impl ImageProvider for FalProvider {
     /// What fal's endpoints can't take, refused before anything is quoted,
     /// reserved or sent; `generate` asks it first, with a mask litegen drew
     /// from a region among the images:
-    /// - background removal, Recraft's vectorize and upscalers: an init image;
-    /// - FLUX.2 [pro] outpaint: an init image, and `expand` with a side above 0;
-    /// - a FLUX 3 tier fal names, where the endpoint takes one;
-    /// - fill and erase: `mask_url`, a mask or a region drawn as one.
+    /// - a row whose init image is required (every edit and operation): that
+    ///   image;
+    /// - the outpainters: `expand` with a side above 0;
+    /// - a tier the endpoint names, where it takes one;
+    /// - fill, erase, GenFill and Eraser: `mask_url`, a mask or a region drawn
+    ///   as one;
+    /// - a FIBO edit: one image with a mask ("Single-image requests only"), and
+    ///   two or more with an aspect ratio ("A single image always keeps its own
+    ///   ratio");
+    /// - FIBO 2: a style, or a reference image ("not with 'image_url'");
+    /// - a layout box described in at most 500 characters.
     fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &ImageExtras, roles: &[&str]) -> Result<(), ProviderError> {
-        let Some(endpoint) = self.resolve_endpoint(&model.id) else { return Ok(()) };
-        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint);
+        // The row's own endpoint: a mapping replaces the path, not what the model takes.
+        let Some(own) = self.resolve_endpoint(&model.id) else { return Ok(()) };
         let refuse = |why: String| Err(ProviderError::InvalidRequest(why));
-        let init = roles.contains(&"init");
-        if Self::image_op_endpoint(model, endpoint) {
-            return if init { Ok(()) } else { refuse(format!("{endpoint} needs an init image")) };
+        // The validator refuses this first. Without an image, some of Bria's
+        // endpoints run on (and bill) a sample of their own (`image_url` has a
+        // default), so it is never left to them.
+        let needs_init = model.ref_inputs.as_ref().and_then(|r| r.roles.get("init")).is_some_and(|r| r.required);
+        if needs_init && !roles.contains(&"init") {
+            return refuse(format!("{} needs an init image", model.id));
+        }
+        if Self::image_op_endpoint(model, own) {
+            return Ok(());
         }
         if model.params.contains_key("expand") {
-            if !init {
-                return refuse(format!("{}: outpainting needs an init image", model.id));
-            }
             if !extras.expand.is_some_and(|e| e.left + e.top + e.right + e.bottom > 0) {
                 return refuse(format!("{}: say how many pixels to add to at least one side (`expand`)", model.id));
             }
             return Ok(());
         }
-        let image_list = self.image_endpoint(model, roles).is_some_and(|(_, list)| list);
-        if let Some(tier) = extras.resolution.as_deref().filter(|t| image_list && Self::flux_3_tier(t).is_none()) {
-            return refuse(format!("{}: fal has no FLUX 3 tier {tier}", model.id));
+        if let Some(tier) = extras.resolution.as_deref().filter(|t| Self::vendor_tier(own, t).is_none()) {
+            return refuse(format!("{}: fal has no {tier} tier for it", model.id));
         }
-        if model.capabilities.inpainting && !roles.contains(&"mask") {
+        let masked = roles.contains(&"mask");
+        if Self::needs_mask(own) && !masked {
             return refuse(format!("{}: send a mask, or a region to edit", model.id));
+        }
+        let images = roles.iter().filter(|role| **role != "mask").count();
+        match own {
+            "bria/fibo-2/edit" | "bria/fibo-edit-1.5/edit" => {
+                if masked && images > 1 {
+                    return refuse(format!("{}: a mask edits a single image; send one, or no mask", model.id));
+                }
+                if images == 1 && extras.aspect_ratio.is_some() {
+                    return refuse(format!("{}: keeps a single image's framing: an aspect_ratio needs at least 2 images", model.id));
+                }
+            }
+            "bria/fibo-2/generate" if images > 0 && extras.style.is_some() => {
+                return refuse(format!("{}: a style can't go with a reference image", model.id));
+            }
+            _ => {}
+        }
+        if let Some(i) = extras.layout.iter().flatten().position(|item| box_description(item).chars().count() > MAX_BOX_DESCRIPTION) {
+            return refuse(format!("{}: layout box {i} is described in more than {MAX_BOX_DESCRIPTION} characters", model.id));
         }
         Ok(())
     }
@@ -606,22 +856,27 @@ impl ImageProvider for FalProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let endpoint = self.resolve_endpoint(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "fal".into() })?;
-        // fal names the model by its endpoint: a mapping replaces the path.
-        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint);
+        let own = self.resolve_endpoint(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "fal".into() })?;
+        // fal names the model by its endpoint: a mapping replaces the path, and
+        // the fields stay the ones the model's own endpoint takes.
+        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, own);
+        let names = field_names(own);
         // The quote asked the same before anything was reserved; here a mask
         // litegen drew from a region is among the images too.
         let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
         self.preflight(model, base, extras, &roles)?;
-        if Self::image_op_endpoint(model, endpoint) {
-            return self.image_op(endpoint, extras, materialized, model.capabilities.background_removal).await;
+        if Self::image_op_endpoint(model, own) {
+            return self.image_op(endpoint, names.output_format, model, extras, materialized).await;
         }
-        // Outpainting takes no prompt: its own body, then the same `images`
-        // answer.
+        // An outpainter has a body of its own: FLUX.2 [pro] takes each side's
+        // pixels, Bria the canvas they make.
         if model.params.contains_key("expand") {
-            let body = Self::outpaint_body(extras, materialized);
+            let body = match own {
+                "bria/fibo-edit-1.5/expand" => Self::bria_expand_body(model, base, extras, materialized)?,
+                _ => Self::outpaint_body(extras, materialized),
+            };
             let answer = self.run(endpoint, &body).await?;
-            return self.first_image(model, answer).await;
+            return self.answer_image(model, answer).await;
         }
         // A request with images goes to the model's edit twin, as one
         // `image_urls` list, or (Kontext, Recraft V3) to its own path.
@@ -630,8 +885,19 @@ impl ImageProvider for FalProvider {
         };
 
         // Build request body. A row that takes no prompt (erase) sends none:
-        // its endpoint has no such field.
-        let mut body = if model.prompt.max_length == Some(0) { json!({}) } else { json!({ "prompt": base.prompt }) };
+        // its endpoint has no such field. Nor do Bria's people endpoints get a
+        // blank one: it is appended to an instruction of their own.
+        let person = person_fields(own);
+        let no_prompt = model.prompt.max_length == Some(0) || (person.is_some() && base.prompt.trim().is_empty());
+        let mut body = if no_prompt { json!({}) } else { json!({ (names.prompt): base.prompt }) };
+
+        // Layout boxes (3D doc §4) on the FLUX 3 family's text-to-image rows,
+        // each named in the prompt.
+        if let Some(layout) = extras.layout.as_deref().filter(|_| model.params.contains_key("layout")) {
+            let (prompt, boxes) = flux_3_boxes(&base.prompt, layout);
+            body[names.prompt] = Value::String(prompt);
+            body["bounding_boxes"] = Value::Array(boxes);
+        }
 
         // Fal models use image_size: {width, height}
         if let Some(size_str) = extras.size.as_deref() {
@@ -659,7 +925,7 @@ impl ImageProvider for FalProvider {
         }
 
         if let Some(steps) = extras.steps {
-            body["num_inference_steps"] = Value::Number(steps.into());
+            body[names.steps] = Value::Number(steps.into());
         }
 
         if let Some(strength) = extras.strength {
@@ -691,14 +957,14 @@ impl ImageProvider for FalProvider {
             body["colors"] = Value::Array(colors);
         }
 
-        // `aspect_ratio` reaches only rows that declare it (FLUX 3 Image,
-        // Kontext, ultra), and each of their endpoints takes it.
+        // `aspect_ratio` reaches only rows that declare it (FLUX 3 and 3.1
+        // Image, Kontext, ultra, FIBO), and each of their endpoints takes it.
         if let Some(ar) = extras.aspect_ratio.as_deref() {
             body["aspect_ratio"] = Value::String(ar.to_string());
         }
-        // FLUX 3 Image's own tier spelling (Klein's rows declare none: it
+        // The endpoint's own tier spelling (Klein's rows declare none: it
         // takes `image_size`).
-        if let Some(t) = extras.resolution.as_deref().filter(|_| image_list).and_then(Self::flux_3_tier) {
+        if let Some(t) = extras.resolution.as_deref().and_then(|t| Self::vendor_tier(own, t)) {
             body["resolution"] = Value::String(t.to_string());
         }
 
@@ -715,11 +981,15 @@ impl ImageProvider for FalProvider {
             };
             if r.role == "mask" {
                 mask_url = Some(url);
+            } else if let Some(fields) = person.as_ref().filter(|_| r.role == "init") {
+                body[fields.person] = Value::String(url);
             } else {
                 urls.push(url);
             }
         }
-        if image_list {
+        if let Some(fields) = person {
+            body[fields.references] = if fields.several { json!(urls) } else { json!(urls.pop()) };
+        } else if image_list {
             if !urls.is_empty() {
                 body["image_urls"] = json!(urls);
             }
@@ -738,16 +1008,14 @@ impl ImageProvider for FalProvider {
                 body_obj.insert(k.clone(), v.clone());
             }
         }
-        // PixelGenie L9: the asked container — fast-sdxl names it `format`
-        // ("enum": ["jpeg", "png"]), every other endpoint `output_format`.
-        // @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/fast-sdxl (2026-11-03)
+        // PixelGenie L9: the asked container, under the endpoint's own name
+        // for it (`field_names`).
         if let Some(f) = extras.output_format.as_deref() {
-            let field = if endpoint == "fal-ai/fast-sdxl" { "format" } else { "output_format" };
-            body[field] = Value::String(f.to_string());
+            body[names.output_format] = Value::String(f.to_string());
         }
 
         let resp_json = self.run(endpoint, &body).await?;
-        self.first_image(model, resp_json).await
+        self.answer_image(model, resp_json).await
     }
 
     async fn estimate_cost(
@@ -953,6 +1221,41 @@ mod tests {
             json!({ "image_url": "data:image/png;base64,aGk=", "sync_mode": true, "output_format": "webp", "operating_resolution": "2048x2048" })
         );
         assert!(cdn.received_requests().await.unwrap()[0].headers.get("authorization").is_none(), "no key to the CDN");
+    }
+
+    /// The 2026 matting models on fal: Bria RMBG 3.0 is sent only the image
+    /// (its optional `prompt` steers the cutout, and a background removal
+    /// takes none), and Recraft's route takes the asked container as
+    /// `output_format` ("enum": ["webp", "png"]).
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/rmbg-3> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/remove-background> (2026-12-23)
+    #[tokio::test]
+    async fn rmbg_3_and_recraft_matting_are_sent_only_what_they_take() {
+        let server = MockServer::start().await;
+        let cutout = png_of(4, 4, |_, _| true);
+        for at in ["/bria/rmbg-3", "/recraft/remove-background"] {
+            Mock::given(method("POST"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "image": { "url": data_uri(&cutout), "content_type": "image/png" } })))
+                .mount(&server)
+                .await;
+        }
+        let p = make_provider(&server.uri());
+        let image = || init_ref(MaterializedRefForm::Url("https://cdn.example/sprite.png".into()));
+        let rmbg = p.generate(&ref_schema("fal/bria-rmbg-3"), &make_base("", "fal/bria-rmbg-3"), &matting_extras(), &image()).await.expect("rmbg 3");
+        assert_eq!((rmbg.data, rmbg.content_type.as_str()), (cutout, "image/png"));
+        let id = "fal/recraft-remove-background";
+        let extras = ImageExtras { output_format: Some("png".into()), ..matting_extras() };
+        p.generate(&ref_schema(id), &make_base("", id), &extras, &image()).await.expect("recraft");
+        let received = server.received_requests().await.unwrap();
+        let bodies: Vec<(String, Value)> = received.iter().map(|r| (r.url.path().to_string(), serde_json::from_slice(&r.body).unwrap())).collect();
+        assert_eq!(
+            bodies,
+            [
+                ("/bria/rmbg-3".to_string(), json!({ "image_url": "https://cdn.example/sprite.png", "sync_mode": true })),
+                ("/recraft/remove-background".to_string(), json!({ "image_url": "https://cdn.example/sprite.png", "sync_mode": true, "output_format": "png" })),
+            ]
+        );
     }
 
     // ─── Segmentation (PixelGenie L7) ─────────────────────────────────────────
@@ -1197,6 +1500,367 @@ mod tests {
         assert_eq!(t2i["image_size"], json!({ "width": 1536, "height": 1024 }));
         assert!(t2i.get("resolution").is_none() && t2i.get("aspect_ratio").is_none(), "{t2i}");
         assert_eq!(body_at(&received, "/blackforestlabs/flux-3/klein/edit-image")["image_urls"].as_array().map(Vec::len), Some(2));
+    }
+
+    /// FLUX 3.1 Image on fal and its fast mode: text-to-image, and with images
+    /// the `/edit-image` twin and one `image_urls` list ("maxItems": 10).
+    /// litegen's tiers go as fal's "1k", "2k" and "4k", and neither endpoint
+    /// gets a size.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/text-to-image> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3.1/fast/edit-image> (2026-12-23)
+    #[tokio::test]
+    async fn flux_3_1_on_fal_routes_by_images() {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
+            .mount(&server).await;
+        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+        let p = make_provider(&server.uri());
+        let image = |url: &str| crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(url.into()), time_s: None };
+        let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() };
+        let rows = [("fal/flux-3.1-image", "blackforestlabs/flux-3.1"), ("fal/flux-3.1-image-fast", "blackforestlabs/flux-3.1/fast")];
+        for (id, base) in rows {
+            for (tier, theirs) in [("1K", "1k"), ("2K", "2k"), ("4K", "4k")] {
+                let mut e = make_extras_no_size();
+                e.resolution = Some(tier.into());
+                e.aspect_ratio = Some("21:9".into());
+                e.extra = Some(json!({ "safety_tolerance": 4, "enable_prompt_expansion": true, "num_images": 4 }));
+                p.generate(&ref_schema(id), &make_base("a canyon", id), &e, &with(vec![])).await.unwrap_or_else(|err| panic!("{id} {tier}: {err:?}"));
+                let received = server.received_requests().await.unwrap();
+                let sent = received.iter().rev().find(|r| r.method == wiremock::http::Method::POST).unwrap();
+                assert_eq!(sent.url.path(), format!("/{base}/text-to-image"), "{id}");
+                let body: Value = serde_json::from_slice(&sent.body).unwrap();
+                assert_eq!((body["resolution"].as_str(), body["aspect_ratio"].as_str(), body["prompt"].as_str()), (Some(theirs), Some("21:9"), Some("a canyon")), "{id}: {body}");
+                assert_eq!((&body["safety_tolerance"], &body["enable_prompt_expansion"]), (&json!(4), &json!(true)), "{id}: {body}");
+                for absent in ["image_size", "image_urls", "image_url", "num_images", "bounding_boxes"] {
+                    assert!(body.get(absent).is_none(), "{id} {absent}: {body}");
+                }
+            }
+            let two = vec![image("https://cdn.example/a.png"), image("https://cdn.example/b.png")];
+            p.generate(&ref_schema(id), &make_base("merge them", id), &make_extras_no_size(), &with(two)).await.unwrap_or_else(|err| panic!("{id} edit: {err:?}"));
+            let received = server.received_requests().await.unwrap();
+            let edit: Value = serde_json::from_slice(&received.iter().find(|r| r.url.path() == format!("/{base}/edit-image")).unwrap_or_else(|| panic!("no call to {base}/edit-image")).body).unwrap();
+            assert_eq!(edit["image_urls"], json!(["https://cdn.example/a.png", "https://cdn.example/b.png"]), "{id}: {edit}");
+            assert!(edit.get("image_url").is_none(), "{id}: {edit}");
+        }
+    }
+
+    /// litegen's layout as fal's `bounding_boxes` on the FLUX 3 family: "draw
+    /// each described object inside its box. Box edges are fractions of the
+    /// image size, with (0, 0) at the top-left. Name boxes in the prompt by
+    /// label, e.g. `A red fox <fox> sits under a red umbrella <umbrella>`". A
+    /// text box quotes its words, and `extra` can't send boxes of its own. A
+    /// description over the schema's 500 characters is refused before any call.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/text-to-image> (2026-12-23)
+    /// @see <https://docs.bfl.ml/flux_3_1/flux31_image_bounding_boxes.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_layout_on_fal_goes_as_flux_3_bounding_boxes() {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
+            .mount(&server).await;
+        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+        let p = make_provider(&server.uri());
+        let layout = |object: &str| -> Vec<crate::types::LayoutItem> {
+            serde_json::from_value(json!([
+                { "box": { "x": 0.25, "y": 0.5, "w": 0.5, "h": 0.25 }, "kind": "object", "prompt": object },
+                { "box": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 0.125 }, "kind": "text", "text": "SAUNA" },
+            ]))
+            .unwrap()
+        };
+        for id in ["fal/flux-3-image", "fal/flux-3-image-klein", "fal/flux-3-image-klein-base", "fal/flux-3.1-image", "fal/flux-3.1-image-fast"] {
+            let mut e = make_extras_no_size();
+            e.layout = Some(layout("a red fox"));
+            e.extra = Some(json!({ "bounding_boxes": [] }));
+            p.generate(&ref_schema(id), &make_base("a poster.", id), &e, &empty_materialized()).await.unwrap_or_else(|err| panic!("{id}: {err:?}"));
+            let received = server.received_requests().await.unwrap();
+            let sent = received.iter().rev().find(|r| r.method == wiremock::http::Method::POST).unwrap();
+            let body: Value = serde_json::from_slice(&sent.body).unwrap();
+            assert_eq!(
+                body["bounding_boxes"],
+                json!([
+                    { "label": "object_1", "description": "a red fox", "box": { "x_min": 0.25, "y_min": 0.5, "x_max": 0.75, "y_max": 0.75 } },
+                    { "label": "text_1", "description": "text reading \"SAUNA\"", "box": { "x_min": 0.0, "y_min": 0.0, "x_max": 1.0, "y_max": 0.125 } },
+                ]),
+                "{id}: {body}"
+            );
+            assert_eq!(body["prompt"], "a poster. It shows a red fox <object_1>, text reading \"SAUNA\" <text_1>.", "{id}");
+        }
+        let sent = server.received_requests().await.unwrap().len();
+        let mut long = make_extras_no_size();
+        long.layout = Some(layout(&"x".repeat(501)));
+        let id = "fal/flux-3.1-image";
+        let err = p.generate(&ref_schema(id), &make_base("a poster", id), &long, &empty_materialized()).await.expect_err("501 characters");
+        assert!(matches!(&err, ProviderError::InvalidRequest(why) if why.contains("500 characters")), "{err:?}");
+        assert_eq!(server.received_requests().await.unwrap().len(), sent, "nothing more was sent");
+    }
+
+    // ─── Bria (FIBO and the image operations) ─────────────────────────────────
+
+    fn bria_ref(role: &str, url: &str) -> crate::proxy::materializer::MaterializedRef {
+        crate::proxy::materializer::MaterializedRef { role: role.into(), form: MaterializedRefForm::Url(url.into()), time_s: None }
+    }
+
+    fn with_refs(refs: Vec<crate::proxy::materializer::MaterializedRef>) -> MaterializedRequest {
+        MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() }
+    }
+
+    /// A mock fal that answers every POST as Bria's endpoints do: the image as
+    /// `image`, and an `images` list that can be empty ("default": []).
+    async fn bria_server() -> MockServer {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "image": { "url": format!("{uri}/one.png"), "content_type": "image/png" }, "images": [], "vgl": {} })))
+            .mount(&server).await;
+        Mock::given(method("GET")).and(path("/one.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"ONEPNG".to_vec())).mount(&server).await;
+        server
+    }
+
+    /// The body last POSTed to `at`.
+    async fn bria_body(server: &MockServer, at: &str) -> Value {
+        let received = server.received_requests().await.unwrap();
+        serde_json::from_slice(&received.iter().rev().find(|r| r.url.path() == format!("/{at}")).unwrap_or_else(|| panic!("no call to {at}")).body).unwrap()
+    }
+
+    /// Bria's people endpoints name the person apart: the init image goes as
+    /// `person_image_url`, and the reference images as what they wear
+    /// (`garment_image_urls`) or hold (`product_image_urls`), whatever order
+    /// they came in. The prompt is their `instruction`, which Bria appends to
+    /// its own and litegen leaves out when there is none.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/virtual-try-on> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/product-holding> (2026-12-23)
+    #[tokio::test]
+    async fn bria_people_endpoints_on_fal_take_the_person_apart_from_the_references() {
+        let server = bria_server().await;
+        let p = make_provider(&server.uri());
+        for (id, at, list) in [
+            ("fal/bria-virtual-try-on", "bria/fibo-edit-1.5/virtual-try-on", "garment_image_urls"),
+            ("fal/bria-product-holding", "bria/fibo-edit-1.5/product-holding", "product_image_urls"),
+        ] {
+            let images = || {
+                with_refs(vec![
+                    bria_ref("reference", "https://cdn.example/a.png"),
+                    bria_ref("init", "https://cdn.example/person.png"),
+                    bria_ref("reference", "https://cdn.example/b.png"),
+                ])
+            };
+            let mut e = make_extras_no_size();
+            (e.steps, e.guidance_scale) = (None, None);
+            let out = p.generate(&ref_schema(id), &make_base("", id), &e, &images()).await.unwrap_or_else(|err| panic!("{id}: {err:?}"));
+            assert_eq!((out.data.as_slice(), out.content_type.as_str()), (&b"ONEPNG"[..], "image/png"), "{id}");
+            assert_eq!(
+                bria_body(&server, at).await,
+                json!({ "seed": 42, "person_image_url": "https://cdn.example/person.png", (list): ["https://cdn.example/a.png", "https://cdn.example/b.png"] }),
+                "{id}: no blank instruction"
+            );
+            e.aspect_ratio = Some("4:5".into());
+            p.generate(&ref_schema(id), &make_base("in her left hand", id), &e, &images()).await.unwrap_or_else(|err| panic!("{id}: {err:?}"));
+            let body = bria_body(&server, at).await;
+            assert_eq!((&body["instruction"], &body["aspect_ratio"]), (&json!("in her left hand"), &json!("4:5")), "{id}: {body}");
+        }
+    }
+
+    /// FLUX's try-on names both images: the person (init) goes as
+    /// `human_image_url`, and the one garment (reference) as
+    /// `garment_image_url`.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/flux-pro/v1/vto> (2026-12-23)
+    #[tokio::test]
+    async fn flux_try_on_on_fal_takes_a_person_and_one_garment() {
+        let server = bria_server().await;
+        let p = make_provider(&server.uri());
+        let id = "fal/flux-pro-vto";
+        let mut e = make_extras_no_size();
+        (e.steps, e.guidance_scale) = (None, None);
+        e.output_format = Some("png".into());
+        let images = with_refs(vec![bria_ref("reference", "https://cdn.example/coat.png"), bria_ref("init", "https://cdn.example/person.png")]);
+        p.generate(&ref_schema(id), &make_base("the coat worn open", id), &e, &images).await.expect("try-on");
+        assert_eq!(
+            bria_body(&server, "fal-ai/flux-pro/v1/vto").await,
+            json!({
+                "prompt": "the coat worn open",
+                "seed": 42,
+                "human_image_url": "https://cdn.example/person.png",
+                "garment_image_url": "https://cdn.example/coat.png",
+                "output_format": "png",
+            })
+        );
+    }
+
+    /// Bria's FIBO on fal. A generation takes the prompt, and FIBO 2 a style
+    /// or one reference image as `image_url`; its tiers are "1K" and "2K", and
+    /// FIBO Gen 1.5's "1MP" and "4MP". An edit takes the prompt as
+    /// `instruction`, its images as `image_urls` and a mask as `mask_url`. The
+    /// image comes back as `image` beside an empty `images`.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/generate> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/edit> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-gen-1.5/text-to-image> (2026-12-23)
+    #[tokio::test]
+    async fn bria_fibo_on_fal_sends_brias_own_fields() {
+        let server = bria_server().await;
+        let p = make_provider(&server.uri());
+        let mut e = make_extras_no_size();
+        (e.steps, e.guidance_scale) = (None, None);
+        e.aspect_ratio = Some("16:10".into());
+        e.resolution = Some("2K".into());
+        e.style = Some("Kodak Film".into());
+        let id = "fal/bria-fibo-2";
+        let out = p.generate(&ref_schema(id), &make_base("a canyon", id), &e, &empty_materialized()).await.expect("fibo 2");
+        assert_eq!((out.data.as_slice(), out.content_type.as_str()), (&b"ONEPNG"[..], "image/png"));
+        assert_eq!(
+            bria_body(&server, "bria/fibo-2/generate").await,
+            json!({ "prompt": "a canyon", "seed": 42, "style": "Kodak Film", "aspect_ratio": "16:10", "resolution": "2K" })
+        );
+        let mut plain = make_extras_no_size();
+        (plain.steps, plain.guidance_scale) = (None, None);
+        p.generate(&ref_schema(id), &make_base("a canyon", id), &plain, &with_refs(vec![bria_ref("redux", "https://cdn.example/r.png")])).await.expect("inspire");
+        assert_eq!(bria_body(&server, "bria/fibo-2/generate").await, json!({ "prompt": "a canyon", "seed": 42, "image_url": "https://cdn.example/r.png" }));
+
+        let id = "fal/bria-fibo-gen-1.5";
+        for (tier, theirs) in [("1K", "1MP"), ("2K", "4MP")] {
+            let mut e = make_extras_no_size();
+            (e.steps, e.guidance_scale) = (None, None);
+            e.resolution = Some(tier.into());
+            p.generate(&ref_schema(id), &make_base("a canyon", id), &e, &empty_materialized()).await.expect("fibo gen 1.5");
+            assert_eq!(bria_body(&server, "bria/fibo-gen-1.5/text-to-image").await["resolution"], theirs);
+        }
+
+        for (id, at) in [("fal/bria-fibo-2-edit", "bria/fibo-2/edit"), ("fal/bria-fibo-edit-1.5", "bria/fibo-edit-1.5/edit")] {
+            let mut two = make_extras_no_size();
+            (two.steps, two.guidance_scale) = (None, None);
+            two.aspect_ratio = Some("16:9".into());
+            let images = vec![bria_ref("init", "https://cdn.example/a.png"), bria_ref("init", "https://cdn.example/b.png")];
+            p.generate(&ref_schema(id), &make_base("put a on b", id), &two, &with_refs(images)).await.unwrap_or_else(|err| panic!("{id}: {err:?}"));
+            assert_eq!(
+                bria_body(&server, at).await,
+                json!({ "instruction": "put a on b", "seed": 42, "aspect_ratio": "16:9", "image_urls": ["https://cdn.example/a.png", "https://cdn.example/b.png"] }),
+                "{id}"
+            );
+            let masked = vec![bria_ref("mask", "https://cdn.example/m.png"), bria_ref("init", "https://cdn.example/a.png")];
+            p.generate(&ref_schema(id), &make_base("a red door", id), &plain, &with_refs(masked)).await.unwrap_or_else(|err| panic!("{id} masked: {err:?}"));
+            assert_eq!(
+                bria_body(&server, at).await,
+                json!({ "instruction": "a red door", "seed": 42, "image_urls": ["https://cdn.example/a.png"], "mask_url": "https://cdn.example/m.png" }),
+                "{id}"
+            );
+        }
+    }
+
+    /// What Bria's FIBO endpoints don't take is refused before any call: a
+    /// style "not with 'image_url'"; a mask on more than one image
+    /// ("Single-image requests only"); an aspect ratio with one image ("A
+    /// single image always keeps its own ratio"); and GenFill or Eraser with
+    /// no mask (`mask_url` is required on both).
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/edit> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/genfill/v2> (2026-12-23)
+    #[tokio::test]
+    async fn bria_on_fal_refuses_what_its_endpoints_do_not_take() {
+        let server = bria_server().await;
+        let p = make_provider(&server.uri());
+        let init = || bria_ref("init", "https://cdn.example/a.png");
+        let mask = || bria_ref("mask", "https://cdn.example/m.png");
+        let mut styled = make_extras_no_size();
+        styled.style = Some("Hard Flash".into());
+        let mut framed = make_extras_no_size();
+        framed.aspect_ratio = Some("16:9".into());
+        let cases = [
+            ("fal/bria-fibo-2", styled, vec![bria_ref("redux", "https://cdn.example/r.png")], "a style can't go with a reference image"),
+            ("fal/bria-fibo-2-edit", make_extras_no_size(), vec![init(), init(), mask()], "a mask edits a single image"),
+            ("fal/bria-fibo-edit-1.5", make_extras_no_size(), vec![init(), init(), mask()], "a mask edits a single image"),
+            ("fal/bria-fibo-2-edit", ImageExtras { aspect_ratio: Some("16:9".into()), ..make_extras_no_size() }, vec![init()], "an aspect_ratio needs at least 2 images"),
+            ("fal/bria-fibo-edit-1.5", framed, vec![init()], "an aspect_ratio needs at least 2 images"),
+            ("fal/bria-genfill-v2", make_extras_no_size(), vec![init()], "send a mask, or a region to edit"),
+            ("fal/bria-eraser", make_extras_no_size(), vec![init()], "send a mask, or a region to edit"),
+        ];
+        for (id, e, refs, says) in cases {
+            let err = p.generate(&ref_schema(id), &make_base("x", id), &e, &with_refs(refs)).await.expect_err(id);
+            assert!(matches!(&err, ProviderError::InvalidRequest(why) if why.contains(says)), "{id} ({says}): {err:?}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing was sent");
+    }
+
+    /// Bria's image operations on fal, each with its own field names: GenFill
+    /// v2's `instruction` and `steps_num`, Eraser with no prompt, Replace
+    /// Background's `prompt` and `negative_prompt`, the 2x/4x upscaler's
+    /// `output_type`, Upscale Exact's `output_format`, and the two cutouts a
+    /// prompt describes.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/genfill/v2> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/eraser> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/replace-background> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/increase-resolution> (2026-12-23)
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/upscale/image/exact> (2026-12-23)
+    #[tokio::test]
+    async fn bria_operations_on_fal_send_their_own_fields() {
+        let server = bria_server().await;
+        let p = make_provider(&server.uri());
+        let bare = || ImageExtras { steps: None, guidance_scale: None, ..make_extras_no_size() };
+        let init = || bria_ref("init", "https://cdn.example/a.png");
+        let mask = || bria_ref("mask", "https://cdn.example/m.png");
+        let (a, m) = ("https://cdn.example/a.png", "https://cdn.example/m.png");
+        let mut swap = make_base("a kitchen", "fal/bria-replace-background");
+        swap.negative_prompt = Some("people".into());
+        let cases = [
+            ("fal/bria-genfill-v2", "bria/genfill/v2", make_base("a red door", "x"), ImageExtras { steps: Some(40), ..bare() }, vec![init(), mask()],
+                json!({ "instruction": "a red door", "seed": 42, "steps_num": 40, "image_url": a, "mask_url": m })),
+            ("fal/bria-eraser", "bria/fibo-edit-1.5/eraser", make_base("", "x"), ImageExtras { extra: Some(json!({ "composite": true })), ..bare() }, vec![init(), mask()],
+                json!({ "seed": 42, "composite": true, "image_url": a, "mask_url": m })),
+            ("fal/bria-replace-background", "bria/replace-background", swap, bare(), vec![init()],
+                json!({ "prompt": "a kitchen", "negative_prompt": "people", "seed": 42, "image_url": a })),
+            ("fal/bria-increase-resolution", "bria/increase-resolution", make_base("", "x"), ImageExtras { output_format: Some("jpeg".into()), extra: Some(json!({ "desired_increase": 4 })), ..bare() }, vec![init()],
+                json!({ "image_url": a, "desired_increase": 4, "output_type": "jpeg" })),
+            ("fal/bria-upscale-exact", "bria/upscale/image/exact", make_base("", "x"), ImageExtras { output_format: Some("png".into()), ..bare() }, vec![init()],
+                json!({ "seed": 42, "image_url": a, "output_format": "png" })),
+            ("fal/bria-guided-remove-background", "bria/guided-remove-background", BaseGenerationRequest { seed: None, ..make_base("only the chair", "x") }, bare(), vec![init()],
+                json!({ "prompt": "only the chair", "image_url": a })),
+            ("fal/bria-extract-object", "bria/extract-object", BaseGenerationRequest { seed: None, ..make_base("the red car", "x") }, ImageExtras { extra: Some(json!({ "autocrop": true })), ..bare() }, vec![init()],
+                json!({ "prompt": "the red car", "autocrop": true, "image_url": a })),
+        ];
+        for (id, at, base, e, refs, want) in cases {
+            let out = p.generate(&ref_schema(id), &base, &e, &with_refs(refs)).await.unwrap_or_else(|err| panic!("{id}: {err:?}"));
+            assert_eq!(out.data, b"ONEPNG", "{id}: the answer's one `image`");
+            assert_eq!(bria_body(&server, at).await, want, "{id}");
+        }
+    }
+
+    /// Bria Expand takes a canvas, not pixels per side: litegen's `expand`
+    /// becomes `canvas_size` with the image at `original_image_location`, its
+    /// own size read from its bytes. "Area must be under 25 megapixels", so a
+    /// larger canvas is refused before any call, as is a request with no side
+    /// to grow.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/expand> (2026-12-23)
+    #[tokio::test]
+    async fn bria_expand_on_fal_sends_the_canvas_and_the_images_place_on_it() {
+        use base64::Engine;
+        let server = bria_server().await;
+        let p = make_provider(&server.uri());
+        let id = "fal/bria-expand";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(png_of(40, 30, |_, _| true));
+        let init = || init_ref(MaterializedRefForm::Base64(b64.clone()));
+        let grow = |left, top, right, bottom| ImageExtras {
+            expand: Some(crate::types::Expand { left, top, right, bottom }),
+            extra: Some(json!({ "preserve_alpha": false, "canvas_size": [1, 1] })),
+            ..matting_extras()
+        };
+        let out = p.generate(&ref_schema(id), &make_base("a meadow", id), &grow(10, 0, 20, 5), &init()).await.expect("expanded");
+        assert_eq!(out.data, b"ONEPNG");
+        assert_eq!(
+            bria_body(&server, "bria/fibo-edit-1.5/expand").await,
+            json!({
+                "image_url": format!("data:image/png;base64,{b64}"), "prompt": "a meadow", "seed": 42, "preserve_alpha": false,
+                "canvas_size": [70, 35], "original_image_size": [40, 30], "original_image_location": [10, 0],
+            })
+        );
+        // No prompt: "the model is asked only to extend the image".
+        p.generate(&ref_schema(id), &make_base("", id), &grow(0, 8, 0, 0), &init()).await.expect("expanded without a prompt");
+        assert!(bria_body(&server, "bria/fibo-edit-1.5/expand").await.get("prompt").is_none());
+        let sent = server.received_requests().await.unwrap().len();
+        for (e, says) in [(grow(5000, 5000, 0, 0), "25 megapixels"), (grow(0, 0, 0, 0), "at least one side")] {
+            let err = p.generate(&ref_schema(id), &make_base("", id), &e, &init()).await.expect_err(says);
+            assert!(matches!(&err, ProviderError::InvalidRequest(why) if why.contains(says)), "{says}: {err:?}");
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), sent, "nothing more was sent");
     }
 
     /// FLUX 3 Klein base on fal: fal serves it only at its /lora endpoints
@@ -1445,6 +2109,7 @@ mod tests {
             ("fal/recraft-v4.1-utility", "fal-ai/recraft/v4.1/utility/text-to-image"),
             ("fal/recraft-v4.1-utility-pro", "fal-ai/recraft/v4.1/utility/pro/text-to-image"),
             ("fal/recraft-v4.1-flash", "recraft/v4.1/flash/text-to-image"),
+            ("fal/recraft-v4.1-flash-v2", "recraft/v4.1/flash/v2/text-to-image"),
             // V2 at the registry's listed id; its page redirects to fal-ai/recraft/v2/text-to-image.
             ("fal/recraft-v2", "fal-ai/recraft-20b"),
         ];
@@ -1488,7 +2153,7 @@ mod tests {
     async fn recraft_operations_on_fal_send_their_own_fields() {
         let server = MockServer::start().await;
         let uri = server.uri();
-        for at in ["/fal-ai/recraft/vectorize", "/fal-ai/recraft/upscale/crisp", "/fal-ai/recraft/upscale/creative"] {
+        for at in ["/fal-ai/recraft/vectorize", "/recraft/vectorize/pro", "/fal-ai/recraft/upscale/crisp", "/fal-ai/recraft/upscale/creative"] {
             Mock::given(method("POST")).and(path(at))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "image": { "url": format!("{uri}/one.svg"), "content_type": "image/svg+xml" } })))
                 .mount(&server).await;
@@ -1513,7 +2178,7 @@ mod tests {
         styled.extra = Some(json!({ "style_match": "precise" }));
         let refs = vec![image("style", "https://cdn.example/s1.png"), image("style", "https://cdn.example/s2.png")];
         p.generate(&ref_schema("fal/recraft-v4-style"), &make_base("a fox", "fal/recraft-v4-style"), &styled, &with(refs)).await.expect("style");
-        for id in ["fal/recraft-vectorize", "fal/recraft-upscale-crisp", "fal/recraft-upscale-creative"] {
+        for id in ["fal/recraft-vectorize", "fal/recraft-vectorize-pro", "fal/recraft-upscale-crisp", "fal/recraft-upscale-creative"] {
             let out = p.generate(&ref_schema(id), &make_base("", id), &make_extras_no_size(), &with(vec![image("init", "https://cdn.example/a.png")])).await.unwrap_or_else(|err| panic!("{id}: {err:?}"));
             assert_eq!(out.content_type, "image/svg+xml", "{id}: fal's own content_type");
         }
@@ -1527,7 +2192,7 @@ mod tests {
         let style = &bodies("/recraft/v4/style/text-to-image")[0];
         assert_eq!(style["image_urls"], json!(["https://cdn.example/s1.png", "https://cdn.example/s2.png"]), "{style}");
         assert_eq!(style["style_match"], "precise", "{style}");
-        for at in ["/fal-ai/recraft/vectorize", "/fal-ai/recraft/upscale/crisp", "/fal-ai/recraft/upscale/creative"] {
+        for at in ["/fal-ai/recraft/vectorize", "/recraft/vectorize/pro", "/fal-ai/recraft/upscale/crisp", "/fal-ai/recraft/upscale/creative"] {
             assert_eq!(bodies(at), vec![json!({ "image_url": "https://cdn.example/a.png" })], "{at}");
         }
     }

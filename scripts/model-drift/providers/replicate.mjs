@@ -4,7 +4,8 @@
 //  - black-forest-labs flux*: the owner page lists every model the owner
 //    publishes (no pagination).
 //  - stability-ai sd* (stable-diffusion*, sdxl): the owner page, minus its
-//    language and audio models.
+//    language and audio models. Its SD 3.5 models ran on Stability's own API and
+//    went with it (all three pages answered 404 on 2026-12-23).
 //  - video: replicate/video is a community AnimateDiff build
 //    (lucataco/animate-diff) pinned to one version, so its versions page is its
 //    source. Replicate's text-to-video collection is a curated showcase, not a
@@ -40,13 +41,23 @@ const MODELS = {
   'replicate/flux-dev': 'black-forest-labs/flux-dev',
   'replicate/flux-schnell': 'black-forest-labs/flux-schnell',
   'replicate/flux-3-image': 'black-forest-labs/flux-3-image',
+  'replicate/flux-3.1-image': 'black-forest-labs/flux-3.1-image',
+  // Carried beside BFL's own and fal's routes: a hub's route is carried whether
+  // or not the vendor is carried direct (the user, 2026-11-04).
+  'replicate/flux-2-pro': 'black-forest-labs/flux-2-pro',
+  'replicate/flux-2-max': 'black-forest-labs/flux-2-max',
+  'replicate/flux-2-flex': 'black-forest-labs/flux-2-flex',
+  'replicate/flux-2-dev': 'black-forest-labs/flux-2-dev',
+  'replicate/flux-2-klein-9b': 'black-forest-labs/flux-2-klein-9b',
+  'replicate/flux-2-klein-4b': 'black-forest-labs/flux-2-klein-4b',
+  'replicate/flux-kontext-pro': 'black-forest-labs/flux-kontext-pro',
+  'replicate/flux-kontext-max': 'black-forest-labs/flux-kontext-max',
+  'replicate/flux-1.1-pro-ultra': 'black-forest-labs/flux-1.1-pro-ultra',
+  'replicate/flux-fill-pro': 'black-forest-labs/flux-fill-pro',
   'replicate/sdxl': ref(SDXL),
   'replicate/sd3': 'stability-ai/stable-diffusion-3',
-  // Carried as Replicate routes beside stability/* (the user, 2026-11-04).
-  'replicate/sd3.5-large': 'stability-ai/stable-diffusion-3.5-large',
-  'replicate/sd3.5-large-turbo': 'stability-ai/stable-diffusion-3.5-large-turbo',
-  'replicate/sd3.5-medium': 'stability-ai/stable-diffusion-3.5-medium',
   'replicate/video': ref(ANIMATE_DIFF),
+  'replicate/flux-3-video': 'black-forest-labs/flux-3',
 };
 
 // Official models: the ones the adapter addresses by owner/name, no version.
@@ -160,40 +171,31 @@ export default {
       pattern: new RegExp(`^(?:${PINNED.map((p) => p.slug.replace(/[.]/g, '\\.')).join('|')}):[0-9a-f]{64}$`),
       reason: 'another version of a model we pin to one version — a new version shows as a changed *-versions snapshot, not as a new model',
     },
-    // Skips decided 2026-09-11 (docs/superpowers/2026-09-11-model-drift-decisions.md).
-    // FLUX.1 ids are listed one by one so a new FLUX.1 model still surfaces.
+    // Listed one by one, so a new FLUX model still surfaces.
+    ...['flux-canny-dev', 'flux-canny-pro', 'flux-depth-dev', 'flux-depth-pro'].map((name) => ({
+      id: `black-forest-labs/${name}`,
+      reason: 'skipped 2026-12-23: it follows a control image (edges, depth), which no litegen reference role names',
+    })),
     ...[
-      'flux-1.1-pro-ultra',
-      'flux-1.1-pro-ultra-finetuned',
-      'flux-canny-dev',
-      'flux-canny-pro',
-      'flux-depth-dev',
-      'flux-depth-pro',
       'flux-dev-lora',
-      'flux-fill-dev',
-      'flux-fill-pro',
-      'flux-kontext-dev',
-      'flux-kontext-dev-lora',
-      'flux-kontext-max',
-      'flux-kontext-pro',
-      'flux-krea-dev',
-      'flux-pro-finetuned',
-      'flux-redux-dev',
-      'flux-redux-schnell',
       'flux-schnell-lora',
-      'flux-video-upscale',
+      'flux-kontext-dev-lora',
+      'flux-2-klein-4b-base-lora',
+      'flux-2-klein-9b-base-lora',
+      'flux-pro-finetuned',
+      'flux-1.1-pro-ultra-finetuned',
     ].map((name) => ({
       id: `black-forest-labs/${name}`,
-      reason: 'skipped 2026-09-11: another FLUX.1 model or FLUX tool; we carry flux-1.1-pro, flux-pro, flux-dev and flux-schnell here',
+      reason: "skipped 2026-12-23: it runs the caller's own LoRA or finetune, which a catalog row can't name",
     })),
-    {
-      pattern: /^black-forest-labs\/flux-2-/,
-      reason: 'skipped 2026-09-11: FLUX.2 on Replicate — BFL direct and fal cover it',
-    },
-    {
-      id: 'black-forest-labs/flux-3',
-      reason: "skipped 2026-09-11: FLUX 3 is a video model — decide together with BFL's own flux-3-video",
-    },
+    ...['flux-fill-dev', 'flux-kontext-dev', 'flux-krea-dev', 'flux-redux-dev', 'flux-redux-schnell', 'flux-2-klein-4b-base', 'flux-2-klein-9b-base'].map((name) => ({
+      id: `black-forest-labs/${name}`,
+      reason: 'brought to the user 2026-12-23: an open-weights variant (a FLUX.1 tool, or an undistilled [klein]) of a model carried here',
+    })),
+    ...['flux-video-upscale', 'flux-video-upscale-v2'].map((name) => ({
+      id: `black-forest-labs/${name}`,
+      reason: 'brought to the user 2026-12-23: it upscales a clip, billed by that clip; litegen has no video upscale operation',
+    })),
     ...['stable-diffusion', 'stable-diffusion-img2img', 'stable-diffusion-inpainting'].map((name) => ({
       id: `stability-ai/${name}`,
       reason: 'skipped 2026-09-11: an SD 1.5/2.1-era model',

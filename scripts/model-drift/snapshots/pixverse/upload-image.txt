@@ -1,6 +1,6 @@
 # request property descriptions
-image: Local image file. Provide either image or image_url, not both.
-image_url: Public image URL. Provide either image_url or image, not both. The URL must return image/jpeg, image/jpg, image/png, or image/webp; application/octet-stream is not supported.
+image: Local image file. Provide either image or image_url, not both. V7: Each image must be at most 20 MB, with a long-to-short side ratio of at most 4:1.
+image_url: Public image URL. Provide either image_url or image, not both. The URL must return image/jpeg, image/jpg, image/png, or image/webp; application/octet-stream is not supported. V7: Each image must be at most 20 MB, with a long-to-short side ratio of at most 4:1.
 
 {
   "POST /openapi/v2/image/upload (multipart/form-data)": {

@@ -1,0 +1,48 @@
+## 接口文档 › 提交 Hy3D 生成任务
+| 参数名称 | 必选 | 类型 | 参数描述 |
+| model | 是 | string | 混元生3d 模型名称，默认为 hy-3d-3.6。 示例值：hy-3d-3.6 |
+| prompt | 否 | string | 文生3d，3d 内容的描述，支持中英文正向提示词。 最多支持1024个 utf-8 字符。 image_base64、image_url 和 prompt 必填其一，且 prompt 和 image_base64/image_url 不能同时存在。 示例值：一只小猫 |
+| image_base64 | 否 | string | 输入图 base64 数据。 大小: 单边分辨率在 [128, 5000] 范围内，大小≤6m (因 base64编码后会大30%左右)。 格式: jpg，png，jpeg，webp。 image_base64、image_url 和 prompt 必填其一，且 prompt 和 image_base64/image_url 不能同时存在。image_base64 须去掉 data:image/...base64前缀。 示例值：/9j/4QlQaHR0c...N6a2M5ZCI |
+| image_url | 否 | string | 输入图 url。 大小: 单边分辨率在 [128, 5000] 范围内，大小＜10m。 格式: jpg，png，jpeg，webp。 image_base64、image_url 和 prompt 必填其一，且 prompt 和 image_base64/image_url 不能同时存在。 多图的时候需要同时传入 image_url，此时 image_url 为正视图。 示例值： https://cos.ap-guangzhou.myqcloud.com/image.jpg |
+| multi_view_images | 否 | array of view_image | 多视角的模型图片，视角参考值： 多图的时候需要同时传入 image_url，此时 image_url 为正视图 back：后视图 left：左视图 right：右视图 top：顶视图 bottom：底视图 left_front：左前45°视图 right_front：右前45°视图 每个视角仅限制一张图片，除正视图外，必须至少提供一个其他视角。 视角：以物体自身朝向为准，例如面对镜头时，其左手侧在画面右侧，拍该侧即 left。 图片分辨率限制：单边分辨率在 [128, 5000] 范围内。 支持图片格式：支持 jpg 或 png。 详情请参见 multi_view_images 数据结构。 |
+| generate_type | 否 | string | 生成任务类型，默认 Normal。 Normal：生成带纹理的几何模型。 Geometry：生成不带纹理的几何模型（白模）。 不支持其他取值，枚举值区分大小写。 Geometry 时 enable_pbr、seam_less、tex_res、tex_fmt、bake_lighting、ao_strength 均不生效，传入后忽略。 |
+| face_count | 否 | int | 生成的目标面数，默认：2000000，生成几何模型的目标面数，该参数为建议值，范围是 [1000, 2000000]。 |
+| style | 否 | string | 3D 模型纹理风格，默认为空字符串 ""（不带风格），支持 qinghuaci、china_style、sculpture、cartoon、cyberpunk。 仅文本输入支持，Normal、Geometry 均可用。 单图或多图输入不支持，传入时拒绝提交。 |
+| enable_pbr | 否 | bool | 是否生成 PBR 纹理结果，默认 false。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 false 不代表纯几何，纯几何由 generate_type=Geometry 指定。 |
+| seam_less | 否 | bool | 生成纹理贴图偏好，true：优先减少接缝，false：优先保留细节，默认 false。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 |
+| tex_res | 否 | string | 生成纹理贴图分辨率，支持 2k、4k、8k，默认 4k。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 |
+| tex_fmt | 否 | string | 生成纹理贴图格式，支持 png、jpeg、jpg、webp，默认 jpeg。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 |
+| bake_lighting | 否 | bool | 是否将输入图中的光照效果烘焙到贴图，默认为 false。开启后，贴图会保留输入图中的光影，使外观更接近原图，关闭时，去除光照影响，生成固有色贴图。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 |
+| ao_strength | 否 | float | AO（环境光遮蔽）强度，范围为 [0, 1]，默认为 0。 仅多图输入且 generate_type=Normal 时支持，Normal 模式下单图或文本输入不支持，传入时拒绝提交。generate_type=Geometry 时不生效，传入后忽略。 |
+| result_format | 否 | string | 生成模型的格式，默认返回 OBJ、GLB 格式（generate_type 选择 Geometry 时，默认返回 GLB 格式），可选值：OBJ、GLB、STL、FBX、USDZ。 注意：一次只能指定一种额外导出的目标格式，默认的基础格式文件仍会一并返回。 示例值：STL |
+| 参数名称 | 类型 | 描述 |
+| id | string | 任务 id（有效期24小时）。 示例值：1315932989749215232 |
+| request_id | string | 唯一请求 id，由服务端生成，每次请求都会返回（若请求因其他原因未能抵达服务端，则该次请求不会获得 request_id）。定位问题时需要提供该次请求的 request_id。 |
+| object | string | 返回对象类型。3d 任务固定返回 3d_job。 |
+| created_at | integer | 任务创建时间。 |
+| status | string | completed：任务成功，failed：任务失败，in_progress：执行中，queued：等待中。 示例值：completed |
+
+## 接口文档 › 查询 Hy3D 生成任务
+| 参数名称 | 必选 | 类型 | 描述 |
+| model | 否 | string | 混元生3d 模型名称，默认为 hy-3d-3.6。 示例值：hy-3d-3.6 |
+| id | 是 | string | 任务 id。 示例值：1357237233311637504 |
+| 参数名称 | 类型 | 描述 |
+| status | string | completed：任务成功，failed：任务失败，in_progress：执行中，queued：等待中。 示例值：completed |
+| request_id | string | 唯一请求 id，由服务端生成，每次请求都会返回（若请求因其他原因未能抵达服务端，则该次请求不会获得 request_id）。定位问题时需要提供该次请求的 request_id。 |
+| object | string | 返回对象类型，3d 任务固定返回 3d_job。 |
+| created_at | integer | 任务创建时间。 |
+| completed_at | integer | 任务完成时间。 |
+| result_credit_consumed | integer | 本次任务消耗的积分数量。 |
+| result_credit_details | string | 本次任务积分消耗明细。 |
+| data | array of object | 生成结果列表，包含生成的 3d 模型文件及相关资源信息；详情请参见 data 数据结构。 |
+
+## 数据结构 › multi_view_images
+| 参数名称 | 必选 | 类型 | 参数描述 |
+| view_type | 是 | string | 参考图片的视角类型。 |
+| view_image_url | 是 | string | 对应视角参考图片的 URL 地址。 |
+
+## 数据结构 › data
+| 参数名称 | 类型 | 描述 |
+| type | string | 生成结果文件类型。 type 为 obj 时实际下载 .zip；解压含 .obj 网格、.mtl 材质和贴图。开启 enable_pbr=true 时，金属度、粗糙度、法线贴图包含在压缩包及 glb 文件中。 示例值：obj |
+| url | string | 生成结果文件下载地址。 |
+| preview_image_url | string | 生成结果预览图下载地址。 |

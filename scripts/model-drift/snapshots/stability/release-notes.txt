@@ -1,3 +1,5 @@
+December 16, 2026 · Signature Models (beta)
+December 10, 2026 · Image, 3D and legacy API retirement
 May 20, 2026 · Stable Audio 3.0
 August 1, 2025 · API Pricing Notice
 July 24, 2025 · API Deprecation and Pricing Notice

@@ -16,28 +16,40 @@
 //           in this design, now with "Auth: `Authorization: Bearer <API_KEY>`".
 //   new     POST /<endpoint>/<model>, model in the path, API key only. The
 //           video adapter speaks this design since 2026-11-03 (POST
-//           /text-to-video/<model>, /image-to-video/<model>, GET /tasks).
+//           /text-to-video/<model>, /image-to-video/<model>, and since
+//           2026-12-23 /omni-video/<model>; GET /tasks), the image adapter
+//           since 2026-12-23 for the models with no legacy id we use (POST
+//           /image-generation/<model>).
 //   Both adapters authenticate with the API key ("API Key authentication must
 //   be used to call Kling AI API"); the AK/SK JWT is legacy-only.
 // Images: the legacy /v1/images/generations page is still published, so its
-// `model_name` enum is the id list. Video: Kling deleted the legacy
-// /v1/videos/text2video and /v1/videos/image2video docs together with the
-// Kling 1.6 / 2.1 pages that carried them (both retired 2026-09-15). Every
-// video model's page now documents only the new API, so video ids are the new
-// API's path models (`/text-to-video/kling-2.6`), and each carried video
-// model's typings evidence is its own page's request body.
-//   images      POST /v1/images/generations (the Image 2.1 page; the Image 3.0
-//               page documents the same endpoint with a byte-identical body)
+// `model_name` enum is the id list for Image 2.1 and 3.0. Image 3.0's own page
+// moved to the new design on 2026-12-01 ("The legacy API will remain available,
+// and there are currently no plans to discontinue it"), as did 3.0 Omni's and
+// O1's. Video: Kling deleted the legacy /v1/videos/text2video and
+// /v1/videos/image2video docs together with the Kling 1.6 / 2.1 pages that
+// carried them (both retired 2026-09-15). Every video model's page now
+// documents only the new API, so video ids are the new API's path models
+// (`/text-to-video/kling-2.6`), and each carried video model's typings evidence
+// is its own page's request body.
+// Image ids of the new design keep their endpoint (`image-generation/kling-4.0`):
+// Image 4.0 and Video 4.0 share the path model `kling-4.0`.
+//   images      POST /v1/images/generations (the Image 2.1 page)
+//   image-<ver> POST /image-generation/<model>: every image page on the new design
 //   t2v-<ver>, i2v-<ver>  POST /text-to-video/<model>, /image-to-video/<model>:
-//               every text/image-to-video page Kling publishes — the family the
-//               adapter's text2video / image2video calls belong to — so an
-//               uncarried model on it surfaces as `new`
+//               every text/image-to-video page Kling publishes, so an uncarried
+//               model on it surfaces as `new`
+//   omni-<ver>  POST /omni-video/<model>: every omni page (reference images; the
+//               only endpoint of 3.0 Omni and O1)
 //   capability-video, capability-image  index: the capability maps, which the
 //               request bodies defer to for per-model support ("Different model
 //               versions support varying ranges") and models/kling.yaml cites
-//   pages       index: the video/image API pages in llms.txt — a new model
-//               family's page (e.g. a future `video/3-5/text-to-video`) shows up
-//               here first; give it a t2v/i2v source
+//   prices-video, prices-image  index: every Kling model's rows of the price
+//               pages models/kling.yaml quotes
+//   pages       index: the video/image API pages in llms.txt, without their
+//               per-operation sub-pages (create-…, query-…) — a new model
+//               family's page (e.g. a future `video/5-0/text-to-video`) shows up
+//               here first; give it a source of its own
 // The old image-2-0 / image-1-5 lifecycle sources watched those pages for their
 // 2026-09-15 retirement notice; Kling deleted the pages on retirement, as they
 // anticipated. The retired models now surface as `missing` instead.
@@ -138,13 +150,17 @@ const legacyPage = (key, page, endpoint) => {
   };
 };
 
-/** A new-design video page: the id is the model in its `POST /<family>/<model>` path. */
-const videoPage = (key, page, family) => {
+/**
+ * A new-design page: the id is the model in its `POST /<family>/<model>` path,
+ * or the whole path for an image page (Image 4.0 and Video 4.0 are both
+ * `kling-4.0`).
+ */
+const pathPage = (key, page, family) => {
   const task = (md) => {
     const t = createTask(md);
     const m = t.endpoint.match(new RegExp(`^POST /${family}/(kling-[\\w.-]+)$`));
     if (!m) throw new Error(`page documents ${t.endpoint}, expected POST /${family}/<model> — the page moved to another API`);
-    return { ...t, model: m[1] };
+    return { ...t, model: family === 'image-generation' ? `${family}/${m[1]}` : m[1] };
   };
   return {
     key,
@@ -155,20 +171,56 @@ const videoPage = (key, page, family) => {
   };
 };
 
-/** A capability map: its per-model tables, verbatim minus prose descriptions. */
+/**
+ * A capability map: its per-model tables, verbatim minus prose descriptions.
+ * The lineup's section is "## Model Information" (it was "## Models" until
+ * 2026-12): a row per model, its name first.
+ */
+const LINEUP = 'Model Information';
 const capabilityMap = (key, page, tables) => ({
   key,
   index: true,
   url: `${DOCS}/guides/capability-map/${page}.md`,
   expect: 'text',
-  extract: (md) => table(section(md, 'Models')).slice(2).map((l) => cells(l)[0].toLowerCase().replace(/\s+/g, '-')),
-  snapshot: (md) => tables.map((t) => `# ${t}\n${table(section(md, t)).join('\n')}`).join('\n\n') + '\n',
+  extract: (md) => table(section(md, LINEUP)).slice(2).map((l) => cells(l)[0].toLowerCase().replace(/\s+/g, '-')),
+  snapshot: (md) => [LINEUP, ...tables].map((t) => `# ${t}\n${table(section(md, t)).join('\n')}`).join('\n\n') + '\n',
 });
+
+/** Every table row on a price page whose model is a Kling model (not Avatar, Lip Sync, …), under its header. */
+function klingPrices(md) {
+  const out = [];
+  let header = null;
+  for (const l of md.split('\n')) {
+    if (!l.startsWith('|')) header = null;
+    else if (!header) header = l;
+    else if (/^\| Kling /.test(l)) {
+      if (!out.includes(header)) out.push(header);
+      out.push(l);
+    }
+  }
+  if (!out.length) throw new Error('no Kling model in a price table — the page was restructured');
+  return out;
+}
+const prices = (key, page) => ({
+  key,
+  index: true,
+  url: `${DOCS}/pricing/base/${page}.md`,
+  expect: 'text',
+  extract: (md) => klingPrices(md).filter((l) => /^\| Kling /.test(l)).map((l) => cells(l)[0].toLowerCase().replace(/\s+/g, '-')),
+  snapshot: (md) => klingPrices(md).join('\n') + '\n',
+});
+
+/** The API pages in llms.txt, one per capability: not their create-…/query-… sub-pages. */
+const apiPages = (md) =>
+  [...md.matchAll(/\/document-api\/api\/((?:video|image)\/[\w./-]+?)\.md/g)]
+    .map((m) => m[1])
+    .filter((p) => !/\/(?:create|query|delete|init|add|clear|preview|identify)-[\w-]+$/.test(p));
 
 export default {
   provider: 'kling',
   // Image ids: the legacy `model_name` the image adapter sends
-  // (litegen-core/src/providers/image/kling.rs resolve_model strips `kling/`).
+  // (litegen-core/src/providers/image/kling.rs resolve_model strips `kling/`),
+  // or the path of the current design (image/kling.rs `path_model`).
   // Video ids: the current API's path model, which the video adapter sends
   // (video/kling.rs `path_model`, since 2026-11-03). The path namespace also
   // separates the ids the legacy API shared across endpoints (kling-v3 was
@@ -176,40 +228,62 @@ export default {
   models: {
     'kling/kling-v2-1': 'kling-v2-1',
     'kling/kling-v3': 'kling-v3',
+    'kling/kling-v4': 'image-generation/kling-4.0',
+    'kling/kling-v3-omni': 'image-generation/kling-3.0-omni',
+    'kling/kling-image-o1': 'image-generation/kling-image-o1',
     'kling/video-kling-v2-5-turbo': 'kling-2.5-turbo',
     'kling/video-kling-v2-6': 'kling-2.6',
     'kling/video-kling-v3': 'kling-3.0',
     'kling/video-kling-v3-turbo': 'kling-3.0-turbo',
+    'kling/video-kling-v3-omni': 'kling-3.0-omni',
+    'kling/video-kling-o1': 'kling-o1',
     'kling/video-kling-v4': 'kling-4.0',
+    'kling/video-kling-v4-flash': 'kling-4.0-flash',
+    'kling/video-kling-v4-5-preview': 'kling-4.5-preview',
   },
   sources: [
     legacyPage('images', 'image/2-1/image-generation', 'POST /v1/images/generations'),
-    videoPage('t2v-2-5-turbo', 'video/2-5-turbo/text-to-video', 'text-to-video'),
-    videoPage('i2v-2-5-turbo', 'video/2-5-turbo/image-to-video', 'image-to-video'),
-    videoPage('t2v-2-6', 'video/2-6/text-to-video', 'text-to-video'),
-    videoPage('i2v-2-6', 'video/2-6/image-to-video', 'image-to-video'),
-    videoPage('t2v-3-0', 'video/3-0-omni/text-to-video', 'text-to-video'),
-    videoPage('i2v-3-0', 'video/3-0-omni/image-to-video', 'image-to-video'),
-    videoPage('t2v-3-0-turbo', 'video/3-0-turbo/text-to-video', 'text-to-video'),
-    videoPage('i2v-3-0-turbo', 'video/3-0-turbo/image-to-video', 'image-to-video'),
-    videoPage('t2v-4-0', 'video/4-0/text-to-video', 'text-to-video'),
-    videoPage('i2v-4-0', 'video/4-0/image-to-video', 'image-to-video'),
-    // Kling 4.0 Flash (new 2026-11-16, not carried): its pages showed up in `pages`, so it
-    // surfaces as `new` until it is carried or acknowledged.
-    videoPage('t2v-4-0-flash', 'video/4-0-flash/text-to-video', 'text-to-video'),
-    videoPage('i2v-4-0-flash', 'video/4-0-flash/image-to-video', 'image-to-video'),
-    capabilityMap('capability-video', 'video', ['Models', 'Text to Video', 'Image to Video']),
-    capabilityMap('capability-image', 'image', ['Models', 'Text to Image', 'Image to Image']),
+    pathPage('image-3-0', 'image/3-0-omni/image-generation', 'image-generation'),
+    pathPage('image-3-0-omni', 'image/3-0-omni/image-omni', 'image-generation'),
+    pathPage('image-o1', 'image/o1/image-generation', 'image-generation'),
+    pathPage('image-4-0', 'image/4-0/image-generation', 'image-generation'),
+    pathPage('t2v-2-5-turbo', 'video/2-5-turbo/text-to-video', 'text-to-video'),
+    pathPage('i2v-2-5-turbo', 'video/2-5-turbo/image-to-video', 'image-to-video'),
+    pathPage('t2v-2-6', 'video/2-6/text-to-video', 'text-to-video'),
+    pathPage('i2v-2-6', 'video/2-6/image-to-video', 'image-to-video'),
+    pathPage('t2v-3-0', 'video/3-0-omni/text-to-video', 'text-to-video'),
+    pathPage('i2v-3-0', 'video/3-0-omni/image-to-video', 'image-to-video'),
+    pathPage('t2v-3-0-turbo', 'video/3-0-turbo/text-to-video', 'text-to-video'),
+    pathPage('i2v-3-0-turbo', 'video/3-0-turbo/image-to-video', 'image-to-video'),
+    pathPage('t2v-4-0', 'video/4-0/text-to-video', 'text-to-video'),
+    pathPage('i2v-4-0', 'video/4-0/image-to-video', 'image-to-video'),
+    pathPage('t2v-4-0-flash', 'video/4-0-flash/text-to-video', 'text-to-video'),
+    pathPage('i2v-4-0-flash', 'video/4-0-flash/image-to-video', 'image-to-video'),
+    pathPage('t2v-4-5-preview', 'video/4-5-preview/text-to-video', 'text-to-video'),
+    pathPage('i2v-4-5-preview', 'video/4-5-preview/image-to-video', 'image-to-video'),
+    pathPage('omni-3-0', 'video/3-0-omni/video-omni', 'omni-video'),
+    pathPage('omni-o1', 'video/o1/video-omni', 'omni-video'),
+    pathPage('omni-4-0', 'video/4-0/video-omni', 'omni-video'),
+    pathPage('omni-4-0-flash', 'video/4-0-flash/video-omni', 'omni-video'),
+    capabilityMap('capability-video', 'video', ['Text to Video', 'Image to Video', 'Omni Reference']),
+    capabilityMap('capability-image', 'image', ['Single Image Generation', 'Reference and Control']),
+    prices('prices-video', 'video'),
+    prices('prices-image', 'image'),
     {
       key: 'pages',
       index: true,
       url: 'https://kling.ai/document-api/llms.txt',
       expect: 'text',
-      extract: /\/document-api\/api\/((?:video|image)\/[\w./-]+?)\.md/g,
+      extract: apiPages,
     },
   ],
   // kling-v1, kling-v2-master, kling-v2-1-master and kling-v2-new (skipped
   // 2026-09-11: retiring 2026-09-15) retired and left every source with the
   // legacy video docs, so their acknowledgements are gone too.
-  acknowledged: [],
+  acknowledged: [
+    {
+      id: 'image-generation/kling-3.0',
+      reason: 'Image 3.0, carried as kling/kling-v3 through the legacy /v1/images/generations (`model_name` kling-v3), which Kling keeps and which alone takes a negative prompt (2026-12-23)',
+    },
+  ],
 };

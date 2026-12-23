@@ -63,6 +63,9 @@ components:
             - MiniMax-H3-Highspeed
             - MiniMax-H3-Lite
             - MiniMax-H3-Max
+            - MiniMax-H3-Max-Turbo
+            - MiniMax-H3-MG
+            - MiniMax-H3-NC
         content:
           type: array
           items:
@@ -72,6 +75,7 @@ components:
           enum:
             - 480P
             - 768P
+            - 1080P
             - 2K
         duration:
           type: integer
@@ -109,6 +113,9 @@ components:
                 - quality
               default: balanced
           additionalProperties: false
+        generate_audio:
+          type: boolean
+          default: true
         callback_url:
           type: string
         response_format:

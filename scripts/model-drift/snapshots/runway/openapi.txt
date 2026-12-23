@@ -1,7 +1,9 @@
-# image/video endpoints
+# image/video/mesh endpoints
 /v1/avatar_videos
 /v1/generate/image
+/v1/generate/mesh
 /v1/generate/video
+/v1/image_to_mesh
 /v1/image_to_vector
 /v1/image_to_video
 /v1/image_upscale
@@ -9,13 +11,475 @@
 /v1/recipes/multi_shot_video
 /v1/recipes/product_campaign_image
 /v1/text_to_image
+/v1/text_to_mesh
 /v1/text_to_video
 /v1/video_to_audio
 /v1/video_to_hdr
 /v1/video_to_video
 /v1/video_upscale
 
+# deprecated values
+/v1/image_to_video hailuo3 resolution 2K: Use "2k" instead.
+/v1/image_to_video hailuo3 resolution 768P: Use "768p" instead.
+/v1/image_to_video happyhorse_1_0 resolution 1080P: Use "1080p" instead.
+/v1/image_to_video happyhorse_1_0 resolution 720P: Use "720p" instead.
+/v1/image_to_video seedance2_5 ratio 2880:3840: Use "2494:3326" instead.
+/v1/image_to_video seedance2_5 ratio 3840:1646: Use "4398:1886" instead.
+/v1/image_to_video seedance2_5 ratio 3840:2880: Use "3326:2494" instead.
+/v1/image_to_video seedance2_5 ratio 3840:3840: Use "2880:2880" instead.
+/v1/image_to_video seedance2_6 ratio 2880:3840: Use "2494:3326" instead.
+/v1/image_to_video seedance2_6 ratio 3840:1646: Use "4398:1886" instead.
+/v1/image_to_video seedance2_6 ratio 3840:2880: Use "3326:2494" instead.
+/v1/image_to_video seedance2_6 ratio 3840:3840: Use "2880:2880" instead.
+/v1/text_to_video hailuo3 resolution 2K: Use "2k" instead.
+/v1/text_to_video hailuo3 resolution 768P: Use "768p" instead.
+/v1/text_to_video seedance2_5 ratio 2880:3840: Use "2494:3326" instead.
+/v1/text_to_video seedance2_5 ratio 3840:1646: Use "4398:1886" instead.
+/v1/text_to_video seedance2_5 ratio 3840:2880: Use "3326:2494" instead.
+/v1/text_to_video seedance2_5 ratio 3840:3840: Use "2880:2880" instead.
+/v1/text_to_video seedance2_6 ratio 2880:3840: Use "2494:3326" instead.
+/v1/text_to_video seedance2_6 ratio 3840:1646: Use "4398:1886" instead.
+/v1/text_to_video seedance2_6 ratio 3840:2880: Use "3326:2494" instead.
+/v1/text_to_video seedance2_6 ratio 3840:3840: Use "2880:2880" instead.
+
 {
+  "POST /v1/image_to_mesh (application/json)": {
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "enablePbr": {
+            "default": false,
+            "type": "boolean"
+          },
+          "faceCount": {
+            "default": 500000,
+            "maximum": 1500000,
+            "minimum": 40000,
+            "type": "integer"
+          },
+          "generateType": {
+            "default": "Normal",
+            "enum": [
+              "Normal",
+              "Geometry"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "const": "hunyuan_3d_3_1_pro",
+            "type": "string"
+          },
+          "referenceImages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "default": "front",
+                  "enum": [
+                    "front",
+                    "back",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "left_front",
+                    "right_front"
+                  ],
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "referenceImages",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "decimationTarget": {
+            "default": 500000,
+            "maximum": 2000000,
+            "minimum": 5000,
+            "type": "integer"
+          },
+          "imageUri": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 13,
+                "pattern": "^https:\\/\\/.*",
+                "type": "string"
+              },
+              {
+                "maxLength": 5000,
+                "minLength": 13,
+                "pattern": "^runway:\\/\\/.*",
+                "type": "string"
+              },
+              {
+                "maxLength": 5242880,
+                "minLength": 13,
+                "pattern": "^data:image\\/.*",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "trellis_2",
+            "type": "string"
+          },
+          "remesh": {
+            "default": true,
+            "type": "boolean"
+          },
+          "resolution": {
+            "default": 1024,
+            "enum": [
+              512,
+              1024,
+              1536
+            ],
+            "type": "number"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "textureSize": {
+            "default": 2048,
+            "enum": [
+              1024,
+              2048,
+              4096
+            ],
+            "type": "number"
+          }
+        },
+        "required": [
+          "imageUri",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "autoSize": {
+            "default": false,
+            "type": "boolean"
+          },
+          "faceLimit": {
+            "maximum": 2000000,
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "geometryQuality": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "detailed"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "const": "tripo3d_h3_1",
+            "type": "string"
+          },
+          "modelSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "orientation": {
+            "enum": [
+              "default",
+              "align_image"
+            ],
+            "type": "string"
+          },
+          "pbr": {
+            "default": true,
+            "type": "boolean"
+          },
+          "referenceImages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "enum": [
+                    "front",
+                    "left",
+                    "back",
+                    "right"
+                  ],
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          },
+          "texture": {
+            "default": true,
+            "type": "boolean"
+          },
+          "textureAlignment": {
+            "enum": [
+              "original_image",
+              "geometry"
+            ],
+            "type": "string"
+          },
+          "textureQuality": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "detailed"
+            ],
+            "type": "string"
+          },
+          "textureSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "referenceImages",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "autoSize": {
+            "default": false,
+            "type": "boolean"
+          },
+          "faceLimit": {
+            "maximum": 5000000,
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "geometryQuality": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "detailed"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "const": "tripo3d_h3_5",
+            "type": "string"
+          },
+          "modelSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "orientation": {
+            "enum": [
+              "default",
+              "align_image"
+            ],
+            "type": "string"
+          },
+          "pbr": {
+            "default": true,
+            "type": "boolean"
+          },
+          "referenceImages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "enum": [
+                    "front",
+                    "left",
+                    "back",
+                    "right"
+                  ],
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          },
+          "texture": {
+            "default": true,
+            "type": "boolean"
+          },
+          "textureAlignment": {
+            "enum": [
+              "original_image",
+              "geometry"
+            ],
+            "type": "string"
+          },
+          "textureQuality": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "detailed",
+              "extreme"
+            ],
+            "type": "string"
+          },
+          "textureSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "upscale": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "referenceImages",
+          "model"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/image_to_vector (application/json)": {
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "imageUri": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 13,
+                "pattern": "^https:\\/\\/.*",
+                "type": "string"
+              },
+              {
+                "maxLength": 5000,
+                "minLength": 13,
+                "pattern": "^runway:\\/\\/.*",
+                "type": "string"
+              },
+              {
+                "maxLength": 5242880,
+                "minLength": 13,
+                "pattern": "^data:image\\/.*",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "ideogram_vector",
+            "type": "string"
+          },
+          "vectorizationMode": {
+            "enum": [
+              "simple",
+              "default"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "imageUri",
+          "model"
+        ],
+        "type": "object"
+      }
+    ]
+  },
   "POST /v1/image_to_video (application/json)": {
     "oneOf": [
       {
@@ -348,6 +812,7 @@
         "type": "object"
       },
       {
+        "additionalProperties": false,
         "properties": {
           "contentModeration": {
             "additionalProperties": false,
@@ -1151,10 +1616,467 @@
       {
         "additionalProperties": false,
         "properties": {
+          "audio": {
+            "type": "boolean"
+          },
+          "duration": {
+            "maximum": 45,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "model": {
+            "const": "happywan",
+            "type": "string"
+          },
+          "promptImage": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "maxLength": 2048,
+                    "minLength": 13,
+                    "pattern": "^https:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5000,
+                    "minLength": 13,
+                    "pattern": "^runway:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5242880,
+                    "minLength": 13,
+                    "pattern": "^data:image\\/.*",
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "position": {
+                      "enum": [
+                        "first",
+                        "last"
+                      ],
+                      "type": "string"
+                    },
+                    "uri": {
+                      "anyOf": [
+                        {
+                          "maxLength": 2048,
+                          "minLength": 13,
+                          "pattern": "^https:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5000,
+                          "minLength": 13,
+                          "pattern": "^runway:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5242880,
+                          "minLength": 13,
+                          "pattern": "^data:image\\/.*",
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "uri"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              }
+            ]
+          },
+          "promptText": {
+            "maxLength": 25000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "992:432",
+              "854:480",
+              "752:560",
+              "640:640",
+              "560:752",
+              "480:854",
+              "1470:630",
+              "1280:720",
+              "1112:834",
+              "960:960",
+              "834:1112",
+              "720:1280",
+              "2206:946",
+              "1920:1080",
+              "1664:1248",
+              "1440:1440",
+              "1248:1664",
+              "1080:1920",
+              "auto_480p",
+              "auto_720p",
+              "auto_1080p"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          },
+          "referenceVideos": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:video\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "promptImage",
+          "promptText",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "dynamicRange": {
+              "const": "hdr"
+            }
+          },
+          "required": [
+            "dynamicRange"
+          ]
+        },
+        "properties": {
+          "audio": {
+            "type": "boolean"
+          },
+          "duration": {
+            "maximum": 45,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "dynamicRange": {
+            "enum": [
+              "sdr",
+              "hdr"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "const": "happywan_prime",
+            "type": "string"
+          },
+          "promptImage": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "maxLength": 2048,
+                    "minLength": 13,
+                    "pattern": "^https:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5000,
+                    "minLength": 13,
+                    "pattern": "^runway:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5242880,
+                    "minLength": 13,
+                    "pattern": "^data:image\\/.*",
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "position": {
+                      "enum": [
+                        "first",
+                        "last"
+                      ],
+                      "type": "string"
+                    },
+                    "uri": {
+                      "anyOf": [
+                        {
+                          "maxLength": 2048,
+                          "minLength": 13,
+                          "pattern": "^https:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5000,
+                          "minLength": 13,
+                          "pattern": "^runway:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5242880,
+                          "minLength": 13,
+                          "pattern": "^data:image\\/.*",
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "uri"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              }
+            ]
+          },
+          "promptText": {
+            "maxLength": 25000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "992:432",
+              "854:480",
+              "752:560",
+              "640:640",
+              "560:752",
+              "480:854",
+              "1470:630",
+              "1280:720",
+              "1112:834",
+              "960:960",
+              "834:1112",
+              "720:1280",
+              "2206:946",
+              "1920:1080",
+              "1664:1248",
+              "1440:1440",
+              "1248:1664",
+              "1080:1920",
+              "auto_480p",
+              "auto_720p",
+              "auto_1080p",
+              "4410:1890",
+              "3840:2160",
+              "3336:2502",
+              "2880:2880",
+              "2502:3336",
+              "2160:3840",
+              "4096:2160",
+              "auto_4k"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          },
+          "referenceVideos": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:video\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "promptImage",
+          "promptText",
+          "model"
+        ],
+        "then": {
+          "properties": {
+            "ratio": {
+              "enum": [
+                "4410:1890",
+                "3840:2160",
+                "3336:2502",
+                "2880:2880",
+                "2502:3336",
+                "2160:3840",
+                "4096:2160",
+                "auto_4k"
+              ]
+            }
+          },
+          "required": [
+            "ratio"
+          ]
+        },
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
           "duration": {
             "maximum": 30,
             "minimum": 3,
             "type": "integer"
+          },
+          "hdr": {
+            "type": "boolean"
           },
           "model": {
             "const": "kling_4",
@@ -1200,7 +2122,8 @@
           "ratio": {
             "enum": [
               "auto_720p",
-              "auto_1080p"
+              "auto_1080p",
+              "auto_4k"
             ],
             "type": "string"
           },
@@ -1245,6 +2168,81 @@
             "maxItems": 10,
             "minItems": 0,
             "type": "array"
+          }
+        },
+        "required": [
+          "promptImage",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 45,
+                "minimum": 3,
+                "type": "integer"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "kling_4_5",
+            "type": "string"
+          },
+          "promptImage": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "maxLength": 2048,
+                    "minLength": 13,
+                    "pattern": "^https:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5000,
+                    "minLength": 13,
+                    "pattern": "^runway:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5242880,
+                    "minLength": 13,
+                    "pattern": "^data:image\\/.*",
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "items": {},
+                "maxItems": 2,
+                "minItems": 1,
+                "type": "array"
+              }
+            ]
+          },
+          "promptText": {
+            "maxLength": 52000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "default": "auto_1080p",
+            "enum": [
+              "auto_480p",
+              "auto_1080p"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -2610,6 +3608,116 @@
             "default": true,
             "type": "boolean"
           },
+          "duration": {
+            "default": 5,
+            "maximum": 60,
+            "minimum": 3,
+            "type": "integer"
+          },
+          "model": {
+            "const": "pixverse_v7",
+            "type": "string"
+          },
+          "promptImage": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "maxLength": 2048,
+                    "minLength": 13,
+                    "pattern": "^https:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5000,
+                    "minLength": 13,
+                    "pattern": "^runway:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5242880,
+                    "minLength": 13,
+                    "pattern": "^data:image\\/.*",
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "position": {
+                      "const": "first",
+                      "type": "string"
+                    },
+                    "uri": {
+                      "anyOf": [
+                        {
+                          "maxLength": 2048,
+                          "minLength": 13,
+                          "pattern": "^https:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5000,
+                          "minLength": 13,
+                          "pattern": "^runway:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5242880,
+                          "minLength": 13,
+                          "pattern": "^data:image\\/.*",
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "uri",
+                    "position"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 1,
+                "minItems": 1,
+                "type": "array"
+              }
+            ]
+          },
+          "promptText": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "resolution": {
+            "default": "720p",
+            "enum": [
+              "480p",
+              "720p",
+              "1080p",
+              "2k"
+            ],
+            "type": "string"
+          },
+          "seed": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "promptImage",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "default": true,
+            "type": "boolean"
+          },
           "bitrate": {
             "default": "standard",
             "enum": [
@@ -2911,12 +4019,366 @@
               "1440:1440",
               "1248:1664",
               "1080:1920",
-              "3840:1646",
+              "4398:1886",
               "3840:2160",
+              "3326:2494",
+              "2880:2880",
+              "2494:3326",
+              "2160:3840",
+              "3840:1646",
               "3840:2880",
               "3840:3840",
-              "2880:3840",
-              "2160:3840"
+              "2880:3840"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "seed": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "promptImage",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "default": true,
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 30,
+                "minimum": 4,
+                "type": "integer"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "seedance2_5_flash",
+            "type": "string"
+          },
+          "outputFormat": {
+            "enum": [
+              "mp4",
+              "mov"
+            ],
+            "type": "string"
+          },
+          "promptImage": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "maxLength": 2048,
+                    "minLength": 13,
+                    "pattern": "^https:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5000,
+                    "minLength": 13,
+                    "pattern": "^runway:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5242880,
+                    "minLength": 13,
+                    "pattern": "^data:image\\/.*",
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "items": {
+                  "properties": {
+                    "position": {
+                      "enum": [
+                        "first",
+                        "last"
+                      ],
+                      "type": "string"
+                    },
+                    "uri": {
+                      "anyOf": [
+                        {
+                          "maxLength": 2048,
+                          "minLength": 13,
+                          "pattern": "^https:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5000,
+                          "minLength": 13,
+                          "pattern": "^runway:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5242880,
+                          "minLength": 13,
+                          "pattern": "^data:image\\/.*",
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "uri"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "promptText": {
+            "maxLength": 15000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "992:432",
+              "854:480",
+              "752:560",
+              "640:640",
+              "560:752",
+              "480:854",
+              "1470:630",
+              "1280:720",
+              "1112:834",
+              "960:960",
+              "834:1112",
+              "720:1280"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
+          "seed": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "promptImage",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "default": true,
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 30,
+                "minimum": 4,
+                "type": "integer"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "seedance2_6",
+            "type": "string"
+          },
+          "outputFormat": {
+            "enum": [
+              "mp4",
+              "mov"
+            ],
+            "type": "string"
+          },
+          "promptImage": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "maxLength": 2048,
+                    "minLength": 13,
+                    "pattern": "^https:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5000,
+                    "minLength": 13,
+                    "pattern": "^runway:\\/\\/.*",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 5242880,
+                    "minLength": 13,
+                    "pattern": "^data:image\\/.*",
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "items": {
+                  "properties": {
+                    "position": {
+                      "enum": [
+                        "first",
+                        "last"
+                      ],
+                      "type": "string"
+                    },
+                    "uri": {
+                      "anyOf": [
+                        {
+                          "maxLength": 2048,
+                          "minLength": 13,
+                          "pattern": "^https:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5000,
+                          "minLength": 13,
+                          "pattern": "^runway:\\/\\/.*",
+                          "type": "string"
+                        },
+                        {
+                          "maxLength": 5242880,
+                          "minLength": 13,
+                          "pattern": "^data:image\\/.*",
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "uri"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "promptText": {
+            "maxLength": 15000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "1470:630",
+              "1280:720",
+              "1112:834",
+              "960:960",
+              "834:1112",
+              "720:1280",
+              "2206:946",
+              "1920:1080",
+              "1664:1248",
+              "1440:1440",
+              "1248:1664",
+              "1080:1920",
+              "4398:1886",
+              "3840:2160",
+              "3326:2494",
+              "2880:2880",
+              "2494:3326",
+              "2160:3840",
+              "3840:1646",
+              "3840:2880",
+              "3840:3840",
+              "2880:3840"
             ],
             "type": "string"
           },
@@ -3883,6 +5345,54 @@
       }
     ]
   },
+  "POST /v1/image_upscale (application/json)": {
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "imageUri": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 13,
+                "pattern": "^https:\\/\\/.*",
+                "type": "string"
+              },
+              {
+                "maxLength": 5000,
+                "minLength": 13,
+                "pattern": "^runway:\\/\\/.*",
+                "type": "string"
+              },
+              {
+                "maxLength": 5242880,
+                "minLength": 13,
+                "pattern": "^data:image\\/.*",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "nano_banana_3_upscale",
+            "type": "string"
+          },
+          "resolution": {
+            "enum": [
+              "2k",
+              "4k",
+              "8k"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "imageUri",
+          "model"
+        ],
+        "type": "object"
+      }
+    ]
+  },
   "POST /v1/text_to_image (application/json)": {
     "oneOf": [
       {
@@ -4088,7 +5598,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -4199,7 +5709,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -4334,7 +5844,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -4423,7 +5933,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -4516,7 +6026,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -4614,7 +6124,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -4740,7 +6250,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -4859,7 +6369,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -4979,7 +6489,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -5126,7 +6636,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -5273,7 +6783,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -5701,6 +7211,219 @@
         "additionalProperties": false,
         "properties": {
           "model": {
+            "const": "krea_image_3",
+            "type": "string"
+          },
+          "negativePromptText": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "2048:2048",
+              "1824:2288",
+              "1776:2368",
+              "1680:2512",
+              "1536:2736",
+              "2288:1824",
+              "2368:1776",
+              "2512:1680",
+              "2736:1536",
+              "3136:1344",
+              "auto"
+            ],
+            "type": "string"
+          },
+          "referenceImages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 7,
+            "minItems": 0,
+            "type": "array"
+          },
+          "seed": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "thinkingMode": {
+            "enum": [
+              "fast",
+              "high"
+            ],
+            "type": "string"
+          },
+          "variant": {
+            "enum": [
+              "berry",
+              "jam"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "promptText",
+          "ratio",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "highspeed": {
+            "type": "boolean"
+          },
+          "model": {
+            "const": "minimax_h3_image",
+            "type": "string"
+          },
+          "outputCount": {
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "promptText": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "1024:1024",
+              "1152:928",
+              "928:1152",
+              "1184:896",
+              "896:1184",
+              "1248:832",
+              "832:1248",
+              "1376:768",
+              "768:1376",
+              "1440:736",
+              "736:1440",
+              "1568:672",
+              "672:1568",
+              "1760:576",
+              "576:1760",
+              "2048:2048",
+              "2304:1824",
+              "1824:2304",
+              "2368:1760",
+              "1760:2368",
+              "2496:1664",
+              "1664:2496",
+              "2720:1536",
+              "1536:2720",
+              "2912:1440",
+              "1440:2912",
+              "3136:1344",
+              "1344:3136",
+              "3552:1184",
+              "1184:3552",
+              "4096:4096",
+              "4576:3648",
+              "3648:4576",
+              "4736:3552",
+              "3552:4736",
+              "5024:3360",
+              "3360:5024",
+              "5472:3072",
+              "3072:5472",
+              "5792:2912",
+              "2912:5792",
+              "6272:2688",
+              "2688:6272",
+              "7104:2368",
+              "2368:7104",
+              "auto_1k",
+              "auto_2k",
+              "auto_4k"
+            ],
+            "type": "string"
+          },
+          "referenceImages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 16,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "promptText",
+          "ratio",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
             "const": "muse_image",
             "type": "string"
           },
@@ -5783,6 +7506,98 @@
         "additionalProperties": false,
         "properties": {
           "model": {
+            "const": "muse_image_2",
+            "type": "string"
+          },
+          "outputCount": {
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outputFormat": {
+            "enum": [
+              "webp",
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "2464:1056",
+              "2048:1152",
+              "1920:1280",
+              "1792:1344",
+              "1760:1408",
+              "1600:1600",
+              "1408:1760",
+              "1344:1792",
+              "1280:1920",
+              "1152:2048",
+              "1056:2464",
+              "auto"
+            ],
+            "type": "string"
+          },
+          "referenceImages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "tag": {
+                  "maxLength": 16,
+                  "minLength": 3,
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "promptText",
+          "ratio",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
             "const": "nano_banana_2.1",
             "type": "string"
           },
@@ -5850,7 +7665,7 @@
                 "tag": {
                   "maxLength": 16,
                   "minLength": 3,
-                  "pattern": "^[a-z][a-z0-9_]+$",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
                   "type": "string"
                 },
                 "uri": {
@@ -5896,6 +7711,176 @@
         "required": [
           "promptText",
           "ratio",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "background": {
+            "enum": [
+              "opaque",
+              "transparent"
+            ],
+            "type": "string"
+          },
+          "maskUri": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 13,
+                "pattern": "^https:\\/\\/.*",
+                "type": "string"
+              },
+              {
+                "maxLength": 5000,
+                "minLength": 13,
+                "pattern": "^runway:\\/\\/.*",
+                "type": "string"
+              },
+              {
+                "maxLength": 5242880,
+                "minLength": 13,
+                "pattern": "^data:image\\/.*",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "nano_banana_3",
+            "type": "string"
+          },
+          "outputCount": {
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outputFormat": {
+            "enum": [
+              "png",
+              "svg"
+            ],
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 45000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "1024:1024",
+              "832:1248",
+              "1248:832",
+              "864:1152",
+              "1152:864",
+              "895:1120",
+              "1120:895",
+              "756:1344",
+              "1344:756",
+              "1493:640",
+              "512:2048",
+              "2048:512",
+              "352:2816",
+              "2816:352",
+              "2048:2048",
+              "1664:2496",
+              "2496:1664",
+              "1752:2336",
+              "2336:1752",
+              "1817:2272",
+              "2272:1817",
+              "1530:2720",
+              "2720:1530",
+              "3061:1312",
+              "1024:4096",
+              "4096:1024",
+              "704:5632",
+              "5632:704",
+              "4096:4096",
+              "3328:4992",
+              "4992:3328",
+              "3504:4672",
+              "4672:3504",
+              "3634:4544",
+              "4544:3634",
+              "3060:5440",
+              "5440:3060",
+              "6122:2624",
+              "2048:8192",
+              "8192:2048",
+              "1408:11264",
+              "11264:1408",
+              "8192:8192",
+              "6656:9984",
+              "9984:6656",
+              "7008:9344",
+              "9344:7008",
+              "7268:9088",
+              "9088:7268",
+              "6120:10880",
+              "10880:6120",
+              "12244:5248",
+              "4096:16384",
+              "16384:4096",
+              "2816:22528",
+              "22528:2816"
+            ],
+            "type": "string"
+          },
+          "referenceImages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "tag": {
+                  "maxLength": 16,
+                  "minLength": 3,
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 14,
+            "type": "array"
+          },
+          "thinkingLevel": {
+            "enum": [
+              "minimal",
+              "medium",
+              "high"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "promptText",
           "model"
         ],
         "type": "object"
@@ -6176,6 +8161,302 @@
         "required": [
           "promptText",
           "ratio",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "background": {
+            "enum": [
+              "transparent",
+              "opaque"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "const": "seedream5.5",
+            "type": "string"
+          },
+          "outputCount": {
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outputFormat": {
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "1024:1024",
+              "1152:864",
+              "864:1152",
+              "1424:800",
+              "800:1424",
+              "1248:832",
+              "832:1248",
+              "1568:672",
+              "1536:1536",
+              "1792:1344",
+              "1344:1792",
+              "2048:1152",
+              "1152:2048",
+              "1872:1248",
+              "1248:1872",
+              "2352:1008",
+              "2048:2048",
+              "2368:1776",
+              "1776:2368",
+              "2816:1584",
+              "1584:2816",
+              "2496:1664",
+              "1664:2496",
+              "3136:1344",
+              "2880:2880",
+              "3264:2448",
+              "2448:3264",
+              "3840:2160",
+              "2160:3840",
+              "3504:2336",
+              "2336:3504",
+              "4368:1872",
+              "auto_1k",
+              "auto_1.5k",
+              "auto_2k",
+              "auto_4k"
+            ],
+            "type": "string"
+          },
+          "referenceImages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "promptText",
+          "ratio",
+          "model"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "POST /v1/text_to_mesh (application/json)": {
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "enablePbr": {
+            "default": false,
+            "type": "boolean"
+          },
+          "faceCount": {
+            "default": 500000,
+            "maximum": 1500000,
+            "minimum": 40000,
+            "type": "integer"
+          },
+          "generateType": {
+            "default": "Normal",
+            "enum": [
+              "Normal",
+              "Geometry"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "const": "hunyuan_3d_3_1_pro",
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "promptText",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "autoSize": {
+            "default": false,
+            "type": "boolean"
+          },
+          "faceLimit": {
+            "maximum": 2000000,
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "geometryQuality": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "detailed"
+            ],
+            "type": "string"
+          },
+          "imageSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "model": {
+            "const": "tripo3d_h3_1",
+            "type": "string"
+          },
+          "modelSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "pbr": {
+            "default": true,
+            "type": "boolean"
+          },
+          "promptText": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "texture": {
+            "default": true,
+            "type": "boolean"
+          },
+          "textureQuality": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "detailed"
+            ],
+            "type": "string"
+          },
+          "textureSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "promptText",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "autoSize": {
+            "default": false,
+            "type": "boolean"
+          },
+          "faceLimit": {
+            "maximum": 5000000,
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "geometryQuality": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "detailed"
+            ],
+            "type": "string"
+          },
+          "imageSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "model": {
+            "const": "tripo3d_h3_5",
+            "type": "string"
+          },
+          "modelSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "pbr": {
+            "default": true,
+            "type": "boolean"
+          },
+          "promptText": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "texture": {
+            "default": true,
+            "type": "boolean"
+          },
+          "textureQuality": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "detailed",
+              "extreme"
+            ],
+            "type": "string"
+          },
+          "textureSeed": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "upscale": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "promptText",
           "model"
         ],
         "type": "object"
@@ -6939,10 +9220,399 @@
       {
         "additionalProperties": false,
         "properties": {
+          "audio": {
+            "type": "boolean"
+          },
+          "duration": {
+            "maximum": 45,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "model": {
+            "const": "happywan",
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 25000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "992:432",
+              "854:480",
+              "752:560",
+              "640:640",
+              "560:752",
+              "480:854",
+              "1470:630",
+              "1280:720",
+              "1112:834",
+              "960:960",
+              "834:1112",
+              "720:1280",
+              "2206:946",
+              "1920:1080",
+              "1664:1248",
+              "1440:1440",
+              "1248:1664",
+              "1080:1920",
+              "auto_480p",
+              "auto_720p",
+              "auto_1080p"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          },
+          "referenceVideos": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:video\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          },
+          "references": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 50,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "promptText",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "dynamicRange": {
+              "const": "hdr"
+            }
+          },
+          "required": [
+            "dynamicRange"
+          ]
+        },
+        "properties": {
+          "audio": {
+            "type": "boolean"
+          },
+          "duration": {
+            "maximum": 45,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "dynamicRange": {
+            "enum": [
+              "sdr",
+              "hdr"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "const": "happywan_prime",
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 25000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "992:432",
+              "854:480",
+              "752:560",
+              "640:640",
+              "560:752",
+              "480:854",
+              "1470:630",
+              "1280:720",
+              "1112:834",
+              "960:960",
+              "834:1112",
+              "720:1280",
+              "2206:946",
+              "1920:1080",
+              "1664:1248",
+              "1440:1440",
+              "1248:1664",
+              "1080:1920",
+              "auto_480p",
+              "auto_720p",
+              "auto_1080p",
+              "4410:1890",
+              "3840:2160",
+              "3336:2502",
+              "2880:2880",
+              "2502:3336",
+              "2160:3840",
+              "4096:2160",
+              "auto_4k"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          },
+          "referenceVideos": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:video\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          },
+          "references": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 50,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "promptText",
+          "model"
+        ],
+        "then": {
+          "properties": {
+            "ratio": {
+              "enum": [
+                "4410:1890",
+                "3840:2160",
+                "3336:2502",
+                "2880:2880",
+                "2502:3336",
+                "2160:3840",
+                "4096:2160",
+                "auto_4k"
+              ]
+            }
+          },
+          "required": [
+            "ratio"
+          ]
+        },
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
           "duration": {
             "maximum": 30,
             "minimum": 3,
             "type": "integer"
+          },
+          "hdr": {
+            "type": "boolean"
           },
           "model": {
             "const": "kling_4",
@@ -6963,8 +9633,13 @@
               "1080:1920",
               "1440:1440",
               "2200:940",
+              "3840:2160",
+              "2160:3840",
+              "2880:2880",
+              "4396:1884",
               "auto_720p",
-              "auto_1080p"
+              "auto_1080p",
+              "auto_4k"
             ],
             "type": "string"
           },
@@ -7013,6 +9688,64 @@
         },
         "required": [
           "promptText",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "type": "boolean"
+          },
+          "draftTaskId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 45,
+                "minimum": 3,
+                "type": "integer"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "kling_4_5",
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 52000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "992:432",
+              "854:480",
+              "752:560",
+              "640:640",
+              "560:752",
+              "480:854",
+              "2206:946",
+              "1920:1080",
+              "1664:1248",
+              "1440:1440",
+              "1248:1664",
+              "1080:1920",
+              "auto_480p",
+              "auto_1080p"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
           "model"
         ],
         "type": "object"
@@ -7634,6 +10367,346 @@
       {
         "additionalProperties": false,
         "properties": {
+          "duration": {
+            "maximum": 30,
+            "minimum": 4,
+            "type": "integer"
+          },
+          "model": {
+            "const": "muse_video_2",
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "1680:720",
+              "1280:720",
+              "960:720",
+              "720:720",
+              "720:960",
+              "720:1280"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "minItems": 0,
+            "type": "array"
+          },
+          "referenceVideos": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:video\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "minItems": 0,
+            "type": "array"
+          },
+          "references": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "tag": {
+                  "maxLength": 16,
+                  "minLength": 3,
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "promptText",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "default": true,
+            "type": "boolean"
+          },
+          "duration": {
+            "default": 5,
+            "maximum": 60,
+            "minimum": 3,
+            "type": "integer"
+          },
+          "model": {
+            "const": "pixverse_v7",
+            "type": "string"
+          },
+          "promptText": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "auto",
+              "16:9",
+              "4:3",
+              "3:2",
+              "21:9",
+              "1:1",
+              "9:16",
+              "3:4",
+              "2:3"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "minItems": 0,
+            "type": "array"
+          },
+          "referenceVideos": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:video\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "minItems": 0,
+            "type": "array"
+          },
+          "references": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "tag": {
+                  "maxLength": 16,
+                  "minLength": 3,
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9_]+$",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 30,
+            "minItems": 0,
+            "type": "array"
+          },
+          "resolution": {
+            "default": "720p",
+            "enum": [
+              "480p",
+              "720p",
+              "1080p",
+              "2k"
+            ],
+            "type": "string"
+          },
+          "seed": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "promptText",
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
           "audio": {
             "default": true,
             "type": "boolean"
@@ -7849,6 +10922,13 @@
               }
             ]
           },
+          "enhanceResolution": {
+            "enum": [
+              "1080p",
+              "4k"
+            ],
+            "type": "string"
+          },
           "model": {
             "const": "seedance2_5",
             "type": "string"
@@ -7885,12 +10965,378 @@
               "1440:1440",
               "1248:1664",
               "1080:1920",
-              "3840:1646",
+              "4398:1886",
               "3840:2160",
+              "3326:2494",
+              "2880:2880",
+              "2494:3326",
+              "2160:3840",
+              "3840:1646",
               "3840:2880",
               "3840:3840",
-              "2880:3840",
-              "2160:3840"
+              "2880:3840"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "referenceVideos": {
+            "items": {
+              "properties": {
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:video\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "references": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "seed": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 30,
+                "minimum": 4,
+                "type": "integer"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "seedance2_5_flash",
+            "type": "string"
+          },
+          "outputFormat": {
+            "enum": [
+              "mp4",
+              "mov"
+            ],
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 15000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "992:432",
+              "854:480",
+              "752:560",
+              "640:640",
+              "560:752",
+              "480:854",
+              "1470:630",
+              "1280:720",
+              "1112:834",
+              "960:960",
+              "834:1112",
+              "720:1280"
+            ],
+            "type": "string"
+          },
+          "referenceAudio": {
+            "items": {
+              "properties": {
+                "type": {
+                  "const": "audio",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:audio\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
+          "referenceVideos": {
+            "items": {
+              "properties": {
+                "type": {
+                  "const": "video",
+                  "type": "string"
+                },
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:video\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
+          "references": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "uri": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2048,
+                      "minLength": 13,
+                      "pattern": "^https:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5000,
+                      "minLength": 13,
+                      "pattern": "^runway:\\/\\/.*",
+                      "type": "string"
+                    },
+                    {
+                      "maxLength": 5242880,
+                      "minLength": 13,
+                      "pattern": "^data:image\\/.*",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "uri"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "seed": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 30,
+                "minimum": 4,
+                "type": "integer"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ]
+          },
+          "model": {
+            "const": "seedance2_6",
+            "type": "string"
+          },
+          "outputFormat": {
+            "enum": [
+              "mp4",
+              "mov"
+            ],
+            "type": "string"
+          },
+          "promptText": {
+            "maxLength": 15000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ratio": {
+            "enum": [
+              "1470:630",
+              "1280:720",
+              "1112:834",
+              "960:960",
+              "834:1112",
+              "720:1280",
+              "2206:946",
+              "1920:1080",
+              "1664:1248",
+              "1440:1440",
+              "1248:1664",
+              "1080:1920",
+              "4398:1886",
+              "3840:2160",
+              "3326:2494",
+              "2880:2880",
+              "2494:3326",
+              "2160:3840",
+              "3840:1646",
+              "3840:2880",
+              "3840:3840",
+              "2880:3840"
             ],
             "type": "string"
           },

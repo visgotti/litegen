@@ -1,182 +1,86 @@
 # model values
+v7
 v6-max
 c1
 v6
-v5.6
-v5.5
-v5
 v3.5
 v4
 v4.5
+v5
 v5-fast
+v5.5
+v5.6
 
 # request property descriptions
-model: Video generation model. Access to v5-fast depends on account permissions.
-prompt: Generation prompt.
-duration: Duration in seconds. C1/V6: 1-15; V5.5/V5.6: 5, 8, or 10; older models: 5 or 8. Do not use unsupported duration/quality combinations.
-quality: Output resolution.
-seed: Random seed.
-webhook_id: Optional ID of a Webhook configured in the same account, not a callback URL. Omit it when polling task status.
-img_id: Uploaded image ID. Required for ordinary image generation.
-img_ids: Ordered image IDs for a multi-image template only.
-template_id: Optional current template ID returned by Get Effect Template List.
-generate_audio_switch: Generate native audio with V5.5, V5.6, V6, or C1. Set to true to enable audio or false for silent output.
-generate_multi_clip_switch: Enable multi-clip generation with V5.5 or V6. Not supported with other models or template_id.
-sound_effect_switch: Legacy sound-effect option; use only with a supporting model/template.
-sound_effect_content: Legacy sound description; applicable only when supported.
-lip_sync_switch: Legacy Lipsync option; applicable only when supported.
-lip_sync_tts_content: TTS text for a supporting legacy Lipsync request.
-lip_sync_tts_speaker_id: Speaker ID for a supporting legacy Lipsync request.
+model: Video generation model: v7, v6-max, c1, v6, v3.5, v4, v4.5, v5, v5-fast, v5.5, v5.6. Use the exact lowercase value.
+prompt: Generation prompt. Optional for V7; required for other models.
+duration: Output duration in seconds. V7: 1–60. V6 Max/C1/V6: 1–15. V5.5/V5.6: 5, 8, or 10 (10 seconds unavailable at 1080p). V3.5/V4/V4.5: 5 or 8 (8 seconds unavailable at 1080p). V5/V5 Fast: 5 or 8.
+quality: Output resolution. V7: 480p, 720p, 1080p, or 2k (lowercase). Earlier listed models: 360p, 540p, 720p, or 1080p, subject to duration restrictions.
+seed: Random seed; 0 selects a random seed.
+webhook_id: ID of a Webhook configured in the same account, not a callback URL. Omit when polling task status.
+img_id: For one image, use either `img_id` or `img_url`. V7: maximum 20 MB and 4:1 long-to-short side ratio.
+generate_audio_switch: Set true to generate audio on v7, v6-max, c1, v6, v5.6 or v5.5. For other models, omit this field or use false.
+generate_multi_clip_switch: Set true for multiple clips on v6-max, v6 or v5.5. For c1 and v7, describe shots in the prompt. For other models, omit this field or use false.
+sound_effect_switch: Enable sound effects (default: false).
+sound_effect_content: Optional when sound_effect_switch is true. The limit is 2,048 characters after trimming leading and trailing whitespace.
+lip_sync_switch: Enable lip sync (default: false). When true, provide both TTS fields below.
+lip_sync_tts_content: Required for lip sync. Enter 1–120 characters after trimming leading and trailing whitespace. Internal spaces count.
+lip_sync_tts_speaker_id: Required for lip sync. Pass a valid speaker ID from Get TTS Speaker List as a string.
+img_url: Public HTTP(S) download URL on port 80 or 443, up to 2048 bytes. For one image, use either `img_id` or `img_url`. V7: maximum 20 MB and 4:1 long-to-short side ratio.
 
 {
   "POST /openapi/v2/video/img/generate (application/json)": {
+    "additionalProperties": false,
     "allOf": [
       {
-        "anyOf": [
+        "type": "string"
+      },
+      {
+        "oneOf": [
           {
-            "properties": {
-              "generate_multi_clip_switch": {
-                "enum": [
-                  false
-                ]
-              }
-            },
-            "type": "object"
+            "type": "string"
           },
           {
-            "not": {
-              "required": [
-                "template_id"
-              ]
-            },
-            "properties": {
-              "model": {
-                "enum": [
-                  "v5.5",
-                  "v6"
-                ]
-              }
-            },
-            "type": "object"
+            "type": "string"
           }
-        ]
-      }
-    ],
-    "anyOf": [
-      {
-        "allOf": [
-          {
-            "anyOf": [
-              {
-                "properties": {
-                  "duration": {
-                    "type": "string"
-                  },
-                  "model": {
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              },
-              {
-                "not": {
-                  "properties": {
-                    "duration": {
-                      "enum": [
-                        10
-                      ]
-                    },
-                    "quality": {
-                      "enum": [
-                        "1080p"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "duration",
-                    "quality"
-                  ]
-                },
-                "properties": {
-                  "duration": {
-                    "type": "string"
-                  },
-                  "model": {
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              },
-              {
-                "not": {
-                  "properties": {
-                    "duration": {
-                      "enum": [
-                        8
-                      ]
-                    },
-                    "quality": {
-                      "enum": [
-                        "1080p"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "duration",
-                    "quality"
-                  ]
-                },
-                "properties": {
-                  "duration": {
-                    "type": "string"
-                  },
-                  "model": {
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "duration": {
-                    "type": "string"
-                  },
-                  "model": {
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              }
-            ]
-          }
-        ],
-        "not": {
-          "required": [
-            "template_id"
-          ]
-        },
-        "required": [
-          "img_id"
         ]
       },
       {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "string"
-          }
-        ],
-        "required": [
-          "template_id"
-        ]
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
       }
     ],
     "properties": {
       "duration": {
-        "maximum": 15,
-        "minimum": 1,
         "type": "integer"
       },
       "generate_audio_switch": {
@@ -190,14 +94,10 @@ lip_sync_tts_speaker_id: Speaker ID for a supporting legacy Lipsync request.
         "minimum": 1,
         "type": "integer"
       },
-      "img_ids": {
-        "items": {
-          "format": "int64",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "minItems": 1,
-        "type": "array"
+      "img_url": {
+        "format": "uri",
+        "pattern": "^https?://",
+        "type": "string"
       },
       "lip_sync_switch": {
         "type": "boolean"
@@ -210,30 +110,24 @@ lip_sync_tts_speaker_id: Speaker ID for a supporting legacy Lipsync request.
       },
       "model": {
         "enum": [
+          "v7",
           "v6-max",
           "c1",
           "v6",
-          "v5.6",
-          "v5.5",
-          "v5",
           "v3.5",
           "v4",
           "v4.5",
-          "v5-fast"
+          "v5",
+          "v5-fast",
+          "v5.5",
+          "v5.6"
         ],
         "type": "string"
       },
       "prompt": {
-        "maxLength": 2048,
         "type": "string"
       },
       "quality": {
-        "enum": [
-          "360p",
-          "540p",
-          "720p",
-          "1080p"
-        ],
         "type": "string"
       },
       "seed": {
@@ -247,18 +141,12 @@ lip_sync_tts_speaker_id: Speaker ID for a supporting legacy Lipsync request.
       "sound_effect_switch": {
         "type": "boolean"
       },
-      "template_id": {
-        "format": "int64",
-        "minimum": 1,
-        "type": "integer"
-      },
       "webhook_id": {
         "type": "string"
       }
     },
     "required": [
       "model",
-      "prompt",
       "duration",
       "quality"
     ],

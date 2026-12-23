@@ -75,10 +75,11 @@ models:
     # @see https://docs.leonardo.ai/v1.0/reference/createimagetovideogeneration (2026-11-09)
     # @see https://docs.leonardo.ai/docs/motion-20 (2026-11-09)
     params:
-      # The v1 body's `seed` and `negativePrompt`; Leonardo's model list gives
-      # motion_2.0 "seed {"type":"number","minimum":0,"maximum":2147483637}" and
-      # "negative_prompt {"type":"string","maxLength":1000}".
-      # @see https://docs.leonardo.ai/v1.0/reference/createimagetovideogeneration (2026-11-03)
+      # The v1 body's `seed` and `negativePrompt`. Their bounds are motion_2.0's
+      # on the v2 create-generation page: `seed` “"maximum": 2147483637”,
+      # `negative_prompt` “"maxLength": 1000”.
+      # @see https://docs.leonardo.ai/v1.0/reference/createimagetovideogeneration (2026-12-23)
+      # @see https://docs.leonardo.ai/reference/creategeneration.md (2026-12-23)
       seed: { kind: seed, min: 0, max: 2147483637 }
       negative_prompt: { kind: string, max_length: 1000 }
       # Motion 2.0 defaults to 480p: the guide's (now v2) `mode` field,
@@ -178,14 +179,17 @@ models:
         first_frame: { required: false, min_count: 0, max_count: 1 }
     tags: [image-to-video, fast]
 
-  # Kling 2.5 Turbo (model KLING2_5 in the v1 reference's `model` enum; the
-  # guide spells it "Set to `Kling2_5`", and the enum and "Commonly Used API
-  # Values" both say KLING2_5, which is sent):
-  # "duration ... Set to 5 or 10" (the schema can only express a range, so
-  # 5-10 is advertised; 6-9 s will be refused), "resolution ... Set to
-  # RESOLUTION_1080" (the adapter sends 1080 when none is requested).
-  # @see https://docs.leonardo.ai/v1.0/docs/kling-2-5-turbo (2026-09-11)
-  # @see https://docs.leonardo.ai/v1.0/reference/createimagetovideogeneration (2026-09-11)
+  # Kling 2.5 Turbo (model KLING2_5 in the v1 reference's `model` enum; the v1
+  # guide spells it "Set to `Kling2_5`.", and the enum and "Commonly Used API
+  # Values" both say KLING2_5, which is sent): "Set to `5` or `10`." seconds
+  # (declared as those two `values`), "Set to `RESOLUTION_1080`." (the adapter
+  # sends 1080 when none is requested). Since 2026-12-09 the current guide
+  # documents only the v2 API's `kling-2.5` (720p too, with a start frame), a
+  # request shape this adapter does not speak; the v1 guide it replaced stays
+  # published, and no retirement is announced.
+  # @see https://docs.leonardo.ai/v1.0/docs/kling-2-5-turbo (2026-12-23)
+  # @see https://docs.leonardo.ai/v1.0/reference/createimagetovideogeneration (2026-12-23)
+  # @see https://docs.leonardo.ai/docs/kling-2-5-turbo (2026-12-23)
   - id: leonardo/kling2.5
     provider: leonardo
     media_type: video

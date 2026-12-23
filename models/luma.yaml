@@ -12,10 +12,10 @@ models:
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 1000 }
     params:
-      # "format … The format of the image": ImageFormat `jpg | png` ("default":
-      # "jpg"), sent as `format` (jpeg → jpg). PixelGenie L9's "Luma always
-      # returns JPEG" predates it.
-      # @see https://docs.lumalabs.ai/reference/generateimage.md (2026-11-03)
+      # "format … The format of the image": ImageFormat `jpg | png`, jpg by
+      # default, sent as `format` (jpeg goes as jpg). Before it existed
+      # (PixelGenie L9), Luma always returned JPEG.
+      # @see https://docs.lumalabs.ai/reference/generateimage.md (2026-12-23)
       output_format: { kind: string, enum_values: [jpeg, png], default: jpeg }
       aspect_ratio:
         kind: aspect_ratio
@@ -48,10 +48,10 @@ models:
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 1000 }
     params:
-      # "format … The format of the image": ImageFormat `jpg | png` ("default":
-      # "jpg"), sent as `format` (jpeg → jpg). PixelGenie L9's "Luma always
-      # returns JPEG" predates it.
-      # @see https://docs.lumalabs.ai/reference/generateimage.md (2026-11-03)
+      # "format … The format of the image": ImageFormat `jpg | png`, jpg by
+      # default, sent as `format` (jpeg goes as jpg). Before it existed
+      # (PixelGenie L9), Luma always returned JPEG.
+      # @see https://docs.lumalabs.ai/reference/generateimage.md (2026-12-23)
       output_format: { kind: string, enum_values: [jpeg, png], default: jpeg }
       aspect_ratio:
         kind: aspect_ratio

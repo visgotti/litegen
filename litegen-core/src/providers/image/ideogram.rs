@@ -22,42 +22,97 @@ enum Generation {
     /// `POST /v1/ideogram-v4/generate`: `text_prompt`, `resolution`,
     /// `rendering_speed`; multipart/form-data only.
     V4,
-    /// `POST /v2/image/precise-edit/ideogram-4-5`: `image`, `mask`,
-    /// `context_window`, `prompt`, `quality`, `seed`; multipart/form-data.
-    /// Synchronous by default, answering the same `data[]` shape.
+    /// `POST /v2/image/precise-edit/{model}` (Ideogram 4.5 and 4.6): `image`,
+    /// `mask`, `context_window`, `prompt`, `quality`, `seed`;
+    /// multipart/form-data.
     ///
     /// @see <https://developer.ideogram.ai/v2/api-reference/images/precise-edit/ideogram-4-5.md>
     ///   Verbatim: "`y_min,x_min,y_max,x_max` names the region explicitly, by its
     ///   corners. Rows come first" and "The maximum edges are exclusive".
-    PreciseEdit45,
-    /// `POST /v2/image/generate/ideogram-4-5` (multipart): `prompt`, `images`
-    /// (the edited one first), `mask`, `size`, `background`, `quality`, `seed`.
+    PreciseEdit(&'static str),
+    /// `POST /v2/image/generate/{model}` (Ideogram 4.5 and 4.6, multipart):
+    /// `prompt`, `images` (the edited one first), `mask`, `size`,
+    /// `background`, `quality`, `seed`.
     /// @see <https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-5.md> (2026-11-03)
-    Generate45,
-    /// `POST /v2/image/generate/{slug}`: a model Ideogram resells (Nano Banana),
-    /// multipart: `prompt`, `images`, `aspect_ratio`, `resolution_tier`, `seed`,
-    /// `num_images`; synchronous, the same `data[]` answer.
-    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-11-03)
+    /// @see <https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-6.md> (2026-12-23)
+    Generate(&'static str),
+    /// `POST /v2/image/remix/{model}` (Ideogram 4.5 and 4.6, multipart):
+    /// `prompt`, `image` (the one transformed), `reference_images`,
+    /// `image_weight`, `size`, `quality`.
+    /// @see <https://developer.ideogram.ai/v2/api-reference/images/remix/ideogram-4-6.md> (2026-12-23)
+    Remix(&'static str),
+    /// `POST /v2/image/generate/{model}`: a model Ideogram resells (Nano Banana),
+    /// multipart: `prompt`, `images`, `aspect_ratio`, `resolution_tier`,
+    /// `num_images`; synchronous, the same `data[]` answer. No `seed`.
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
     V2Resold(&'static str),
+    /// `POST /v2/image/generate/seedream-5-5` (multipart): `prompt`, `images`,
+    /// `aspect_ratio` and `resolution_tier` or one exact `resolution`,
+    /// `background`, `num_images`. No `seed`.
+    /// @see <https://developer.ideogram.ai/v2/api-reference/images/generate/seedream-5-5.md> (2026-12-23)
+    V2Seedream,
     /// `POST /v2/image/generate/p-image-ideogram` (JSON): `prompt`, `quality`
     /// ("Defaults to `medium`"), `resolution` "1k" | "2k" ("Defaults to
     /// `1k`"), `aspect_ratio` as "16x9", `seed`, `num_images`.
     /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-11-04)
     V2PImage,
+    /// `POST /v2/image/generate/{model}` for "PNGs with alpha" (Ideogram 4.0
+    /// and 3.0 transparent, JSON): `prompt`, `rendering_speed`,
+    /// `aspect_ratio` as "16x9", `seed`; `output_resolution` on 4.0,
+    /// `negative_prompt` and `upscale_factor` on 3.0.
+    /// @see <https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-transparent.md> (2026-12-23)
+    V2Transparent(&'static str),
+    /// `POST /v2/svg/generate/ideogram-vector-1` (multipart), a job: `prompt`,
+    /// `images`, `aspect_ratio`, `quality`, `seed`, `use_gradient`.
+    /// @see <https://developer.ideogram.ai/v2/api-reference/vectors/generate-svg.md> (2026-12-23)
+    SvgGenerate,
+    /// `POST /v2/svg/vectorize/ideogram-vector-1` (multipart), a job: `image`,
+    /// `mode`, `shape_density`, `color_variety`, `use_gradient`.
+    /// @see <https://developer.ideogram.ai/v2/api-reference/vectors/image-to-svg.md> (2026-12-23)
+    SvgVectorize,
+    /// `POST /v2/image/remove-background/ideogram-1` (multipart): `image`,
+    /// `private`; synchronous.
+    /// @see <https://developer.ideogram.ai/v2/api-reference/images/remove-background/ideogram-1.md> (2026-12-23)
+    RemoveBackground,
+    /// `POST /v2/image/replace-background/ideogram-3` (multipart), a job:
+    /// `image`, `prompt`, `rendering_speed`, `private`.
+    /// @see <https://developer.ideogram.ai/v2/api-reference/images/replace-background/ideogram-3.md> (2026-12-23)
+    ReplaceBackground,
 }
 
-/// Ideogram 3.0 and 4.0 image generation provider.
+impl Generation {
+    /// Ideogram 4.5 and 4.6 run up to 4K, and `high` "renders several
+    /// candidates": "For anything that can take long, send the request
+    /// asynchronously (`async` …), record the `generation_id`, and poll", since
+    /// one that outlasts the wait "keeps running and is billed when it
+    /// completes" with no id to ask about.
+    /// @see <https://developer.ideogram.ai/v2/ideogram-api/errors.md> (2026-12-23)
+    fn asks_for_a_job(self) -> bool {
+        matches!(self, Self::PreciseEdit(_) | Self::Generate(_) | Self::Remix(_))
+    }
+
+    /// Answered with a `generation_id` to poll, not with the image: asked for
+    /// ([`Self::asks_for_a_job`]), or the endpoint's only way.
+    fn is_job(self) -> bool {
+        self.asks_for_a_job() || matches!(self, Self::SvgGenerate | Self::SvgVectorize | Self::ReplaceBackground)
+    }
+}
+
+/// Ideogram image generation provider (its videos are video/ideogram.rs).
 ///
-/// Synchronous: `POST /v1/ideogram-v3/generate` returns `{created, data: [{url,
-/// seed, resolution, is_image_safe, style_type}]}`. Auth via the `Api-Key`
-/// header (NOT Bearer). Reference images (style/character) are multipart file
-/// uploads, so requests with refs use `multipart/form-data`; prompt-only
-/// requests use JSON. Image-only. Result URLs expire, so bytes are fetched
+/// Mostly synchronous: `POST /v1/ideogram-v3/generate` returns `{created, data:
+/// [{url, seed, resolution, is_image_safe, style_type}]}`. Auth via the
+/// `Api-Key` header (NOT Bearer). Reference images (style/character) are
+/// multipart file uploads, so requests with refs use `multipart/form-data`;
+/// prompt-only requests use JSON. Result URLs expire, so bytes are fetched
 /// immediately.
 ///
 /// The `ideogram/ideogram-v4*` ids go to `POST /v1/ideogram-v4/generate`
 /// instead (see [`Generation::V4`]): a different request contract with the
-/// same response shape.
+/// same response shape. Every model since is on v2, `POST
+/// /v2/{image,svg}/{action}/{model}`, one [`Generation`] arm per contract; the
+/// slow ones ([`Generation::is_job`]) answer a `generation_id`, polled at `GET
+/// /v2/generations/{generation_id}`.
 ///
 /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v1.json> (2026-10-30) — the v1 spec
 /// @see <https://developer.ideogram.ai/v1/api-reference/generate-images/generate-v3> (2026-10-30)
@@ -138,19 +193,35 @@ impl IdeogramProvider {
         }
     }
 
-    /// Which generation endpoint serves a catalog id. Only the three 4.0 ids
-    /// route to v4; everything else keeps the 3.0 request unchanged.
+    /// The one v2 generate model with output tiers (`size` "auto_2k", "auto_4k").
+    const V4_6: &'static str = "ideogram-4-6";
+    /// The transparent model with an `output_resolution`.
+    const V4_TRANSPARENT: &'static str = "ideogram-4-transparent";
+
+    /// Which endpoint serves a catalog id.
     fn generation(model_id: &str) -> Option<Generation> {
         Some(match model_id.strip_prefix("ideogram/").unwrap_or(model_id) {
             "ideogram-v3" | "ideogram-v3-turbo" | "ideogram-v3-quality" => Generation::V3,
             "ideogram-v4" | "ideogram-v4-turbo" | "ideogram-v4-quality" => Generation::V4,
-            "ideogram-4-5-precise-edit" => Generation::PreciseEdit45,
-            "ideogram-4-5" => Generation::Generate45,
+            "ideogram-4-5-precise-edit" => Generation::PreciseEdit("ideogram-4-5"),
+            "ideogram-4-6-precise-edit" => Generation::PreciseEdit("ideogram-4-6"),
+            "ideogram-4-5" => Generation::Generate("ideogram-4-5"),
+            "ideogram-4-6" => Generation::Generate(Self::V4_6),
+            "ideogram-4-5-remix" => Generation::Remix("ideogram-4-5"),
+            "ideogram-4-6-remix" => Generation::Remix("ideogram-4-6"),
             // Resold on v2 ("/v2/image/generate/nano-banana-2", ".../nano-banana-pro").
             "nano-banana-2" => Generation::V2Resold("nano-banana-2"),
+            "nano-banana-2-1" => Generation::V2Resold("nano-banana-2-1"),
             "nano-banana-pro" => Generation::V2Resold("nano-banana-pro"),
+            "seedream-5-5" => Generation::V2Seedream,
             // P-Image, Ideogram's budget tier, on v2 with a JSON body.
             "p-image-ideogram" => Generation::V2PImage,
+            "ideogram-4-transparent" => Generation::V2Transparent(Self::V4_TRANSPARENT),
+            "ideogram-3-transparent" => Generation::V2Transparent("ideogram-3-transparent"),
+            "ideogram-vector-1" => Generation::SvgGenerate,
+            "ideogram-vector-1-vectorize" => Generation::SvgVectorize,
+            "remove-background" => Generation::RemoveBackground,
+            "ideogram-3-replace-background" => Generation::ReplaceBackground,
             // An id with no arm is refused, not run as Ideogram 3.0.
             _ => return None,
         })
@@ -207,17 +278,13 @@ impl IdeogramProvider {
         fields
     }
 
-    /// Send a generate request and download the first image. Both endpoints
-    /// answer `{created, data: [{url, seed, resolution, is_image_safe, …}]}`;
-    /// `url` is null when `is_image_safe` is false ("If false, the url field
-    /// will be empty"), and a 422 carries `{"error": …}` for a prompt that
-    /// failed the safety check.
-    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v1.json> (ImageGenerationObjectV4, GenerateImageSafetyError)
-    async fn send(
-        &self,
-        builder: reqwest::RequestBuilder,
-        creds: &ProviderCredentials,
-    ) -> Result<GenerationOutput, ProviderError> {
+    /// POST a request and read the JSON it answers. "When a synchronous
+    /// request is still running after about a minute, the API sends its `200`
+    /// status", so "Check every `200` body for `error` before you read `data`":
+    /// that is a failure too, and one that may have run, so it isn't sent
+    /// again.
+    /// @see <https://developer.ideogram.ai/v2/ideogram-api/errors.md> (2026-12-23)
+    async fn submit(&self, builder: reqwest::RequestBuilder, creds: &ProviderCredentials) -> Result<Value, ProviderError> {
         let builder = crate::providers::auth::apply(&self.auth, creds, builder)?;
         let resp = crate::providers::inject_trace_headers(builder)
             .send()
@@ -230,25 +297,45 @@ impl IdeogramProvider {
                 retryable: crate::providers::may_resend_after(&e, true),
             })?;
         let data = crate::providers::read_vendor_json(resp, "Ideogram").await?;
+        if let Some(error) = data["error"].as_str() {
+            return Err(ProviderError::RequestFailed {
+                message: format!("Ideogram request failed: {error}"),
+                status_code: data["status_code"].as_u64().and_then(|s| u16::try_from(s).ok()),
+                provider_error: Some(data.clone()),
+                retryable: false,
+            });
+        }
+        Ok(data)
+    }
 
+    /// The link to the first result in `data`. `url` is null when
+    /// `is_image_safe` is false ("If false, the url field will be empty").
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v1.json> (ImageGenerationObjectV4)
+    fn result_url(data: &Value) -> Result<&str, ProviderError> {
         let first = &data["data"][0];
-        let image_url = match first["url"].as_str() {
-            Some(url) if !url.is_empty() => url,
+        match first["url"].as_str() {
+            Some(url) if !url.is_empty() => Ok(url),
             _ => {
                 let message = if first["is_image_safe"] == Value::Bool(false) {
                     "Ideogram withheld the image: data[0].is_image_safe is false".to_string()
                 } else {
                     "Ideogram response missing data[0].url".to_string()
                 };
-                return Err(ProviderError::RequestFailed {
+                Err(ProviderError::RequestFailed {
                     message,
                     status_code: None,
                     provider_error: Some(data.clone()),
                     retryable: false,
-                });
+                })
             }
-        };
+        }
+    }
 
+    /// The first result of an answer (synchronous, or a finished job's),
+    /// downloaded.
+    async fn image_of(&self, data: &Value) -> Result<GenerationOutput, ProviderError> {
+        let image_url = Self::result_url(data)?;
+        let first = &data["data"][0];
         // Billed already: a result that will not download is a failure, never
         // a reason for the router to generate again. A result on the
         // configured API host is that host's own; any other must be public.
@@ -260,106 +347,245 @@ impl IdeogramProvider {
         if let Some(seed) = first["seed"].as_i64() {
             metadata.insert("seed".to_string(), Value::Number(seed.into()));
         }
-
-        Ok(GenerationOutput {
-            data: bytes,
-            content_type: "image/png".to_string(),
-            metadata,
-            more: Vec::new(),
-        })
+        // An `svg.generation` says so; the rest are raster, told apart by their bytes later.
+        let content_type = if first["mime_type"] == "image/svg+xml" { "image/svg+xml" } else { "image/png" };
+        Ok(GenerationOutput { data: bytes, content_type: content_type.to_string(), metadata, more: Vec::new() })
     }
 
-    /// Ideogram uses `WxH` aspect-ratio tokens (e.g. "16x9"), not "16:9".
-    /// What litegen itself sends to Ideogram 4.5 generate; `extra` cannot
-    /// replace it. `num_images` is never sent (one image is billed), nor
-    /// `async` (litegen waits) or `webhook_url` (litegen fires its own).
-    const GENERATE_45_OWNED: &'static [&'static str] =
-        &["prompt", "images", "mask", "size", "background", "quality", "seed", "num_images", "async", "webhook_url"];
-
-    /// Ideogram 4.5 generate: one multipart request, answered when the image
-    /// is ready (`async` false, the default), as Precise Edit is.
-    /// @see <https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-5.md> (2026-11-03)
-    async fn generate_4_5(
+    /// Send a generate request and download the first image. Every
+    /// synchronous endpoint answers `{created, data: [{url, seed, resolution,
+    /// is_image_safe, …}]}`; a 422 carries `{"error": …}` for a prompt that
+    /// failed the safety check.
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v1.json> (ImageGenerationObjectV4, GenerateImageSafetyError)
+    async fn send(
         &self,
-        model: &ModelSchema,
-        base: &BaseGenerationRequest,
-        extras: &ImageExtras,
-        materialized: &MaterializedRequest,
+        builder: reqwest::RequestBuilder,
         creds: &ProviderCredentials,
     ) -> Result<GenerationOutput, ProviderError> {
-        let url = format!("{}/v2/image/generate/ideogram-4-5", self.api_base());
-        let mut form = Form::new().text("prompt", base.prompt.clone());
-        if let Some(size) = extras.size.as_deref() {
-            form = form.text("size", size.to_string());
+        let data = self.submit(builder, creds).await?;
+        self.image_of(&data).await
+    }
+
+    /// Submit a job, note its `generation_id` (so an image that comes after
+    /// litegen stops waiting is still delivered), poll it and download what it
+    /// made. An answer that already holds the result is taken as it is.
+    async fn run_job(&self, builder: reqwest::RequestBuilder, extras: &ImageExtras, creds: &ProviderCredentials) -> Result<GenerationOutput, ProviderError> {
+        let data = self.submit(builder, creds).await?;
+        if data["data"].is_array() {
+            return self.image_of(&data).await;
         }
-        if let Some(q) = extras.quality.as_deref() {
-            form = form.text("quality", q.to_string());
+        let Some(id) = data["generation_id"].as_str().filter(|id| !id.is_empty()) else {
+            return Err(ProviderError::RequestFailed {
+                message: "Ideogram answered without a generation_id".to_string(),
+                status_code: None,
+                provider_error: Some(data.clone()),
+                retryable: false,
+            });
+        };
+        extras.vendor_job.record(id);
+        let done = self.poll_generation(id).await?;
+        self.image_of(&done).await
+    }
+
+    /// Poll `GET /v2/generations/{generation_id}` ("`pending`", "`completed`",
+    /// "`failed`") until its result has a link, within litegen's deadline
+    /// (180 s when called directly). A dropped or passing failure ("a 429
+    /// response carries a `Retry-After` header") is asked again; a verdict is
+    /// final.
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (GET /v2/generations/{generation_id}, 2026-12-23)
+    async fn poll_generation(&self, id: &str) -> Result<Value, ProviderError> {
+        let creds = self.creds()?;
+        let url = format!("{}/v2/generations/{id}", self.api_base());
+        let started = std::time::Instant::now();
+        let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(180), std::time::Duration::from_secs(2));
+        while budget.next().await {
+            let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
+            let Ok(resp) = crate::providers::inject_trace_headers(builder).send().await else { continue };
+            let data = match crate::providers::video::read_poll_json(resp, "ideogram").await {
+                Ok(data) => data,
+                Err(ProviderError::RequestFailed { retryable: true, .. }) => continue,
+                Err(e) => return Err(e),
+            };
+            match data["status"].as_str() {
+                Some("completed") => {
+                    Self::result_url(&data)?;
+                    return Ok(data);
+                }
+                Some("failed") => {
+                    let why = data["failure_reason"].as_str().unwrap_or("no reason given");
+                    return Err(ProviderError::RequestFailed {
+                        message: format!("Ideogram failed the generation: {why}"),
+                        status_code: None,
+                        provider_error: Some(data.clone()),
+                        retryable: false,
+                    });
+                }
+                Some("pending") => continue,
+                other => return Err(super::unknown_state("ideogram", other)),
+            }
         }
-        if let Some(b) = extras.background.as_deref() {
-            form = form.text("background", b.to_string());
+        // Still running: the id is recorded, so the router delivers it later
+        // instead of sending it again (late delivery).
+        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
+    }
+
+    /// What litegen itself sends to a v2 endpoint; `extra` cannot replace it.
+    /// `num_images` is never more than one (one image is billed), and
+    /// `webhook_url` never sent (litegen fires its own).
+    const V2_OWNED: &'static [&'static str] = &[
+        "prompt", "negative_prompt", "image", "images", "reference_images", "mask", "context_window", "image_weight", "size", "aspect_ratio",
+        "resolution", "resolution_tier", "output_resolution", "background", "quality", "rendering_speed", "seed", "num_images", "private",
+        "async", "webhook_url",
+    ];
+
+    /// A v2 request's extras: only the row's `extra_allowlist`, and never a
+    /// field litegen sends.
+    fn v2_extras<'a>(model: &ModelSchema, extras: &'a ImageExtras) -> Vec<(&'a String, &'a Value)> {
+        let owned = |k: &str| !model.extra_allowlist.iter().any(|a| a == k) || Self::V2_OWNED.contains(&k);
+        crate::providers::extra_fields(extras.extra.as_ref(), owned).collect()
+    }
+
+    /// A v2 multipart body: `fields` in order, the allowlisted extras as text,
+    /// then each image as a file part under its role's field. "The first image is the one being edited;
+    /// any others are extra references": the `init` goes first, then each
+    /// reference, then the mask (already black-edits: litegen converted it).
+    fn v2_form(model: &ModelSchema, extras: &ImageExtras, materialized: &MaterializedRequest, fields: Vec<(&'static str, String)>) -> Result<Form, ProviderError> {
+        let mut form = Form::new();
+        for (k, v) in fields {
+            form = form.text(k, v);
         }
-        if let Some(seed) = base.seed {
-            form = form.text("seed", seed.to_string());
+        for (k, v) in Self::v2_extras(model, extras) {
+            form = form.text(k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
         }
-        let owned = |k: &str| !model.extra_allowlist.iter().any(|a| a == k) || Self::GENERATE_45_OWNED.contains(&k);
-        for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), owned) {
-            let text = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
-            form = form.text(k.clone(), text);
-        }
-        // "The first image is the one being edited; any others are extra
-        // references": the `init` first, then each reference, then the mask.
-        let order = |r: &&crate::proxy::materializer::MaterializedRef| match r.role.as_str() {
+        let mut refs: Vec<_> = materialized.refs.iter().collect();
+        refs.sort_by_key(|r| match r.role.as_str() {
             "init" => 0,
             "mask" => 2,
             _ => 1,
-        };
-        let mut refs: Vec<_> = materialized.refs.iter().collect();
-        refs.sort_by_key(order);
+        });
         for r in refs {
             if let MaterializedRefForm::MultipartField { field_name, bytes, content_type } = &r.form {
                 let part = Part::bytes(bytes.to_vec())
                     .file_name(format!("{field_name}.png"))
                     .mime_str(content_type)
-                    .map_err(|e| ProviderError::InvalidRequest(format!("ideogram 4.5: {e}")))?;
+                    .map_err(|e| ProviderError::InvalidRequest(format!("ideogram {field_name}: {e}")))?;
                 form = form.part(field_name.clone(), part);
             }
         }
-        self.send(self.client.post(&url).multipart(form), creds).await
+        Ok(form)
     }
 
-    /// A model Ideogram resells on v2: litegen's prompt, ratio, tier and seed as
-    /// its own fields, the images in order (the edited one first), one image.
-    async fn generate_v2_resold(
-        &self,
-        slug: &str,
-        base: &BaseGenerationRequest,
-        extras: &ImageExtras,
-        materialized: &MaterializedRequest,
-        creds: &ProviderCredentials,
-    ) -> Result<GenerationOutput, ProviderError> {
-        let url = format!("{}/v2/image/generate/{slug}", self.api_base());
-        // One image: litegen returns and bills one, whatever `n` was.
-        let mut form = Form::new().text("prompt", base.prompt.clone()).text("num_images", "1");
-        if let Some(ar) = extras.aspect_ratio.as_deref() {
-            form = form.text("aspect_ratio", ar.to_string());
+    /// The text fields of a v2 multipart request, in the order they go out
+    /// ([`Self::v2_form`] adds the extras and the images).
+    fn v2_fields(generation: Generation, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Vec<(&'static str, String)> {
+        let has = |role: &str| materialized.refs.iter().any(|r| r.role == role);
+        let mut fields: Vec<(&'static str, String)> = Vec::new();
+        // The vectorizer and the background remover take no prompt.
+        if !matches!(generation, Generation::SvgVectorize | Generation::RemoveBackground) {
+            fields.push(("prompt", base.prompt.clone()));
         }
-        // "resolution_tier … The output resolution tier." (1K, 2K, 4K: litegen's own spelling).
-        form = form.text("resolution_tier", extras.resolution.clone().unwrap_or_else(|| "1K".into()));
-        if let Some(seed) = base.seed {
-            form = form.text("seed", seed.to_string());
-        }
-        let mut refs: Vec<_> = materialized.refs.iter().collect();
-        refs.sort_by_key(|r| u8::from(r.role != "init"));
-        for r in refs {
-            if let MaterializedRefForm::MultipartField { field_name, bytes, content_type } = &r.form {
-                let part = Part::bytes(bytes.to_vec())
-                    .file_name(format!("{field_name}.png"))
-                    .mime_str(content_type)
-                    .map_err(|e| ProviderError::InvalidRequest(format!("ideogram {slug}: {e}")))?;
-                form = form.part(field_name.clone(), part);
+        let quality = extras.quality.as_deref();
+        let aspect = extras.aspect_ratio.as_deref();
+        match generation {
+            Generation::PreciseEdit(_) => {
+                // The region, as Ideogram's own box: rows first, ends exclusive.
+                if let Some(w) = extras.edit.as_ref().and_then(|e| e.window) {
+                    fields.push(("context_window", format!("{},{},{},{}", w.y, w.x, w.y + w.h, w.x + w.w)));
+                }
             }
+            Generation::Generate(slug) => {
+                if let Some(size) = extras.size.as_deref() {
+                    fields.push(("size", size.to_string()));
+                } else if slug == Self::V4_6 && !has("mask") {
+                    // The tier by name: "auto" is only "currently 2K". With a
+                    // mask the output is the source's own size.
+                    let tier = if extras.resolution.as_deref() == Some("4K") { "auto_4k" } else { "auto_2k" };
+                    fields.push(("size", tier.to_string()));
+                }
+            }
+            Generation::Remix(_) => {
+                // "from 1 to 100", how closely the result follows the image:
+                // litegen's strength (0 stays closest) the other way round.
+                if let Some(strength) = extras.strength {
+                    fields.push(("image_weight", format!("{}", ((1.0 - strength) * 100.0).round().clamp(1.0, 100.0))));
+                }
+                if let Some(size) = extras.size.as_deref() {
+                    fields.push(("size", size.to_string()));
+                } else if extras.resolution.as_deref() == Some("4K") {
+                    // "source" (the default) keeps the image's shape at 2K, "source_4k" at 4K.
+                    fields.push(("size", "source_4k".to_string()));
+                }
+            }
+            Generation::V2Resold(_) => {
+                // One image: litegen returns and bills one, whatever `n` was.
+                fields.push(("num_images", "1".to_string()));
+                fields.extend(aspect.map(|ar| ("aspect_ratio", ar.to_string())));
+                // "resolution_tier … The output resolution tier." (1K, 2K, 4K: litegen's own spelling).
+                fields.push(("resolution_tier", extras.resolution.clone().unwrap_or_else(|| "1K".into())));
+            }
+            Generation::V2Seedream => {
+                fields.push(("num_images", "1".to_string()));
+                if let Some(size) = extras.size.as_deref() {
+                    // "Cannot be combined with `aspect_ratio` or `resolution_tier`."
+                    fields.push(("resolution", size.to_string()));
+                } else {
+                    // "Defaults to "1:1"", an edit's too; "auto" lets it
+                    // "follow its reference images".
+                    let edit = !materialized.refs.is_empty();
+                    fields.extend(aspect.or(edit.then_some("auto")).map(|ar| ("aspect_ratio", ar.to_string())));
+                    fields.push(("resolution_tier", extras.resolution.clone().unwrap_or_else(|| "2K".into())));
+                }
+            }
+            Generation::SvgGenerate => {
+                fields.push(("quality", quality.unwrap_or("medium").to_string()));
+                fields.extend(aspect.map(|ar| ("aspect_ratio", Self::ideogram_aspect(ar))));
+            }
+            Generation::ReplaceBackground => fields.push(("rendering_speed", quality.unwrap_or("default").to_string())),
+            _ => {}
         }
-        self.send(self.client.post(&url).multipart(form), creds).await
+        // The background endpoints default to the plan's setting, "or public
+        // if your plan has none": keep every result out of the gallery.
+        if matches!(generation, Generation::RemoveBackground | Generation::ReplaceBackground) {
+            fields.push(("private", "true".to_string()));
+        }
+        if matches!(generation, Generation::PreciseEdit(_) | Generation::Generate(_) | Generation::Remix(_)) {
+            fields.extend(quality.map(|q| ("quality", q.to_string())));
+        }
+        if matches!(generation, Generation::Generate(_) | Generation::V2Seedream) {
+            fields.extend(extras.background.as_deref().map(|b| ("background", b.to_string())));
+        }
+        if matches!(generation, Generation::PreciseEdit(_) | Generation::Generate(_) | Generation::SvgGenerate) {
+            fields.extend(base.seed.map(|seed| ("seed", seed.to_string())));
+        }
+        if generation.asks_for_a_job() {
+            fields.push(("async", "true".to_string()));
+        }
+        fields
+    }
+
+    /// Transparent output (`POST /v2/image/generate/{slug}`, JSON): litegen's
+    /// `quality` is Ideogram's `rendering_speed`; it and 4.0's
+    /// `output_resolution` always go, so the bill is the asked one.
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
+    async fn generate_transparent(&self, slug: &str, model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, creds: &ProviderCredentials) -> Result<GenerationOutput, ProviderError> {
+        let mut body: serde_json::Map<String, Value> = Self::v2_extras(model, extras).into_iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        body.insert("prompt".into(), json!(base.prompt));
+        body.insert("num_images".into(), json!(1));
+        body.insert("rendering_speed".into(), json!(extras.quality.as_deref().unwrap_or("default")));
+        if slug == Self::V4_TRANSPARENT {
+            body.insert("output_resolution".into(), json!(extras.resolution.as_deref().unwrap_or("1K").to_lowercase()));
+        }
+        if let Some(ar) = extras.aspect_ratio.as_deref() {
+            body.insert("aspect_ratio".into(), json!(Self::ideogram_aspect(ar)));
+        }
+        if let Some(np) = base.negative_prompt.as_deref() {
+            body.insert("negative_prompt".into(), json!(np));
+        }
+        if let Some(seed) = base.seed {
+            body.insert("seed".into(), json!(seed));
+        }
+        let url = format!("{}/v2/image/generate/{slug}", self.api_base());
+        self.send(self.client.post(&url).json(&Value::Object(body)), creds).await
     }
 
     /// P-Image (`POST /v2/image/generate/p-image-ideogram`, JSON): the prompt,
@@ -391,10 +617,21 @@ impl IdeogramProvider {
         self.send(self.client.post(&url).json(&Value::Object(body)), creds).await
     }
 
+    /// Ideogram uses `WxH` aspect-ratio tokens (e.g. "16x9"), not "16:9".
     fn ideogram_aspect(ar: &str) -> String {
         ar.replace(':', "x")
     }
 
+    /// Whether `quality: very_low` makes this size: "At `very_low` quality the
+    /// total is at most 2048x2048 pixels and no side may be longer than
+    /// 4608px."
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (/v2/image/generate/ideogram-4-6, 2026-12-23)
+    fn very_low_makes(size: &str) -> bool {
+        let side = |s: Option<&str>| s.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let mut sides = size.split(['x', 'X']);
+        let (w, h) = (side(sides.next()), side(sides.next()));
+        w * h <= 2048 * 2048 && w.max(h) <= 4608
+    }
 }
 
 impl Default for IdeogramProvider {
@@ -423,19 +660,26 @@ impl ImageProvider for IdeogramProvider {
             .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
     }
 
-    /// What Ideogram 4.5 can't take, refused before anything is quoted,
+    /// What the v2 endpoints can't take, refused before anything is quoted,
     /// reserved or sent; `generate` asks it first, with a mask litegen drew
     /// from a region among the images, which only then is known on the
-    /// precise-edit row (it takes its region as a box):
-    /// - Generate: "`very_low`, the fastest and cheapest, requires source
-    ///   images"; a mask edits a source image; "With a mask, the output is
+    /// precise-edit rows (they take their region as a box):
+    /// - Generate: a mask edits a source image; "With a mask, the output is
     ///   always the first source image's own size, so `size` cannot be set";
-    ///   "A masked request can include at most three other source images."
+    ///   "A masked request can include at most three other source images." On
+    ///   4.5 "`very_low`, the fastest and cheapest, requires source images";
+    ///   on 4.6 it is [bounded](Self::very_low_makes), and a tier and an exact
+    ///   size are the one `size` field.
     /// - Precise edit: an image to edit, and "A request with a `mask` can
     ///   include at most three [reference images], because the mask takes up
     ///   one reference slot".
+    /// - Remix, on 4.6: a tier or an exact size, as above.
+    /// - Seedream 5.5: `resolution` "Cannot be combined with `aspect_ratio` or
+    ///   `resolution_tier`."
+    ///
     /// @see <https://developer.ideogram.ai/v2/api-reference/images/generate/ideogram-4-5.md> (2026-11-03)
     /// @see <https://developer.ideogram.ai/v2/api-reference/images/precise-edit/ideogram-4-5.md> (2026-11-03)
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
     fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &ImageExtras, roles: &[&str]) -> Result<(), ProviderError> {
         let Some(generation) = Self::generation(&model.id) else { return Ok(()) };
         // Each image's multipart field, as the materializer names it.
@@ -446,7 +690,7 @@ impl ImageProvider for IdeogramProvider {
         let count = |field: &str| roles.iter().filter(|role| field_map.and_then(|f| f.get(**role)).map_or(**role, String::as_str) == field).count();
         let refuse = |why: &str| Err(ProviderError::InvalidRequest(format!("'{}': {why}", model.id)));
         match generation {
-            Generation::PreciseEdit45 => {
+            Generation::PreciseEdit(_) => {
                 if count("mask") > 0 && count("reference_images") > 3 {
                     return Err(ProviderError::InvalidRequest(format!(
                         "'{}' takes at most 3 reference images beside a mask or region (the mask takes the fourth slot)",
@@ -457,26 +701,61 @@ impl ImageProvider for IdeogramProvider {
                     return Err(ProviderError::InvalidRequest(format!("'{}' edits an image: send one with role init", model.id)));
                 }
             }
-            Generation::Generate45 => {
+            Generation::Generate(slug) => {
                 let images = count("images");
-                if extras.quality.as_deref() == Some("very_low") && images == 0 {
-                    return refuse("quality very_low needs a source image");
-                }
+                let very_low = extras.quality.as_deref() == Some("very_low");
                 if count("mask") > 0 {
                     if images == 0 {
                         return refuse("a mask edits a source image: send one with role init");
                     }
-                    if extras.size.is_some() {
-                        return refuse("with a mask the output is the source image's size; send no size");
+                    if extras.size.is_some() || extras.resolution.is_some() {
+                        // Only 4.6 has a tier to leave out.
+                        return refuse(if slug == Self::V4_6 {
+                            "with a mask the output is the source image's size; send no size or resolution"
+                        } else {
+                            "with a mask the output is the source image's size; send no size"
+                        });
                     }
                     if images > 4 {
                         return refuse("takes at most 3 other images beside a mask");
                     }
                 }
+                if slug != Self::V4_6 {
+                    if very_low && images == 0 {
+                        return refuse("quality very_low needs a source image");
+                    }
+                    return Ok(());
+                }
+                if extras.size.is_some() && extras.resolution.is_some() {
+                    return refuse("send an exact size or a resolution, not both");
+                }
+                if very_low && (extras.resolution.as_deref() == Some("4K") || extras.size.as_deref().is_some_and(|s| !Self::very_low_makes(s))) {
+                    return refuse("quality very_low makes at most 2048x2048 pixels, with no side over 4608");
+                }
+            }
+            Generation::Remix(_) if extras.size.is_some() && extras.resolution.is_some() => {
+                return refuse("send an exact size or a resolution, not both");
+            }
+            Generation::V2Seedream if extras.size.is_some() && (extras.resolution.is_some() || extras.aspect_ratio.is_some()) => {
+                return refuse("send an exact size, or resolution and/or aspect_ratio");
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Ideogram 4.5 and 4.6, SVGs and background replacement run as jobs.
+    fn resumable(&self, model: &ModelSchema) -> bool {
+        Self::generation(&model.id).is_some_and(Generation::is_job)
+    }
+
+    /// Ask about a job submitted earlier: one poll, then the download.
+    async fn poll_job(&self, _model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
+        match super::poll_once(self.poll_generation(job)).await {
+            Ok(Some(done)) => self.image_of(&done).await.map(crate::providers::ImageJobPoll::Done),
+            Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
+            Err(e) => super::job_failed(e),
+        }
     }
 
     async fn generate(
@@ -493,40 +772,29 @@ impl ImageProvider for IdeogramProvider {
         // litegen drew from a region is among the images too.
         let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
         self.preflight(model, base, extras, &roles)?;
-        if generation == Generation::PreciseEdit45 {
-            let url = format!("{}/v2/image/precise-edit/ideogram-4-5", self.api_base());
-            let mut form = Form::new().text("prompt", base.prompt.clone());
-            // The region, as Ideogram's own box: rows first, ends exclusive.
-            if let Some(w) = extras.edit.as_ref().and_then(|e| e.window) {
-                form = form.text("context_window", format!("{},{},{},{}", w.y, w.x, w.y + w.h, w.x + w.w));
-            }
-            if let Some(q) = extras.quality.as_deref() {
-                form = form.text("quality", q.to_string());
-            }
-            if let Some(seed) = base.seed {
-                form = form.text("seed", seed.to_string());
-            }
-            // `image`, `mask` (already black-edits: litegen converted it) and
-            // each `reference_images` part.
-            for r in &materialized.refs {
-                if let MaterializedRefForm::MultipartField { field_name, bytes, content_type } = &r.form {
-                    let part = Part::bytes(bytes.to_vec())
-                        .file_name(format!("{field_name}.png"))
-                        .mime_str(content_type)
-                        .map_err(|e| ProviderError::InvalidRequest(format!("ideogram precise edit: {e}")))?;
-                    form = form.part(field_name.clone(), part);
-                }
-            }
-            return self.send(self.client.post(&url).multipart(form), &creds).await;
-        }
-        if generation == Generation::Generate45 {
-            return self.generate_4_5(model, base, extras, materialized, &creds).await;
-        }
-        if let Generation::V2Resold(slug) = generation {
-            return self.generate_v2_resold(slug, base, extras, materialized, &creds).await;
+        // The v2 endpoint, `{content}/{action}/{model}`, for each multipart arm.
+        let endpoint = match generation {
+            Generation::PreciseEdit(slug) => Some(format!("image/precise-edit/{slug}")),
+            Generation::Generate(slug) | Generation::V2Resold(slug) => Some(format!("image/generate/{slug}")),
+            Generation::Remix(slug) => Some(format!("image/remix/{slug}")),
+            Generation::V2Seedream => Some("image/generate/seedream-5-5".to_string()),
+            Generation::SvgGenerate => Some("svg/generate/ideogram-vector-1".to_string()),
+            Generation::SvgVectorize => Some("svg/vectorize/ideogram-vector-1".to_string()),
+            Generation::RemoveBackground => Some("image/remove-background/ideogram-1".to_string()),
+            Generation::ReplaceBackground => Some("image/replace-background/ideogram-3".to_string()),
+            Generation::V3 | Generation::V4 | Generation::V2PImage | Generation::V2Transparent(_) => None,
+        };
+        if let Some(endpoint) = endpoint {
+            let fields = Self::v2_fields(generation, base, extras, materialized);
+            let form = Self::v2_form(model, extras, materialized, fields)?;
+            let builder = self.client.post(format!("{}/v2/{endpoint}", self.api_base())).multipart(form);
+            return if generation.is_job() { self.run_job(builder, extras, &creds).await } else { self.send(builder, &creds).await };
         }
         if generation == Generation::V2PImage {
             return self.generate_p_image(base, extras, &creds).await;
+        }
+        if let Generation::V2Transparent(slug) = generation {
+            return self.generate_transparent(slug, model, base, extras, &creds).await;
         }
         if generation == Generation::V4 {
             let url = format!("{}/v1/ideogram-v4/generate", self.api_base());
@@ -1176,9 +1444,9 @@ mod tests {
 
     /// Nano Banana resold on Ideogram v2 (`POST /v2/image/generate/nano-banana-2`,
     /// multipart): prompt, the images (the edited one first), aspect_ratio,
-    /// `resolution_tier` (litegen's tier), seed, one image ("num_images" 1);
-    /// `async` and `webhook_url` never go out.
-    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-11-03)
+    /// `resolution_tier` (litegen's tier), one image ("num_images" 1). Its body
+    /// has no `seed`, and `async` and `webhook_url` never go out.
+    /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
     #[tokio::test]
     async fn nano_banana_through_ideogram_sends_its_own_fields() {
         let server = MockServer::start().await;
@@ -1194,12 +1462,20 @@ mod tests {
         let _ = make_provider(&server.uri()).generate(&ref_schema(id), &base, &extras, &refs).await;
         let req = &server.received_requests().await.unwrap()[0];
         assert_eq!(req.url.path(), "/v2/image/generate/nano-banana-2");
-        for (field, want) in [("prompt", "a koi pond"), ("aspect_ratio", "21:9"), ("resolution_tier", "2K"), ("seed", "7"), ("num_images", "1")] {
+        for (field, want) in [("prompt", "a koi pond"), ("aspect_ratio", "21:9"), ("resolution_tier", "2K"), ("num_images", "1")] {
             assert_eq!(multipart_field(&req.body, field).as_deref(), Some(want), "{field}");
         }
         let body = String::from_utf8_lossy(&req.body).to_string();
         assert!(body.find("INIT").unwrap() < body.find("REF-A").unwrap(), "the edited image first: {body}");
-        assert!(!body.contains("name=\"async\"") && !body.contains("name=\"webhook_url\""), "{body}");
+        for absent in ["seed", "async", "webhook_url"] {
+            assert_eq!(multipart_field(&req.body, absent), None, "{absent}");
+        }
+        // Nano Banana 2.1 has the same request at its own path.
+        let id = "ideogram/nano-banana-2-1";
+        let _ = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a koi pond", id), &extras_45(), &empty_materialized()).await;
+        let sent = server.received_requests().await.unwrap();
+        assert_eq!(sent[1].url.path(), "/v2/image/generate/nano-banana-2-1");
+        assert_eq!(multipart_field(&sent[1].body, "resolution_tier").as_deref(), Some("1K"));
     }
 
     /// P-Image on Ideogram v2 (`POST /v2/image/generate/p-image-ideogram`,
@@ -1278,5 +1554,429 @@ mod tests {
             assert!(matches!(err, ProviderError::InvalidRequest(_)), "{why}: {err:?}");
         }
         assert!(server.received_requests().await.unwrap().is_empty(), "nothing sent");
+    }
+
+    // ─── Ideogram 4.6, remix, transparent output, vectors and backgrounds ───
+    // @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
+
+    /// An Ideogram that refuses every call: only what was sent matters.
+    async fn refusing() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": "stop" }))).mount(&server).await;
+        server
+    }
+
+    /// An Ideogram that takes every job as `gen_1`, answers its poll with
+    /// `poll` (given the server's address) and serves `file` at `/result`.
+    async fn running_jobs(poll: impl Fn(&str) -> ResponseTemplate, file: &[u8]) -> MockServer {
+        let server = MockServer::start().await;
+        let answer = poll(&server.uri());
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "generation_kind": "workflow", "generation_id": "gen_1" })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET")).and(path("/v2/generations/gen_1")).respond_with(answer).mount(&server).await;
+        Mock::given(method("GET")).and(path("/result")).respond_with(ResponseTemplate::new(200).set_body_bytes(file.to_vec())).mount(&server).await;
+        server
+    }
+
+    /// A multipart request's parts in order: (field, its text or file bytes).
+    fn form_parts(r: &wiremock::Request) -> Vec<(String, String)> {
+        let ct = r.headers.get("content-type").unwrap().to_str().unwrap().to_string();
+        let boundary = ct.split("boundary=").nth(1).expect("a multipart body").trim_matches('"').to_string();
+        String::from_utf8_lossy(&r.body)
+            .split(&format!("--{boundary}"))
+            .filter_map(|part| {
+                let name = part.split("name=\"").nth(1)?.split('"').next()?.to_string();
+                Some((name, part.split("\r\n\r\n").nth(1)?.trim_end_matches("\r\n").to_string()))
+            })
+            .collect()
+    }
+
+    fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
+        want.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// Ideogram 4.6 generate names its tier: `size` "auto" is only "currently
+    /// 2K", while "auto_2k" and "auto_4k" "always render it at 2K or 4K"; an
+    /// exact size goes instead of a tier; with a mask neither does ("the
+    /// output is always the first source image's own size, so `size` cannot be
+    /// set"). Quality, background, seed and the allowlisted extras are its
+    /// own fields; litegen asks for one image, `num_images`' default.
+    #[tokio::test]
+    async fn ideogram_4_6_names_its_output_tier() {
+        let server = refusing().await;
+        let p = make_provider(&server.uri());
+        let id = "ideogram/ideogram-4-6";
+        let at = |resolution: Option<&str>, size: Option<&str>| ImageExtras { resolution: resolution.map(Into::into), size: size.map(Into::into), ..extras_45() };
+        let masked = parts_45(&[("mask", "mask", b"MASK"), ("reference", "images", b"REF"), ("init", "images", b"INIT")]);
+        for (extras, refs) in [(at(None, None), &empty_materialized()), (at(Some("4K"), None), &empty_materialized()), (at(None, None), &masked)] {
+            let _ = p.generate(&ref_schema(id), &make_base("a lighthouse", id), &extras, refs).await;
+        }
+        let mut base = make_base("a lighthouse", id);
+        base.seed = Some(7);
+        let mut sized = at(None, Some("4096x2048"));
+        sized.quality = Some("high".into());
+        sized.background = Some("transparent".into());
+        sized.extra = Some(json!({ "magic_prompt": "off", "num_images": 4, "size": "auto_4k" }));
+        let _ = p.generate(&ref_schema(id), &base, &sized, &empty_materialized()).await;
+        let sent = server.received_requests().await.unwrap();
+        assert!(sent.len() == 4 && sent.iter().all(|r| r.url.path() == "/v2/image/generate/ideogram-4-6"));
+        assert_eq!(form_parts(&sent[0]), pairs(&[("prompt", "a lighthouse"), ("size", "auto_2k"), ("async", "true")]));
+        assert_eq!(form_parts(&sent[1]), pairs(&[("prompt", "a lighthouse"), ("size", "auto_4k"), ("async", "true")]));
+        assert_eq!(form_parts(&sent[2]), pairs(&[("prompt", "a lighthouse"), ("async", "true"), ("images", "INIT"), ("images", "REF"), ("mask", "MASK")]));
+        let mut got = form_parts(&sent[3]);
+        got.sort();
+        assert_eq!(got, pairs(&[("async", "true"), ("background", "transparent"), ("magic_prompt", "off"), ("prompt", "a lighthouse"), ("quality", "high"), ("seed", "7"), ("size", "4096x2048")]));
+    }
+
+    /// What 4.6 cannot make is refused before any call: a mask with a size or
+    /// a tier, with no image, or beside four others; a size and a tier at
+    /// once; and `very_low` past "at most 2048x2048 pixels and no side …
+    /// longer than 4608px" ("`auto_4k` is not available at `very_low`").
+    /// Unlike 4.5, `very_low` needs no source image.
+    #[tokio::test]
+    async fn what_ideogram_4_6_cannot_make_is_refused_before_any_call() {
+        let server = refusing().await;
+        let p = make_provider(&server.uri());
+        let id = "ideogram/ideogram-4-6";
+        let at = |quality: Option<&str>, resolution: Option<&str>, size: Option<&str>| ImageExtras {
+            quality: quality.map(Into::into),
+            resolution: resolution.map(Into::into),
+            size: size.map(Into::into),
+            ..extras_45()
+        };
+        let none = empty_materialized();
+        let masked = parts_45(&[("init", "images", b"I"), ("mask", "mask", b"M")]);
+        let mask_only = parts_45(&[("mask", "mask", b"M")]);
+        let r = ("reference", "images", &b"R"[..]);
+        let crowded = parts_45(&[("init", "images", b"I"), r, r, r, r, ("mask", "mask", b"M")]);
+        for (extras, refs, why) in [
+            (at(None, None, Some("1024x1024")), &masked, "a size beside a mask"),
+            (at(None, Some("4K"), None), &masked, "a tier beside a mask"),
+            (at(None, None, None), &mask_only, "a mask with no image"),
+            (at(None, None, None), &crowded, "four others beside a mask"),
+            (at(None, Some("4K"), Some("1024x1024")), &none, "a size and a tier"),
+            (at(Some("very_low"), Some("4K"), None), &none, "very_low at 4K"),
+            (at(Some("very_low"), None, Some("2560x2560")), &none, "very_low over 2048x2048"),
+            (at(Some("very_low"), None, Some("4640x896")), &none, "very_low with a side over 4608"),
+        ] {
+            let err = p.generate(&ref_schema(id), &make_base("x", id), &extras, refs).await.unwrap_err();
+            assert!(matches!(err, ProviderError::InvalidRequest(_)), "{why}: {err:?}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing sent");
+        for extras in [at(Some("very_low"), None, None), at(Some("very_low"), None, Some("2048x2048"))] {
+            let _ = p.generate(&ref_schema(id), &make_base("x", id), &extras, &none).await;
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 2, "very_low from text is made");
+    }
+
+    /// Precise Edit on 4.6 takes 4.5's request at its own path.
+    #[tokio::test]
+    async fn precise_edit_4_6_has_its_own_path() {
+        let server = refusing().await;
+        let id = "ideogram/ideogram-4-6-precise-edit";
+        let refs = parts(&["image", "mask", "reference_images"]);
+        let extras = ImageExtras { quality: Some("low".into()), extra: Some(json!({ "enable_copyright_detection": true })), ..extras_45() };
+        let _ = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("add sunglasses", id), &extras, &refs).await;
+        let sent = server.received_requests().await.unwrap();
+        assert_eq!(sent[0].url.path(), "/v2/image/precise-edit/ideogram-4-6");
+        let names: Vec<String> = form_parts(&sent[0]).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(names, ["prompt", "quality", "async", "enable_copyright_detection", "image", "reference_images", "mask"]);
+    }
+
+    /// Remix (`POST /v2/image/remix/{model}`): the image to transform as
+    /// `image`, others as `reference_images`; litegen's `strength` (0 stays
+    /// closest) as `image_weight`, "How closely the result should follow the
+    /// source image, from 1 to 100"; 4K as "source_4k", which "keeps [the
+    /// source image's shape] at 4K"; an exact size as itself, never beside a
+    /// tier; no seed or magic_prompt, which its body has not.
+    #[tokio::test]
+    async fn a_remix_follows_the_image_as_far_as_strength_lets_it() {
+        let server = refusing().await;
+        let p = make_provider(&server.uri());
+        let refs = parts(&["reference_images", "image"]);
+        let id = "ideogram/ideogram-4-6-remix";
+        for (strength, resolution, size) in [(None, None, None), (Some(0.0), Some("4K"), None), (Some(0.25), Some("2K"), None), (Some(1.0), None, Some("1024x1536"))] {
+            let extras = ImageExtras {
+                strength,
+                resolution: resolution.map(str::to_string),
+                size: size.map(str::to_string),
+                quality: Some("medium".into()),
+                extra: Some(json!({ "enable_copyright_detection": true, "magic_prompt": "on" })),
+                ..extras_45()
+            };
+            let _ = p.generate(&ref_schema(id), &make_base("as a woodcut", id), &extras, &refs).await;
+        }
+        let both = ImageExtras { resolution: Some("4K".into()), size: Some("1024x1024".into()), ..extras_45() };
+        let err = p.generate(&ref_schema(id), &make_base("x", id), &both, &refs).await.unwrap_err();
+        assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
+        let _ = p.generate(&ref_schema("ideogram/ideogram-4-5-remix"), &make_base("x", id), &extras_45(), &refs).await;
+
+        let sent = server.received_requests().await.unwrap();
+        let got: Vec<_> = sent[..4].iter().map(|r| (multipart_field(&r.body, "image_weight"), multipart_field(&r.body, "size"))).collect();
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(got, [(None, None), (s("100"), s("source_4k")), (s("75"), None), (s("1"), s("1024x1536"))]);
+        assert!(sent[..4].iter().all(|r| r.url.path() == "/v2/image/remix/ideogram-4-6"));
+        let names: Vec<String> = form_parts(&sent[0]).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(names, ["prompt", "quality", "async", "enable_copyright_detection", "image", "reference_images"]);
+        assert_eq!((sent.len(), sent[4].url.path()), (5, "/v2/image/remix/ideogram-4-5"));
+    }
+
+    /// Seedream 5.5 through Ideogram (`POST /v2/image/generate/seedream-5-5`,
+    /// multipart): a ratio and a tier, or one exact `resolution` ("Cannot be
+    /// combined with `aspect_ratio` or `resolution_tier`"). The tier always
+    /// goes, so the price is the asked one. An edit that names no ratio asks
+    /// for "auto" ("an edit follows its reference images"): the vendor's own
+    /// default is "1:1" even then. No seed: its body has none.
+    #[tokio::test]
+    async fn seedream_5_5_takes_a_tier_and_ratio_or_an_exact_size() {
+        let server = refusing().await;
+        let p = make_provider(&server.uri());
+        let id = "ideogram/seedream-5-5";
+        let at = |aspect: Option<&str>, tier: Option<&str>, size: Option<&str>| ImageExtras {
+            aspect_ratio: aspect.map(Into::into),
+            resolution: tier.map(Into::into),
+            size: size.map(Into::into),
+            ..extras_45()
+        };
+        let edit = parts_45(&[("reference", "images", b"REF"), ("init", "images", b"INIT")]);
+        let mut wide = at(Some("16:9"), Some("1.5K"), None);
+        wide.background = Some("transparent".into());
+        for (extras, refs) in [(at(None, None, None), &empty_materialized()), (wide, &empty_materialized()), (at(None, None, Some("2560x1440")), &empty_materialized()), (at(None, Some("1K"), None), &edit)] {
+            let _ = p.generate(&ref_schema(id), &make_base("a koi pond", id), &extras, refs).await;
+        }
+        for extras in [at(Some("1:1"), None, Some("2048x2048")), at(None, Some("2K"), Some("2048x2048"))] {
+            let err = p.generate(&ref_schema(id), &make_base("x", id), &extras, &empty_materialized()).await.unwrap_err();
+            assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
+        }
+        let sent = server.received_requests().await.unwrap();
+        assert!(sent.len() == 4 && sent.iter().all(|r| r.url.path() == "/v2/image/generate/seedream-5-5"));
+        let sorted = |i: usize| {
+            let mut parts = form_parts(&sent[i]);
+            parts.sort();
+            parts
+        };
+        assert_eq!(sorted(0), pairs(&[("num_images", "1"), ("prompt", "a koi pond"), ("resolution_tier", "2K")]));
+        assert_eq!(sorted(1), pairs(&[("aspect_ratio", "16:9"), ("background", "transparent"), ("num_images", "1"), ("prompt", "a koi pond"), ("resolution_tier", "1.5K")]));
+        assert_eq!(sorted(2), pairs(&[("num_images", "1"), ("prompt", "a koi pond"), ("resolution", "2560x1440")]));
+        assert_eq!(
+            form_parts(&sent[3]),
+            pairs(&[("prompt", "a koi pond"), ("num_images", "1"), ("aspect_ratio", "auto"), ("resolution_tier", "1K"), ("images", "INIT"), ("images", "REF")])
+        );
+    }
+
+    /// Transparent output (`POST /v2/image/generate/ideogram-{4,3}-transparent`,
+    /// JSON): litegen's `quality` is `rendering_speed` ("turbo" | "default" |
+    /// "quality"), 4.0's tier `output_resolution` "1k" … always sent, so the
+    /// bill is the asked one; ratios as "16x9"; 3.0's `negative_prompt` and
+    /// `upscale_factor`, which 4.0 has not.
+    #[tokio::test]
+    async fn transparent_images_send_their_json_fields() {
+        let server = refusing().await;
+        let p = make_provider(&server.uri());
+        let (v4, v3) = ("ideogram/ideogram-4-transparent", "ideogram/ideogram-3-transparent");
+        let _ = p.generate(&ref_schema(v4), &make_base("a sticker of a cat", v4), &extras_45(), &empty_materialized()).await;
+        let mut base = make_base("a sticker of a cat", v4);
+        base.seed = Some(7);
+        let asked = ImageExtras {
+            aspect_ratio: Some("4:1".into()),
+            resolution: Some("4K".into()),
+            quality: Some("turbo".into()),
+            background: Some("transparent".into()),
+            extra: Some(json!({ "magic_prompt": "off", "num_images": 4, "output_resolution": "8k" })),
+            ..extras_45()
+        };
+        let _ = p.generate(&ref_schema(v4), &base, &asked, &empty_materialized()).await;
+        base.negative_prompt = Some("text".into());
+        let asked = ImageExtras { quality: Some("quality".into()), extra: Some(json!({ "upscale_factor": "x2" })), ..extras_45() };
+        let _ = p.generate(&ref_schema(v3), &base, &asked, &empty_materialized()).await;
+        let sent = server.received_requests().await.unwrap();
+        let body = |i: usize| serde_json::from_slice::<Value>(&sent[i].body).expect("a JSON body");
+        assert_eq!((sent[0].url.path(), sent[2].url.path()), ("/v2/image/generate/ideogram-4-transparent", "/v2/image/generate/ideogram-3-transparent"));
+        assert_eq!(body(0), json!({ "prompt": "a sticker of a cat", "num_images": 1, "rendering_speed": "default", "output_resolution": "1k" }));
+        assert_eq!(body(1), json!({
+            "prompt": "a sticker of a cat", "num_images": 1, "rendering_speed": "turbo", "output_resolution": "4k", "aspect_ratio": "4x1", "seed": 7, "magic_prompt": "off"
+        }));
+        assert_eq!(body(2), json!({
+            "prompt": "a sticker of a cat", "num_images": 1, "rendering_speed": "quality", "negative_prompt": "text", "seed": 7, "upscale_factor": "x2"
+        }));
+    }
+
+    /// Ideogram Vector 1 (`POST /v2/svg/generate/ideogram-vector-1`) answers a
+    /// `generation_id` ("Poll the shared generations endpoint for SVG
+    /// results"): litegen notes it, polls, and hands over the SVG labelled as
+    /// one. "The first image is the primary source; any others are additional
+    /// references."
+    #[tokio::test]
+    async fn a_vector_is_a_job_polled_for_its_svg() {
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        let done = |uri: &str| {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "generation_id": "gen_1", "status": "completed", "created": "2026-12-23T00:00:00Z", "response_type": "url",
+                "data": [{ "object_type": "svg.generation", "asset_id": "a", "url": format!("{uri}/result"), "mime_type": "image/svg+xml", "width": 1024, "height": 1024 }]
+            }))
+        };
+        let server = running_jobs(done, svg).await;
+        let p = make_provider(&server.uri());
+        let id = "ideogram/ideogram-vector-1";
+        let mut base = make_base("a paper crane logo", id);
+        base.seed = Some(7);
+        let extras = ImageExtras { aspect_ratio: Some("4:1".into()), extra: Some(json!({ "use_gradient": false, "num_images": 4, "private": false })), ..extras_45() };
+        let refs = parts_45(&[("reference", "images", b"REF"), ("init", "images", b"INIT")]);
+        let out = p.generate(&ref_schema(id), &base, &extras, &refs).await.expect("an SVG");
+        assert_eq!((out.data.as_slice(), out.content_type.as_str()), (&svg[..], "image/svg+xml"));
+        assert_eq!(extras.vendor_job.get().as_deref(), Some("gen_1"), "a late SVG can still be delivered");
+
+        let trace = "ideogram/ideogram-vector-1-vectorize";
+        let mode = ImageExtras { extra: Some(json!({ "mode": "detailed", "shape_density": 15.5 })), ..extras_45() };
+        let traced = p.generate(&ref_schema(trace), &make_base("", trace), &mode, &parts(&["image"])).await.expect("an SVG");
+        assert_eq!(traced.content_type, "image/svg+xml");
+
+        let posts: Vec<_> = server.received_requests().await.unwrap().into_iter().filter(|r| r.method == wiremock::http::Method::POST).collect();
+        assert_eq!((posts[0].url.path(), posts[1].url.path()), ("/v2/svg/generate/ideogram-vector-1", "/v2/svg/vectorize/ideogram-vector-1"));
+        assert_eq!(
+            form_parts(&posts[0]),
+            pairs(&[("prompt", "a paper crane logo"), ("quality", "medium"), ("aspect_ratio", "4x1"), ("seed", "7"), ("use_gradient", "false"), ("images", "INIT"), ("images", "REF")])
+        );
+        let names: Vec<String> = form_parts(&posts[1]).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(names, ["mode", "shape_density", "image"], "the vectorizer takes no prompt");
+    }
+
+    /// Replace Background (`POST /v2/image/replace-background/ideogram-3`) is
+    /// a job too: the new background as `prompt`, `quality` as
+    /// `rendering_speed`, and the result kept out of Ideogram's public
+    /// gallery whatever the plan's setting.
+    #[tokio::test]
+    async fn a_replaced_background_is_a_private_job() {
+        let done = |uri: &str| {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "generation_id": "gen_1", "status": "completed", "created": "x", "response_type": "url",
+                "data": [{ "object_type": "image.generation", "url": format!("{uri}/result"), "prompt": "a beach", "resolution": "1024x1024", "is_image_safe": true, "seed": 9 }]
+            }))
+        };
+        let server = running_jobs(done, b"SWAPPED").await;
+        let id = "ideogram/ideogram-3-replace-background";
+        let extras = extras_45();
+        let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a beach at dawn", id), &extras, &parts(&["image"])).await.expect("an image");
+        assert_eq!((out.data.as_slice(), out.metadata.get("seed")), (&b"SWAPPED"[..], Some(&json!(9))));
+        assert_eq!(extras.vendor_job.get().as_deref(), Some("gen_1"));
+        let sent = &server.received_requests().await.unwrap()[0];
+        assert_eq!(sent.url.path(), "/v2/image/replace-background/ideogram-3");
+        let parts = form_parts(sent);
+        assert_eq!(parts[..3], pairs(&[("prompt", "a beach at dawn"), ("rendering_speed", "default"), ("private", "true")]));
+        assert_eq!((parts.len(), parts[3].0.as_str()), (4, "image"));
+    }
+
+    /// Remove Background (`POST /v2/image/remove-background/ideogram-1`)
+    /// answers with the cut-out itself, private; "If a synchronous request
+    /// fails after the response has started streaming, the HTTP status is
+    /// already 200; the body contains `error` and `status_code` instead", so
+    /// that answer is a failure in Ideogram's words.
+    #[tokio::test]
+    async fn a_removed_background_is_answered_at_once_or_fails_with_ideograms_reason() {
+        let id = "ideogram/remove-background";
+        for (answer, want) in [
+            (None, Ok(())),
+            (Some(json!({ "error": "The image could not be processed", "status_code": 422 })), Err("could not be processed")),
+            (Some(json!({ "generation_id": "gen_1", "data": [{ "url": null, "is_image_safe": false }] })), Err("is_image_safe is false")),
+        ] {
+            let server = MockServer::start().await;
+            let answer = answer.unwrap_or_else(|| json!({ "generation_id": "gen_1", "data": [{ "url": format!("{}/result", server.uri()), "is_image_safe": true }] }));
+            Mock::given(method("POST")).and(path("/v2/image/remove-background/ideogram-1")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
+            Mock::given(method("GET")).and(path("/result")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"CUTOUT".to_vec())).mount(&server).await;
+            let extras = extras_45();
+            let got = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("", id), &extras, &parts(&["image"])).await;
+            match (got, want) {
+                (Ok(out), Ok(())) => assert_eq!(out.data, b"CUTOUT"),
+                (Err(ProviderError::RequestFailed { message, retryable: false, .. }), Err(words)) => assert!(message.contains(words), "{message}"),
+                (got, want) => panic!("{got:?} for {want:?}"),
+            }
+            assert_eq!(extras.vendor_job.get(), None, "answered in the call: nothing to ask about later");
+            let names: Vec<String> = form_parts(&server.received_requests().await.unwrap()[0]).into_iter().map(|(k, _)| k).collect();
+            assert_eq!(names, ["private", "image"]);
+        }
+    }
+
+    /// `GET /v2/generations/{generation_id}`: "pending" is still running;
+    /// "failed" carries its `failure_reason`; an output withheld for safety
+    /// has no url; a state the docs don't name ends the job; a 503 or a 429
+    /// ("a 429 response carries a `Retry-After` header") is asked again.
+    #[tokio::test]
+    async fn a_late_look_at_a_job_says_what_ideogram_said() {
+        use crate::providers::ImageJobPoll;
+        let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+        for (reply, want) in [
+            (ok(json!({ "generation_id": "gen_1", "status": "pending", "created": "x" })), None),
+            (ok(json!({ "generation_id": "gen_1", "status": "failed", "created": "x", "failure_reason": "content_policy_violation" })), Some("content_policy_violation")),
+            (ok(json!({ "generation_id": "gen_1", "status": "completed", "data": [{ "object_type": "image.generation", "url": null, "is_image_safe": false }] })), Some("is_image_safe is false")),
+            (ok(json!({ "generation_id": "gen_1", "status": "cancelled" })), Some("cancelled")),
+            (ResponseTemplate::new(503).set_body_string("busy"), None),
+            (ResponseTemplate::new(429).insert_header("retry-after", "1").set_body_string("slow down"), None),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET")).and(path("/v2/generations/gen_1")).respond_with(reply).mount(&server).await;
+            match (make_provider(&server.uri()).poll_job("ideogram/ideogram-vector-1", "gen_1", None).await, want) {
+                (Ok(ImageJobPoll::Running), None) => {}
+                (Ok(ImageJobPoll::Failed(why)), Some(words)) => assert!(why.contains(words), "{why}"),
+                (got, want) => panic!("{got:?} for {want:?}"),
+            }
+        }
+    }
+
+    /// Ideogram 4.5 and 4.6 are asked to run as jobs ("send the request
+    /// asynchronously (`async` …), record the `generation_id`, and poll"), so
+    /// one that outlasts litegen's wait is still delivered; an answer that
+    /// holds the image already needs no poll.
+    /// @see <https://developer.ideogram.ai/v2/ideogram-api/errors.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_4_6_image_is_a_job_unless_it_is_answered_at_once() {
+        let id = "ideogram/ideogram-4-6";
+        let image = |uri: &str| json!([{ "object_type": "image.generation", "url": format!("{uri}/result"), "is_image_safe": true, "seed": 9 }]);
+        let server = running_jobs(|uri| ResponseTemplate::new(200).set_body_json(json!({ "generation_id": "gen_1", "status": "completed", "data": image(uri) })), b"JOB").await;
+        let extras = extras_45();
+        let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a lighthouse", id), &extras, &empty_materialized()).await.expect("a job");
+        assert_eq!((out.data.as_slice(), extras.vendor_job.get().as_deref()), (&b"JOB"[..], Some("gen_1")));
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": "x", "data": image(&server.uri()) }))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/result")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"NOW".to_vec())).mount(&server).await;
+        let extras = extras_45();
+        let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a lighthouse", id), &extras, &empty_materialized()).await.expect("at once");
+        assert_eq!((out.data.as_slice(), extras.vendor_job.get()), (&b"NOW"[..], None));
+    }
+
+    /// Only the jobs say a late result can be asked for; a job answer without
+    /// a `generation_id` is final.
+    #[tokio::test]
+    async fn only_the_job_endpoints_are_resumable() {
+        let jobs = [
+            "ideogram/ideogram-3-replace-background",
+            "ideogram/ideogram-4-5",
+            "ideogram/ideogram-4-5-precise-edit",
+            "ideogram/ideogram-4-5-remix",
+            "ideogram/ideogram-4-6",
+            "ideogram/ideogram-4-6-precise-edit",
+            "ideogram/ideogram-4-6-remix",
+            "ideogram/ideogram-vector-1",
+            "ideogram/ideogram-vector-1-vectorize",
+        ];
+        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        dir.pop();
+        dir.push("models");
+        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let p = make_provider("http://127.0.0.1:1");
+        let mut resumable: Vec<&str> = catalog
+            .for_provider("ideogram")
+            .filter(|m| m.media_type == crate::capabilities::MediaType::Image && p.resumable(m))
+            .map(|m| m.id.as_str())
+            .collect();
+        resumable.sort();
+        assert_eq!(resumable, jobs);
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "generation_kind": "workflow" }))).mount(&server).await;
+        let id = "ideogram/ideogram-vector-1";
+        let err = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &extras_45(), &empty_materialized()).await.unwrap_err();
+        assert!(!err.is_retryable() && err.to_string().contains("generation_id"), "{err:?}");
     }
 }

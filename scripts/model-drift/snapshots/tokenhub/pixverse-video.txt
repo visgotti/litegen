@@ -1,8 +1,10 @@
 ## 概述 › 模型列表
 | 模型名称 | model 参数值 | 支持能力 | 视频时长（秒） | 清晰度档位 | 画面宽高比（文生/参考生） | 选型建议 |
-| PixVerse V6.0 | pixverse-video-v6.0 | 文生 / 图生 / 首尾帧 / 参考生 | 1 ~ 15 | 360p / 540p / 720p / 1080p | 16:9、4:3、1:1、3:4、9:16、2:3、3:2、21:9 | 通用场景推荐，支持多镜头（智能分镜）。 |
-| PixVerse C1 | pixverse-video-c1 | 文生 / 图生 / 首尾帧 / 参考生 | 1 ~ 15 | 360p / 540p / 720p / 1080p | 16:9、4:3、1:1、3:4、9:16、2:3、3:2、21:9 | 打斗、法术特效、高速运动等动态场景推荐；支持由提示词自动生成结构化分镜。 |
-| PixVerse V5.6 | pixverse-video-v5.6 | 文生 / 图生 / 首尾帧 / 参考生 | 5 / 8 / 10（1080p 不支持 10） | 360p / 540p / 720p / 1080p | 16:9、4:3、1:1、3:4、9:16 | 历史版本，新接入建议直接使用 V6.0。 |
+| PixVerse-Video-v7 | pixverse-video-v7 | 文生 / 图生 / 参考生 | 3 ~ 60 | 480p / 720p / 1080p / 2k | 16:9、4:3、3:2、21:9、1:1、9:16、3:4、2:3；参考生额外支持 auto | 旗舰版本：支持 3~60 秒生成、最高 2K 极清分辨率；支持音频音效、多镜头智能分镜、最多 30 张参考图片，以及参考视频 / 参考音频融合的参考生视频（video_references / audio_references 各最多 5 段）。 |
+| PixVerse-Video-v6 | pixverse-video-v6.0 | 文生 / 图生 / 首尾帧 / 参考生 | 1 ~ 15 | 360p / 540p / 720p / 1080p | 16:9、4:3、1:1、3:4、9:16、2:3、3:2、21:9 | 通用场景推荐，支持多镜头（智能分镜）。 |
+| PixVerse-Video-v6-max | pixverse-video-v6.0-max | 文生 / 图生 | 1 ~ 15 | 360p / 540p / 720p / 1080p | 16:9、4:3、1:1、3:4、9:16、2:3、3:2、21:9 | 画质优先：在 V6.0 基础上强化细节与运动质量，可选原生音频，成本更高。仅支持文生、图生。 |
+| PixVerse-Video-c1 | pixverse-video-c1 | 文生 / 图生 / 首尾帧 / 参考生 | 1 ~ 15 | 360p / 540p / 720p / 1080p | 16:9、4:3、1:1、3:4、9:16、2:3、3:2、21:9 | 打斗、法术特效、高速运动等动态场景推荐；支持由提示词自动生成结构化分镜。 |
+| PixVerse-Video-v5.6 | pixverse-video-v5.6 | 文生 / 图生 / 首尾帧 / 参考生 | 5 / 8 / 10（1080p 不支持 10） | 360p / 540p / 720p / 1080p | 16:9、4:3、1:1、3:4、9:16 | pixverse-video-v5.6 为历史版本，新接入建议直接使用 V7 或 V6.0。 |
 
 ## 文生视频 › 1. 接口描述
 POST https://tokenhub.tencentmaas.com/v1/wand/pixverse/text-to-video
@@ -10,14 +12,13 @@ POST https://tokenhub.tencentmaas.com/v1/wand/pixverse/text-to-video
 ## 文生视频 › 2. 输入参数
 | 参数名 | 必选 | 类型 | 描述 |
 | prompt | 是 | string | 文本提示词，描述期望生成的视频内容。取值范围：≤ 5000 字符。 |
-| model | 是 | string | 模型版本。取值范围：pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-c1 |
-| duration | 是 | integer | 视频时长（秒）。v5.6：5/8/10（1080p 不支持 10）；v6.0/c1：1~15。默认值：5。 |
-| quality | 是 | string | 视频清晰度。取值范围：360p / 540p / 720p / 1080p。 |
-| aspect_ratio | 否 | string | 画面宽高比。v5.6：16:9 / 4:3 / 1:1 / 3:4 / 9:16；v6.0/c1 额外支持 2:3 / 3:2 / 21:9。默认值：16:9。 |
-| camera_movement | 否 | string | 运镜方式，如 zoom_in 等（按需使用）。 |
+| model | 是 | string | 模型版本。取值范围： pixverse-video-v7（推荐）、pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-v6.0-max、pixverse-video-c1 |
+| duration | 是 | integer | 视频时长（秒）。v5.6：5/8/10（1080p 不支持 10）；v6.0 / v6.0-max / c1：1~15；v7：3~60。默认值：5。 |
+| quality | 是 | string | 视频清晰度。v5.6 / v6.0 / v6.0-max / c1：360p / 540p / 720p / 1080p；v7：480p / 720p / 1080p / 2k（不支持 360p / 540p）。默认值：720p。 |
+| aspect_ratio | 否 | string | 画面宽高比。v5.6：16:9 / 4:3 / 1:1 / 3:4 / 9:16；v6.0 / v6.0-max / c1 / v7 额外支持 2:3 / 3:2 / 21:9（v7 文生视频不支持 auto）。默认值：9:16。 |
 | seed | 否 | integer | 随机种子。取值范围：0 ~ 2147483647；不传或传 0 时使用随机数。 |
 | generate_audio_switch | 否 | boolean | 音频开关。true=有声（自动生成匹配的背景音乐或音效），false=静音。默认值：false。 |
-| generate_multi_clip_switch | 否 | boolean | 多镜头开关，仅 pixverse-video-v6.0 支持。true=多镜头（系统智能分镜），false=单镜头。默认值：false。 |
+| generate_multi_clip_switch | 否 | boolean | 多镜头开关，仅 pixverse-video-v6.0 / pixverse-video-v7 的文生视频、图生视频支持；首尾帧、参考生不支持。true=多镜头（系统智能分镜），false=单镜头。默认值：false。 |
 
 ## 文生视频 › 4. 输出参数
 | 字段 | 类型 | 说明 |
@@ -32,16 +33,15 @@ POST https://tokenhub.tencentmaas.com/v1/wand/pixverse/image-to-video
 
 ## 图生视频 › 2. 输入参数
 | 参数名 | 必选 | 类型 | 描述 |
-| img_id | 是 | string | 图片地址，传入公网可访问的图片 URL，或者 base64图片数据。单张图片小于20MB。 |
-| img_ids | 否 | array[string] | 多图模板专用图片 URL 数组，如 ["url1", "url2"]。 |
+| img_id | 是 | string | 图片地址，传入公网可访问的图片 URL，或者 base64图片数据。单张图片小于20MB。v7 仅支持单张 img_id。 |
+| img_ids | 否 | array[string] | 多图模板专用图片 URL 数组，如 ["url1", "url2"]。仅 v5.6 / v6.0 / v6.0-max / c1 支持；v7 传入多张时仅使用第一张。 |
 | prompt | 是 | string | 文本提示词。取值范围：≤ 5000 字符。 |
-| model | 是 | string | 模型版本。取值范围：pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-c1 |
-| duration | 是 | integer | 视频时长（秒）。v5.6：5/8/10（1080p 不支持 10）；v6.0/c1：1~15。默认值：5。 |
-| quality | 是 | string | 视频清晰度。取值范围：360p / 540p / 720p / 1080p。 |
-| camera_movement | 否 | string | 运镜方式，如 zoom_in 等（按需使用）。 |
+| model | 是 | string | 模型版本。取值范围： pixverse-video-v7（推荐）、pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-v6.0-max、pixverse-video-c1 |
+| duration | 是 | integer | 视频时长（秒）。v5.6：5/8/10（1080p 不支持 10）；v6.0 / v6.0-max / c1：1~15；v7：3~60。默认值：5。 |
+| quality | 是 | string | 视频清晰度。v5.6 / v6.0 / v6.0-max / c1：360p / 540p / 720p / 1080p；v7：480p / 720p / 1080p / 2k（不支持 360p / 540p）。默认值：720p。 |
 | seed | 否 | integer | 随机种子。取值范围：0 ~ 2147483647；不传或传 0 时使用随机数。 |
 | generate_audio_switch | 否 | boolean | 音频开关。true=有声，false=静音。默认值：false。 |
-| generate_multi_clip_switch | 否 | boolean | 多镜头开关，仅 pixverse-video-v6.0 支持。true=多镜头，false=单镜头。默认值：false。 |
+| generate_multi_clip_switch | 否 | boolean | 多镜头开关，仅 pixverse-video-v6.0 / pixverse-video-v7 的文生视频、图生视频支持；首尾帧、参考生不支持。true=多镜头，false=单镜头。默认值：false。 |
 
 ## 图生视频 › 4. 输出参数
 | 字段 | 类型 | 说明 |
@@ -59,8 +59,8 @@ POST https://tokenhub.tencentmaas.com/v1/wand/pixverse/start-end-to-video
 | prompt | 是 | string | 文本提示词，描述过渡内容。取值范围：≤ 5000 字符。示例：“从首帧自然过渡到尾帧” |
 | first_frame_img | 是 | string | 首帧图片地址，传入公网可访问的图片 URL，或者 base64图片数据。单张图片小于20MB。 |
 | last_frame_img | 是 | string | 尾帧图片地址，传入公网可访问的图片 URL，或者 base64图片数据。单张图片小于20MB。 |
-| model | 是 | string | 模型版本。取值范围：pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-c1 |
-| duration | 是 | integer | 视频时长（秒）。v5.6：5/8/10（1080p 不支持 10）；v6.0/c1：1~15。默认值：5。 |
+| model | 是 | string | 模型版本。取值范围： pixverse-video-v5.6、pixverse-video-v6.0、 pixverse-video-c1（不支持 pixverse-video-v6.0-max、pixverse-video-v7） |
+| duration | 是 | integer | 视频时长（秒）。v5.6：5/8/10（1080p 不支持 10）；v6.0 / c1：1~15。默认值：5。 |
 | quality | 是 | string | 视频清晰度。取值范围：360p / 540p / 720p / 1080p。 |
 | seed | 否 | integer | 随机种子。取值范围：0 ~ 2147483647；不传或传 0 时使用随机数。 |
 | generate_audio_switch | 否 | boolean | 音频开关。true=有声，false=静音。默认值：false。 |
@@ -78,18 +78,26 @@ POST https://tokenhub.tencentmaas.com/v1/wand/pixverse/reference-to-video
 
 ## 参考生视频 › 2. 输入参数
 | 参数名 | 必选 | 类型 | 描述 |
-| image_references | 是 | array[object] | 参考图数组，v5.6/v6.0/c1 最多支持 7 项。子字段见下表。 |
-| prompt | 是 | string | 文本提示词。取值范围：≤ 5000 字符。可用 @ref_name 指代参考图（@ 后接空格），如 "@dog plays at @room"。 |
-| model | 是 | string | 模型版本。取值范围：pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-c1 |
-| duration | 是 | integer | 视频时长（秒）。v5.6：5/8/10（1080p 不支持 10）；v6.0/c1：1~15。默认值：5。 |
-| quality | 是 | string | 视频清晰度。取值范围：360p / 540p / 720p / 1080p。 |
-| aspect_ratio | 否 | string | 画面宽高比。v5.6：16:9 / 4:3 / 1:1 / 3:4 / 9:16；v6.0/c1 额外支持 2:3 / 3:2 / 21:9。默认值：16:9。 |
+| image_references | 条件必填 | array[object] | 参考图数组，与 video_references 至少提供一项。v5.6 / v6.0 / c1 最多支持 7 项；v7 最多支持 30 项（单张 ≤10MB、任意单边 ≤4096px，支持 JPG / JPEG / PNG / WEBP）。子字段见下表。 |
+| video_references | 条件必填 | array[object] | 参考视频数组，与 image_references 至少提供一项；支持 v7 / v6.0。v7 最多 5 段，该类型素材合计时长 3~30 秒（单段需大于 3 秒），单段 ≤50MB、单边 ≤1920px，支持 MP4 / MOV，720p / 1080p 可直传。子字段见下表。 |
+| audio_references | 否 | array[object] | 参考音频数组，仅 v7 支持。最多 5 段，该类型素材合计时长 3~30 秒（单段需大于 3 秒），单段 ≤15MB，支持 MP3 / M4A / WAV。子字段见下表。 |
+| prompt | 是 | string | 文本提示词。取值范围：≤ 5000 字符。可用 @ref_name 指代参考素材（@ 后接空格），如 "@dog plays at @room"。 |
+| model | 是 | string | 模型版本。取值范围： pixverse-video-v7（推荐）、pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-c1（不支持 pixverse-video-v6.0-max） |
+| duration | 是 | integer | 视频时长（秒）。v5.6：5/8/10（1080p 不支持 10）；v6.0 / c1：1~15；v7：3~60。默认值：5。 |
+| quality | 是 | string | 视频清晰度。v5.6 / v6.0 / c1：360p / 540p / 720p / 1080p；v7：480p / 720p / 1080p / 2k（不支持 360p / 540p）。默认值：720p。 |
+| aspect_ratio | 否 | string | 画面宽高比。v5.6：16:9 / 4:3 / 1:1 / 3:4 / 9:16；v6.0 / c1 / v7 额外支持 2:3 / 3:2 / 21:9；v7 额外支持 auto（由模型选择画幅）。默认值：16:9。 |
 | generate_audio_switch | 否 | boolean | 音频开关。true=有声，false=静音。默认值：false。 |
 | seed | 否 | integer | 随机种子。取值范围：0 ~ 2147483647。 |
 | 参数名 | 必选 | 类型 | 描述 |
-| img_id | 是 | string | 参考图地址，传入公网可访问的图片 URL，或者 base64图片数据。 |
-| type | 否 | string | 参考图类型。取值：subject（主体）/ background（背景）。 |
-| ref_name | 否 | string | 参考图名称，≤ 30 字符；用于在 prompt 中以 @ref_name 引用。 |
+| img_id | 是 | string | 参考图地址，传入公网可访问的图片 URL，或者 base64图片数据。v7 单张 ≤10MB、任意单边 ≤4096px，支持 JPG / JPEG / PNG / WEBP（超出上限时尝试自动压缩，压缩后仍超限则拒绝）。 |
+| type | 否 | string | 参考图类型。取值：subject（主体）/ background（背景）。仅 v5.6 / v6.0 / c1 支持；v7 不下发该字段（传入会被忽略）。 |
+| ref_name | 否 | string | 参考图名称，≤ 30 字符；同一请求内使用不同名称；用于在 prompt 中以 @ref_name 引用。 |
+| 参数名 | 必选 | 类型 | 描述 |
+| video_url | 是 | string | 参考视频地址，传入公网可访问的视频 URL 或 base64 视频数据；服务端会代为上传至原厂获取 video_media_id。 |
+| ref_name | 否 | string | 参考视频名称，≤ 30 字符；同一请求内使用不同名称；用于在 prompt 中以 @ref_name 引用。 |
+| 参数名 | 必选 | 类型 | 描述 |
+| audio_url | 是 | string | 参考音频地址，传入公网可访问的音频 URL 或 base64 音频数据；服务端会代为上传至原厂获取 audio_media_id。 |
+| ref_name | 否 | string | 参考音频名称，≤ 30 字符；同一请求内使用不同名称；用于在 prompt 中以 @ref_name 引用。 |
 
 ## 参考生视频 › 4. 输出参数
 | 字段 | 类型 | 说明 |

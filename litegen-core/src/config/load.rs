@@ -124,8 +124,8 @@ fn litegen_variables(env: &HashMap<String, String>) -> Vec<Setting> {
 /// The settings that are lists of text, which a variable gives as a comma
 /// list: `LITEGEN__CORS__ALLOWED_ORIGINS=https://a.example,https://b.example`.
 /// These are every `Vec<String>` setting of `AppConfig`; a new one goes here.
-const LIST_SETTINGS: [&str; 4] =
-    ["cors.allowed_origins", "mcp.allowed_hosts", "mcp.allowed_origins", "mcp.oauth.trusted_redirect_hosts"];
+const LIST_SETTINGS: [&str; 5] =
+    ["cors.allowed_origins", "mcp.allowed_hosts", "mcp.allowed_origins", "mcp.oauth.trusted_redirect_hosts", "provider_key_files"];
 
 /// A comma list's items: split on commas, trimmed, the empty ones dropped.
 fn list_items(text: &str) -> Vec<&str> {
@@ -1184,6 +1184,14 @@ mod tests {
         assert_eq!(c.mcp.allowed_hosts, ["litegen.example", "api.example"]);
         let c = loaded(load(dir.path(), &[("LITEGEN__MCP__ALLOWED_HOSTS", "")]), "empty");
         assert!(c.mcp.allowed_hosts.is_empty(), "{:?}", c.mcp.allowed_hosts);
+    }
+
+    #[test]
+    fn provider_key_files_takes_a_comma_list() {
+        let dir = dir_with(&[]);
+        let c = loaded(load(dir.path(), &[("LITEGEN__PROVIDER_KEY_FILES", "~/keys/litegen.env, /run/secrets")]), "a comma list");
+        assert_eq!(c.provider_key_files, ["~/keys/litegen.env", "/run/secrets"]);
+        assert!(loaded(load(dir.path(), &[]), "unset").provider_key_files.is_empty(), "nothing may be imported unless listed");
     }
 
     #[test]

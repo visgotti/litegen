@@ -5,7 +5,6 @@
 //    structs with the parameter docs as comments. These generation APIs take
 //    no model name, so the "ids" are the async Submit…Job action names of the
 //    services that host image/video generation:
-//      hunyuan-client  hunyuan 2023-09-01 (Hunyuan image generation)
 //      vclm-client     vclm 2024-05-23 (video generation: Hunyuan, Kling, Vidu…)
 //      aiart-client    aiart 2022-12-29 (hosted SubmitTextToImageJob, Hunyuan
 //                      Image 3.0, until Tencent deleted it on 2026-09-22)
@@ -19,9 +18,13 @@
 //      vclm-image-to-video-general  index: the same three for
 //                      SubmitImageToVideoGeneralJob / DescribeImageToVideoGeneralJob
 //                      (hunyuan-video-i2v's contract)
-//      hunyuan-models  index: the SubmitHunyuanImageJob request struct, the
-//                      hunyuan `Image` struct it nests (ContentImage) and the
-//                      QueryHunyuanImageJob response struct
+//    The hunyuan service itself (SubmitHunyuanImageJob) is no longer read:
+//    Tencent closed that platform on 2026-09-30, and hunyuan-image was retired
+//    2026-12-23 (https://cloud.tencent.com/announce/detail/2287).
+//
+// 2. vclm-billing  index: the billing page's notice of what becomes of the old
+//    video platform. Closed to new buyers and served "暂不受影响" on 2026-12-23; a
+//    date there means retiring the two video rows.
 //
 // TokenHub (大模型服务平台 TokenHub), where Tencent moves every Hunyuan model
 // ("迁移后，原平台将不再新增模型能力，并停止支持新购模型服务。用户已购买的模型服务可继续
@@ -30,8 +33,7 @@
 // API. This definition keeps the old platform's TC3 actions, which existing
 // buyers still call.
 //
-// Mapping mirrors litegen-core/src/providers/image/hunyuan.rs (action
-// SubmitHunyuanImageJob on hunyuan; no model field) and video/hunyuan.rs (action
+// Mapping mirrors litegen-core/src/providers/video/hunyuan.rs (action
 // SubmitHunyuanToVideoJob, Tencent's native Hunyuan video model, or
 // SubmitImageToVideoGeneralJob for hunyuan-video-i2v; no model field). Until
 // 2026-09-11 hunyuan-video called SubmitImageToVideoJob with
@@ -39,9 +41,7 @@
 //
 // aiart release 31 (2026-09-22, https://cloud.tencent.com/document/product/1668/88078)
 // deleted SubmitTextToImageJob and QueryTextToImageJob, the two actions
-// hunyuan-image-3 ran on; the row was retired 2026-10-30 (its successor on
-// TokenHub, hy-image-v3, retires there on 2026-11-12; tokenhub carries
-// hy-image-v3.5-preview).
+// hunyuan-image-3 ran on; the row was retired 2026-10-30.
 
 const SDK = 'https://raw.githubusercontent.com/TencentCloud/tencentcloud-sdk-go/master/tencentcloud';
 
@@ -67,6 +67,14 @@ const actionStructs = (go, action, more) => `// action ${action}\n${goStructs(go
 /** Top-level field names of a struct (the index id list of a contract source). */
 const goFields = (go, name) => [...goStruct(go, name).matchAll(/^\t(\w+) /gm)].map((m) => m[1]);
 
+/** The billing page's paragraph about the move to TokenHub, as text. */
+function platformNotice(html) {
+  const text = html.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, '').replace(/[\u200b\ufeff]/g, '').replace(/\s+/g, ' ');
+  const notice = text.match(/为进一步提升大模型服务体验[^。]*。(?:[^。]*。){0,3}?[^。]*前往 ?TokenHub ?。/)?.[0];
+  if (!notice) throw new Error('no notice about the move to TokenHub on the billing page — it was reworded, or an end date was announced');
+  return notice.trim();
+}
+
 /** Values listed in the `Model` field comment ("v1.6：Kling-V1-6<br>v2.0：Kling-V2-Master…"). */
 function modelValues(go, struct) {
   const comment = goStruct(go, struct).match(/((?:\t\/\/[^\n]*\n)+)\tModel \*string/)?.[1];
@@ -79,12 +87,10 @@ function modelValues(go, struct) {
 export default {
   provider: 'hunyuan',
   models: {
-    'hunyuan/hunyuan-image': 'SubmitHunyuanImageJob',
     'hunyuan/hunyuan-video': 'SubmitHunyuanToVideoJob',
     'hunyuan/hunyuan-video-i2v': 'SubmitImageToVideoGeneralJob',
   },
   sources: [
-    { key: 'hunyuan-client', url: `${SDK}/hunyuan/v20230901/client.go`, expect: 'text', extract: submitJobs },
     { key: 'vclm-client', url: `${SDK}/vclm/v20240523/client.go`, expect: 'text', extract: submitJobs },
     { key: 'aiart-client', url: `${SDK}/aiart/v20221229/client.go`, expect: 'text', extract: submitJobs },
     {
@@ -113,13 +119,12 @@ export default {
       snapshot: (go) => actionStructs(go, 'SubmitImageToVideoGeneralJob', ['Image', 'DescribeImageToVideoGeneralJobResponseParams']),
     },
     {
-      key: 'hunyuan-models',
+      key: 'vclm-billing',
       index: true,
-      typings: true,
-      url: `${SDK}/hunyuan/v20230901/models.go`,
-      expect: 'text',
-      extract: (go) => goFields(go, 'SubmitHunyuanImageJobRequestParams'),
-      snapshot: (go) => actionStructs(go, 'SubmitHunyuanImageJob', ['Image', 'QueryHunyuanImageJobResponseParams']),
+      url: 'https://cloud.tencent.com/document/product/1616/118994',
+      expect: 'html',
+      extract: (html) => [platformNotice(html)],
+      snapshot: (html) => platformNotice(html) + '\n',
     },
   ],
   acknowledged: [
@@ -151,10 +156,7 @@ export default {
       'SubmitTemplateToVideoJob',
       'SubmitVideoFaceFusionJob',
     ]),
-    ...skip('multi-turn chat variant of SubmitHunyuanImageJob (same model, needs a conversation-id workflow)', [
-      'SubmitHunyuanImageChatJob',
-    ]),
-    ...skip('aiart text-to-image (advanced) action; the SDK marks it migrated to SubmitHunyuanImageJob', [
+    ...skip('aiart text-to-image (advanced) action; the SDK marks it migrated to SubmitHunyuanImageJob, whose platform closed 2026-09-30', [
       'SubmitTextToImageProJob',
     ]),
   ],

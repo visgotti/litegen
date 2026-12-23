@@ -40,20 +40,17 @@ this file.
 
 ## Adapters
 
-- **Luma and MiniMax Hailuo send `resolution` only when asked.** When a
-  caller names no `resolution`, the Vidu, Kling, TokenHub Kling, ByteDance
-  and fal video adapters, and MiniMax's H3 path, send the row's declared
-  default, so the vendor makes what the request was priced at (Kling with
-  TokenHub's Kling routes, ByteDance and fal since E10, 2026-11-12, through
+- **Luma sends `resolution` only when asked.** When a caller names no
+  `resolution`, the Vidu, Kling, TokenHub Kling, ByteDance, fal and MiniMax
+  video adapters send the row's declared default, so the vendor makes what the
+  request was priced at (Kling with TokenHub's Kling routes, ByteDance and fal
+  since E10, 2026-11-12, and MiniMax's Hailuo path since 2026-12-23, through
   `extras.resolution.as_deref().or(model.string_default("resolution"))`).
   Luma's video rows (`luma/dream-machine`, `luma/ray-2`, `luma/ray-flash-2`)
-  and MiniMax's Hailuo path (`MiniMax-Hailuo-02`, `MiniMax-Hailuo-2.3`,
-  `MiniMax-Hailuo-2.3-Fast`) still leave it out, and the vendor picks. Neither
-  vendor documents its default, so those rows declare none, except
-  `MiniMax-Hailuo-2.3-Fast` (`768P`), which that path still doesn't send.
-  *When the vendor documents its default:* declare it on the row and send it
-  the E10 way. Current state:
-  `grep -n 'extras.resolution' litegen-core/src/providers/video/{luma,minimax}.rs`.
+  still leave it out, and Luma picks: it doesn't document its default, so those
+  rows declare none. *When it does:* declare it on the row and send it the E10
+  way. Current state:
+  `grep -n 'extras.resolution' litegen-core/src/providers/video/luma.rs`.
 
 ## Surfaces that lag the catalog
 
@@ -69,17 +66,20 @@ so: a new finding is fixed, not allowed.
   dashboard-only BYO Bedrock credential can't run Ray 2: the request is
   refused before any call, naming the field. Adding it is an OpenAPI change
   (`CredentialEntry`) plus a `provider_catalog()` field.
-- The landing diagram (`infra-flow/nodes.ts`) shows 17 of the 22 providers:
+- The landing diagram (`infra-flow/nodes.ts`) shows 16 of the 21 providers with models:
   Tripo, Meshy, PixelLab, TokenHub and Bedrock have no node, because a node needs a hand-placed
   position and a logo, both the user's call, and its shader streams only
   image and video tiles. They are on the Providers list.
-- Providers registered with no models in a family: OpenAI and Google video.
+- Providers registered with no models in a family: OpenAI and Google video,
+  and since 2026-12-23 Stability's images (its API answers 410) and Hunyuan's
+  (the old platform closed 2026-09-30; TokenHub carries the successor).
   `proxy/registry.rs` still builds them, so an operator's runtime model can
   use them. (Bedrock video serves Luma Ray 2 since 2026-11-10, its image
   adapter Stability's models since 2026-11-04.) Google's video adapter has
   no current model: every Veo model on the
   Gemini API is shut down (the 3.1 previews on 2026-10-22, Veo 3.0 and 2.0 on
   2026-06-30, per ai.google.dev/gemini-api/docs/deprecations, read
-  2026-11-03), so a runtime Veo row fails at Google; the named replacement,
-  `gemini-omni-1.1-flash`, needs the Interactions API, which the adapter does
-  not speak.
+  2026-11-03), so a runtime Veo row fails at Google. The successor, now
+  `gemini-omni-1.2-flash`, needs the Interactions API, which the adapter does
+  not speak, and Google shows it only as a call that blocks until the clip is
+  done (read 2026-12-23).

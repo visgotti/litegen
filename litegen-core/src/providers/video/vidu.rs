@@ -12,12 +12,30 @@ use crate::providers::{
 };
 use crate::types::*;
 
+/// Vidu's API, for its videos here and its images in `image/vidu.rs`.
+pub(crate) const API_BASE: &str = "https://api.vidu.com";
+
+/// `Authorization: Token <key>`, on every Vidu call.
+pub(crate) fn token_auth() -> AuthSpec {
+    AuthSpec::Header { name: "Authorization".to_string(), value_prefix: "Token ".to_string() }
+}
+
+/// An image as Vidu's `images` takes one: a URL, or a data URI of the bytes'
+/// own type.
+pub(crate) fn ref_image(form: &MaterializedRefForm) -> Option<String> {
+    match form {
+        MaterializedRefForm::Url(u) => Some(u.clone()),
+        MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
+        _ => None,
+    }
+}
+
 /// Vidu video generation provider.
 ///
 /// Async: `POST /ent/v2/{text2video|img2video|start-end2video|reference2video}`
 /// returns `{task_id, state}`; poll `GET /ent/v2/tasks/{id}/creations` until
 /// `state == "success"`, then read `creations[0].url`. Auth: the custom
-/// `Authorization: Token <key>` header. Video-only.
+/// `Authorization: Token <key>` header.
 ///
 /// @see <https://platform.vidu.com/docs/api-reference/video-models/vidu-q3/text-to-video.md> (2026-11-09)
 ///   Verbatim: "POST https://api.vidu.com/ent/v2/text2video"
@@ -43,7 +61,7 @@ impl ViduProvider {
         Self {
             config: None,
             key_pool: None,
-            auth: AuthSpec::Header { name: "Authorization".to_string(), value_prefix: "Token ".to_string() },
+            auth: token_auth(),
             client: Self::api_client(&Default::default()),
         }
     }
@@ -52,7 +70,7 @@ impl ViduProvider {
         self.config
             .as_ref()
             .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.vidu.com")
+            .unwrap_or(API_BASE)
     }
 
     fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
@@ -71,15 +89,6 @@ impl ViduProvider {
         model_id.strip_prefix("vidu/").unwrap_or(model_id)
     }
 
-    fn ref_image(form: &MaterializedRefForm) -> Option<String> {
-        match form {
-            MaterializedRefForm::Url(u) => Some(u.clone()),
-            // A data URI of the bytes' own type.
-            MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-            _ => None,
-        }
-    }
-
     fn is_last_frame(role: &str) -> bool {
         role == "last_frame" || role == "end_frame"
     }
@@ -92,12 +101,12 @@ impl ViduProvider {
     /// @see <https://platform.vidu.com/docs/api-reference/video-models/vidu-q1/reference-to-video.md> (2026-11-09)
     /// @see <https://platform.vidu.com/docs/api-reference/video-models/vidu-q2/image-to-video.md> (2026-11-03)
     /// @see <https://platform.vidu.com/docs/api-reference/video-models/vidu-q3/start-end-to-video.md> (2026-11-03)
-    /// Q4 Preview: img2video and reference2video, "Default: `true`" on both.
-    /// @see <https://platform.vidu.com/docs/api-reference/video-models/vidu-q4-preview/image-to-video.md> (2026-11-03)
+    /// Q4 Preview: "Default: `true`" on all four.
+    /// @see <https://platform.vidu.com/docs/api-reference/video-models/vidu-q4-preview/text-to-video.md> (2026-12-23)
+    /// @see <https://platform.vidu.com/docs/api-reference/video-models/vidu-q4-preview/start-end-to-video.md> (2026-12-23)
     fn takes_audio(native: &str, endpoint: &str) -> bool {
         match native {
-            "viduq3-turbo" | "viduq3-pro" => true,
-            "viduq4-preview" => matches!(endpoint, "img2video" | "reference2video"),
+            "viduq3-turbo" | "viduq3-pro" | "viduq4-preview" => true,
             // Each from its own operation (2026-11-03): viduq3 reference2video
             // ("Default is true"), viduq3-pro-fast / viduq2-turbo /
             // viduq1-classic img2video, viduq2 text2video ("Default: true");
@@ -142,6 +151,25 @@ impl ViduProvider {
             Ok(())
         } else {
             Err(format!("vidu2.0 makes no {secs} s {res} clip on {endpoint} (4 s at 360p/720p/1080p, 8 s at 720p; references 4 s at 360p/720p)"))
+        }
+    }
+
+    /// Q4 Preview's text and first/last-frame clips run where Vidu prices
+    /// them: 4 to 15 s, at 720p and up. An image or references go from 3 to 16
+    /// s at every resolution, the row's own bounds. Other models pass.
+    /// @see <https://platform.vidu.cn/docs/pricing.md> (2026-12-23)
+    ///   Verbatim: "| 文生、首尾帧 | viduq4-preview | 4-15秒 | 720p | 每秒16积分 |"
+    /// @see <https://platform.vidu.cn/docs/model-map.md> (2026-12-23)
+    ///   Verbatim: "540p、720p、1080p、2K、4K（文生、首尾帧不支持540p）"
+    fn q4_makes(native: &str, endpoint: &str, secs: i64, resolution: Option<&str>) -> Result<(), String> {
+        if native != "viduq4-preview" || !matches!(endpoint, "text2video" | "start-end2video") {
+            return Ok(());
+        }
+        let res = resolution.unwrap_or("720p");
+        if (4..=15).contains(&secs) && res != "540p" {
+            Ok(())
+        } else {
+            Err(format!("viduq4-preview makes no {secs} s {res} clip on {endpoint} (4 to 15 s, at 720p and up)"))
         }
     }
 
@@ -207,7 +235,9 @@ impl ViduProvider {
         };
         if extras.duration_seconds > 0.0 {
             // Whole seconds: every Vidu row's duration is `kind: int` (C5).
-            Self::vidu2_makes(native, endpoint, extras.duration_seconds as i64, Self::resolution(model, extras))
+            let (secs, resolution) = (extras.duration_seconds as i64, Self::resolution(model, extras));
+            Self::vidu2_makes(native, endpoint, secs, resolution)
+                .and_then(|()| Self::q4_makes(native, endpoint, secs, resolution))
                 .map_err(ProviderError::InvalidRequest)?;
         }
         // PixelGenie L10: audio on, only where the endpoint's body has the
@@ -269,7 +299,7 @@ impl VideoProvider for ViduProvider {
         // the order the caller listed them in. The sort is stable.
         let mut refs: Vec<_> = materialized.refs.iter().collect();
         refs.sort_by_key(|r| Self::is_last_frame(&r.role));
-        let images: Vec<String> = refs.iter().filter_map(|r| Self::ref_image(&r.form)).collect();
+        let images: Vec<String> = refs.iter().filter_map(|r| ref_image(&r.form)).collect();
         let url = format!("{}/ent/v2/{endpoint}", self.api_base());
 
         let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native), "prompt": base.prompt });
@@ -956,5 +986,68 @@ mod tests {
         // E4a: neither endpoint sends Vidu's `callback_url`.
         assert!(bodies.iter().all(|b| b.get("callback_url").is_none()), "{bodies:?}");
         assert_eq!((bodies[1]["movement_amplitude"].as_str(), bodies[1]["bgm"].as_bool()), (Some("large"), Some(true)), "start-end2video: {}", bodies[1]);
+    }
+
+    // ─── Q4 Preview: text and first/last frames (model-drift, 2026-12-23) ────
+
+    /// Q4 Preview also makes text-to-video and first/last-frame clips, which
+    /// Vidu prices from 4 to 15 s at 720p and up ("文生、首尾帧 |
+    /// viduq4-preview | 4-15秒 | 720p"; its model map: "文生、首尾帧不支持540p"),
+    /// while an image or references go from 3 to 16 s at 540p too. The
+    /// international pages give both endpoints 3–16 s and 540p, and price
+    /// neither, so the narrower set is what goes out and the rest is refused
+    /// before any call.
+    /// @see <https://platform.vidu.com/docs/api-reference/video-models/vidu-q4-preview/text-to-video.md> (2026-12-23)
+    /// @see <https://platform.vidu.com/docs/api-reference/video-models/vidu-q4-preview/start-end-to-video.md> (2026-12-23)
+    /// @see <https://platform.vidu.cn/docs/pricing.md> (2026-12-23)
+    #[tokio::test]
+    async fn q4_preview_makes_text_and_first_last_clips_only_where_vidu_prices_them() {
+        let id = "vidu/viduq4-preview";
+        let frames = &["first_frame", "last_frame"][..];
+        let ask = |secs: f64, res: Option<&str>, roles: &[&str]| {
+            let mut extras = make_extras();
+            extras.duration_seconds = secs;
+            extras.resolution = res.map(str::to_string);
+            extras.audio = Some(true);
+            (extras, MaterializedRequest { refs: roles.iter().map(|r| url_ref(r, &format!("https://img.test/{r}.png"))).collect(), cleanup: Cleanup::empty() })
+        };
+        let server = MockServer::start().await;
+        for e in ["text2video", "start-end2video", "img2video"] {
+            mount_submit(&server, e).await;
+        }
+        let p = make_provider(&server.uri());
+        for (secs, res, roles) in [(3.0, "720p", &[][..]), (16.0, "720p", &[][..]), (5.0, "540p", &[][..]), (16.0, "1080p", frames), (5.0, "540p", frames)] {
+            let (extras, refs) = ask(secs, Some(res), roles);
+            let err = p.generate(&ref_schema(id), &make_base("x", id), &extras, &refs).await.unwrap_err();
+            assert!(matches!(err, ProviderError::InvalidRequest(_)), "{secs} s {res} {roles:?}: {err:?}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing sent");
+        for (secs, res, roles) in [(4.0, None, &[][..]), (15.0, Some("4K"), frames), (3.0, Some("540p"), &["first_frame"][..])] {
+            let (extras, refs) = ask(secs, res, roles);
+            p.generate(&ref_schema(id), &make_base("a heron lands", id), &extras, &refs).await.unwrap_or_else(|e| panic!("{secs} s {res:?} {roles:?}: {e:?}"));
+        }
+        let sent: Vec<(String, Value)> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.url.path().to_string(), serde_json::from_slice::<Value>(&r.body).unwrap()))
+            .collect();
+        assert_eq!(
+            sent[0],
+            ("/ent/v2/text2video".into(), json!({ "model": "viduq4-preview", "prompt": "a heron lands", "duration": 4, "resolution": "720p", "aspect_ratio": "16:9", "audio": true }))
+        );
+        assert_eq!(
+            sent[1],
+            (
+                "/ent/v2/start-end2video".into(),
+                json!({
+                    "model": "viduq4-preview", "prompt": "a heron lands", "duration": 15, "resolution": "4K", "audio": true,
+                    "images": ["https://img.test/first_frame.png", "https://img.test/last_frame.png"],
+                })
+            ),
+            "the two frames set the shape"
+        );
+        assert_eq!(sent[2].0, "/ent/v2/img2video");
     }
 }

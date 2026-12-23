@@ -21,7 +21,7 @@ parsed as untrusted input. Read this whole skill before writing code.
 | Add a 3D model on an existing 3D adapter (today only `model3d/fal.rs`) | [A](#a-model-on-an-existing-3d-adapter) |
 | Update a carried 3D model (formats, params, price) | `provider-standards/references/touchpoints.md` section B, plus [Writing the adapter](#writing-the-adapter) if the request shape changes |
 | Retire or rename a 3D model | `provider-standards/references/touchpoints.md` section C |
-| Add 3D for a vendor litegen already has (stability, hunyuan, replicate…) | [B](#b-3d-for-a-vendor-litegen-already-has) |
+| Add 3D for a vendor litegen already has (runway, hunyuan, replicate…) | [B](#b-3d-for-a-vendor-litegen-already-has) |
 | Add a new 3D vendor (meshy, tripo3d, rodin…) | [C](#c-a-new-3d-vendor) |
 | Fix a 3D adapter | Write the failing test first (wiremock, conformance or the 3D API suite), then fix the adapter, then work through [Done](#done) |
 
@@ -255,13 +255,12 @@ been paid.
 
 ## B. 3D for a vendor litegen already has
 
-Here the vendor is already integrated for images or video (Stability's
-SF3D and SPAR3D use the `stability` key, for example), and you're adding
-3D.
+Here the vendor is already integrated for images or video (Runway's meshes
+use the `runway` key, for example), and you're adding 3D.
 
 1. Reuse the vendor's provider name, `AuthSpec`, credential handling,
-   `api_base` default and env vars. Stability 3D is `stability`, not a new
-   name. The customer's existing key must just work.
+   `api_base` default and env vars. Runway 3D is `runway`, not a new name.
+   The customer's existing key must just work.
 2. Create `providers/model3d/<p>.rs` and add `pub mod <p>;` to
    `providers/model3d/mod.rs`. Import the vendor's shared `pub(crate)`
    helpers, or move shared logic into them. Signing helpers (TC3 for

@@ -181,8 +181,8 @@ test('a provider that only works on a source takes a source, not text (the never
   const plain = deriveCapabilities([{ provider: 'w', media_type: 'image', capabilities: { max_images: 1 } }]).w;
   assert.equal(plain.source, false);
   assert.equal(plain.inputs.text, true);
-  // Through the shipped catalog: meshy's rows (rig, animate) take only a source_model mesh.
+  // Through the shipped catalog: Meshy makes meshes from text and images, and its operations take a source mesh.
   const meshy = shipped().meshy;
-  assert.deepEqual(meshy.inputs, { text: false, image: false, multi: false });
+  assert.deepEqual(meshy.inputs, { text: true, image: true, multi: true });
   assert.equal(meshy.source, true);
 });

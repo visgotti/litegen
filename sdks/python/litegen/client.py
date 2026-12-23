@@ -45,6 +45,8 @@ from .types import (
     Model3dGenerateParams,
     Model3dGenerationResponse,
     PasswordResetLink,
+    ImportProviderKeysRequest,
+    ImportProviderKeysResponse,
     PatchProviderConfigRequest,
     PendingInvitation,
     ProviderConfigView,
@@ -942,16 +944,19 @@ class _ModelsNamespace:
     def __init__(self, client: LiteGenClient) -> None:
         self._c = client
 
-    def list(self, *, media_type: MediaType | None = None, all: bool = False) -> list[Any]:
+    def list(self, *, media_type: MediaType | None = None, all: bool = False, available: bool = False) -> list[Any]:
         """The models the caller may use (``GET /v1/models``), optionally of one
-        ``media_type``. ``all=True`` lists every model the gateway serves, not
-        only the ones the org pool and app access allow (generations still
-        enforce both)."""
+        ``media_type``. ``available=True`` leaves out the ones whose provider
+        isn't set up. ``all=True`` lists every model the gateway serves, not only
+        the ones the org pool, app access and limits allow (generations still
+        enforce all three)."""
         params: dict[str, str] = {}
         if media_type is not None:
             params["media_type"] = media_type
         if all:
             params["all"] = "true"
+        if available:
+            params["available"] = "true"
         resp = self._c._request("GET", "/v1/models", params=params or None)
         return resp["data"] if isinstance(resp, dict) and "data" in resp else resp
 
@@ -1483,6 +1488,15 @@ class _AdminProvidersNamespace:
         the stored one whole. A 400 is an invalid config, a 404
         ``provider_not_found`` an unknown provider."""
         return self._c._request("PATCH", f"/v1/admin/providers/{_q(name)}", json=dict(fields))
+
+    def import_keys(self, **what: Unpack[ImportProviderKeysRequest]) -> ImportProviderKeysResponse:
+        """Copy provider keys from a file on the server's disk into its database,
+        encrypted (``POST /v1/admin/providers/import-keys``). Only a file the
+        operator listed in ``provider_key_files`` can be read; ``file`` may be
+        left out when one is listed. The answer names providers, variables and
+        each key's last four characters, never a key. ``dry_run=True`` stores
+        nothing."""
+        return self._c._request("POST", "/v1/admin/providers/import-keys", json=dict(what))
 
     def reset(self, name: str) -> Any:
         """Drop the runtime config; the provider falls back to its env/YAML config."""

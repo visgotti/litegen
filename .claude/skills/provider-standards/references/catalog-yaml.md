@@ -314,8 +314,9 @@ the submit refuses anything the quote didn't.
 `ref_role_conflict` in either mode, before anything is quoted or reserved;
 keep the adapter's refusal as a backstop. Today that is the `reference` role
 of every video row whose vendor takes first/last frames or reference images,
-never both: Vidu's rows, direct and on TokenHub; Ideogram's MiniMax H3 and
-Seedance rows; TokenHub's WAND-Vega, MiniMax H3 and PixVerse; Runway's
+never both: Vidu's rows, direct and on TokenHub; BytePlus's Seedance 2.x;
+Ideogram's MiniMax H3 and Seedance rows; TokenHub's WAND-Vega, MiniMax H3 and
+PixVerse; Runway's
 resold models whose image-to-video branch takes no `references`; and
 MiniMax's H3 family. Each names every frame role its row declares, so
 `[first_frame]` where the row takes no last frame (viduq4-preview, TokenHub's
@@ -323,8 +324,9 @@ vidu-video-q4-preview, Runway's grok_imagine_1_5). In
 `catalog_conformance.rs`, `every_vidu_row_keeps_its_frames_and_references_apart`
 and `every_other_row_whose_vendor_takes_frames_or_references_keeps_them_apart`
 pin those rows. The second fails on a new video row with a `reference` role
-beside a frame role until you list it as apart or together (Runway's Kling 4,
-Kling 4 Flash and Kling O3 send references with the frame). On a
+beside a frame role until you list it as apart or together (Kling's own 3.0
+Omni, O1, 4.0 and 4.0 Flash, and Runway's Kling 4, Kling 4 Flash and Kling O3,
+send references with the frame). On a
 `without_references` row, name all of the row's frame roles or none of them:
 the landing page (`sync-models`) can say that a reference image lifts the
 frame rule, or that it never does, and stops on a row where it lifts it for

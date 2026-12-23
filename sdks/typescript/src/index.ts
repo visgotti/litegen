@@ -464,6 +464,9 @@ export type ProviderSettings = components["schemas"]["ProviderSettings"];
 export type PutProviderConfigRequest = components["schemas"]["PutProviderConfigRequest"];
 /** The body of `admin.providers.patch`: a field sent is set, `null` clears it, a field left out stays. */
 export type PatchProviderConfigRequest = components["schemas"]["PatchProviderConfigRequest"];
+export type ImportProviderKeysRequest = components["schemas"]["ImportProviderKeysRequest"];
+export type ImportProviderKeysResponse = components["schemas"]["ImportProviderKeysResponse"];
+export type ImportedProviderKey = components["schemas"]["ImportedProviderKey"];
 export type ProviderConfigView = components["schemas"]["ProviderConfigView"];
 export type RouteDeployment = components["schemas"]["RouteDeployment"];
 export type RouteSpec = components["schemas"]["RouteSpec"];

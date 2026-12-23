@@ -15,14 +15,21 @@ use crate::types::*;
 
 /// Stability AI image generation provider.
 ///
-/// Supports SD 3.5, Core, Ultra, SDXL and the edit tools via the Stability API.
+/// No catalog row uses it: Stability AI retired the API it calls, and answers
+/// each of its routes 410 "This endpoint has been retired."
+/// @see <https://docs.stability.ai/release-notes.md> (December 10, 2026) —
+///   Verbatim: "**Stable Image**: every endpoint under `/v2beta/stable-image`, including generate
+///   (Ultra, Core and Stable Diffusion 3.5), edit, upscale and control." and "**Legacy v1 and gRPC**:
+///   Stable Diffusion XL 1.0, Stable Diffusion 1.6 and the v1 engines list"
+///
+/// What it was written for: SD 3.5, Core, Ultra, SDXL and the edit tools.
 /// V1 engine (SDXL): JSON body → base64 response
 /// V2 endpoints (SD 3.5, Core, Ultra, edit): multipart form → raw image bytes
 ///
-/// @see <https://platform.stability.ai/docs/api-reference> (2026-11-09) — "The Stability AI API reference
-///   has moved to https://docs.stability.ai/api-reference."
-/// @see <https://docs.stability.ai/api-reference/generate/stable-diffusion-35> — V2beta generate (SD 3.5/Core/Ultra)
-/// @see <https://docs.stability.ai/api-reference/sdxl-10/text-to-image> — V1 `POST /v1/generation/{engine}/text-to-image`
+/// The reference pages the comments below cite went with the API: they
+/// redirect to <https://docs.stability.ai/api-reference>, which now covers
+/// audio alone. The last copy of the request schemas is
+/// <https://api.stability.ai/v2alpha/openapi>, still served (2026-12-23).
 pub struct StabilityProvider {
     config: Option<ProviderInstanceConfig>,
     key_pool: Option<ApiKeyPool>,
@@ -830,12 +837,11 @@ mod tests {
     use wiremock::{MockServer, Mock, ResponseTemplate};
     use wiremock::matchers::{method, path};
 
-    #[cfg(test)]
+    /// Every Stability row left the catalog when Stability AI retired its image
+    /// API (2026-12-10); their last catalog rows are kept as test fixtures.
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let yaml = include_str!("../../../tests/fixtures/retired-models.yaml");
+        let r = crate::capabilities::CapabilityRegistry::from_yaml_strs(&[("retired-models.yaml", yaml)]).expect("load");
         r.get(id).expect("model").clone()
     }
 

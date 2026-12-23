@@ -1,5 +1,15 @@
 {
   "POST /images/edits (application/json)": {
+    "else": {
+      "required": [
+        "images"
+      ]
+    },
+    "if": {
+      "required": [
+        "previous_request_id"
+      ]
+    },
     "properties": {
       "background": {
         "anyOf": [
@@ -28,6 +38,10 @@
           "string",
           "null"
         ]
+      },
+      "encrypted_edit_state": {
+        "maxLength": 33555456,
+        "type": "string"
       },
       "frame_count": {
         "maximum": 16,
@@ -184,8 +198,7 @@
           {
             "type": "null"
           }
-        ],
-        "default": "gpt-image-2.5-sunburst"
+        ]
       },
       "moderation": {
         "anyOf": [
@@ -258,6 +271,11 @@
           }
         ]
       },
+      "previous_request_id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+      },
       "prompt": {
         "maxLength": 32000,
         "minLength": 1,
@@ -308,6 +326,9 @@
           }
         ],
         "default": "auto"
+      },
+      "store": {
+        "type": "boolean"
       },
       "stream": {
         "anyOf": [
@@ -372,7 +393,6 @@
       }
     },
     "required": [
-      "images",
       "prompt"
     ],
     "type": "object"
@@ -406,6 +426,10 @@
           "string",
           "null"
         ]
+      },
+      "encrypted_edit_state": {
+        "maxLength": 33555456,
+        "type": "string"
       },
       "frame_count": {
         "maximum": 16,
@@ -484,6 +508,14 @@
             "type": "string"
           }
         ]
+      },
+      "moderation": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "low"
+        ],
+        "type": "string"
       },
       "n": {
         "default": 1,

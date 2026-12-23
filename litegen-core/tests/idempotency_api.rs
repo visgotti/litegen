@@ -139,13 +139,31 @@ async fn a_client_that_hangs_up_mid_call_gets_the_recorded_outcome_on_retry() {
     let (app, _db) = harness::app_with(dir.path(), |c| c.server.vendor_timeout_secs = Some(1)).await;
     let body = json!({ "model": "mock/slow-image", "prompt": "a lighthouse, abandoned" });
 
-    let hung_up = tokio::time::timeout(std::time::Duration::from_millis(300), post(&app, "/v1/images/generations", Some("pg-hangup"), &body)).await;
-    assert!(hung_up.is_err(), "the client gave up before the vendor answered");
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    // The client hangs up once the vendor has the call, however long a loaded
+    // machine takes to get it there.
+    let calls = || litegen::providers::image::mock::slow_image_calls("a lighthouse, abandoned");
+    let call = {
+        let (app, body) = (app.clone(), body.clone());
+        tokio::spawn(async move { post(&app, "/v1/images/generations", Some("pg-hangup"), &body).await })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while calls() == 0 {
+        assert!(std::time::Instant::now() < deadline, "the vendor never got the call");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    call.abort();
 
-    let (s, h, b) = post(&app, "/v1/images/generations", Some("pg-hangup"), &body).await;
+    // The key answers 409 only while the abandoned run is still going.
+    let (s, h, b) = loop {
+        let answer = post(&app, "/v1/images/generations", Some("pg-hangup"), &body).await;
+        if answer.0 != StatusCode::CONFLICT || std::time::Instant::now() >= deadline {
+            break answer;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
     assert_eq!(s, StatusCode::GATEWAY_TIMEOUT, "{b}");
     assert!(replayed(&h), "the abandoned run's outcome, replayed: {b}");
+    assert_eq!(calls(), 1, "one vendor call: the retry never ran a second");
 }
 
 /// E12: a client that hangs up mid-call without an `Idempotency-Key` leaves

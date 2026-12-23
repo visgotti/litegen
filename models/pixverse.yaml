@@ -1,13 +1,21 @@
 models:
   # PixVerse (app-api.pixverse.ai). Async; API-KEY header + per-request Ai-trace-id.
   # Refs are pre-uploaded (multipart) to /image/upload -> img_id, then referenced.
+  # A first frame goes to img/, a first and last frame to transition/, reference
+  # images to fusion/, nothing but a prompt to text/.
+  #
+  # Prompts: img/ took at most 2048 characters (text/ and transition/ 5000), and
+  # one limit serves every mode. The pages of 2026-12 state no limit on text/ or
+  # img/ (transition/ still "maxLength: 5000"), so the models that had 2048 keep
+  # it, and V7, which came with the new pages, has none to carry.
+  # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-12-23)
   - id: pixverse/v4.5
     provider: pixverse
     media_type: video
     display_name: PixVerse v4.5
     description: PixVerse v4.5 text/image-to-video.
     docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
-    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-10-30)
+    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
     # "225 Credits = USD 1; 1 Credit ≈ USD 0.004444" (the earlier page, $10 per
     # 1,000 credits, is gone).
     # Not listed there any more ("no public rate is provided"); the 45 credits
@@ -15,14 +23,13 @@ models:
     pricing:
       base_cost_usd: 0.2
     capabilities: { text_to_video: true, image_to_video: true }
-    # img/generate: "prompt: type: string … maxLength: 2048" (text/ and
-    # transition/ take 5000), and one limit serves every mode.
-    # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-10-30)
     prompt: { required: true, max_length: 2048 }
     params:
       seed: { kind: seed, min: 0, max: 2147483647 }
-      # "Duration in seconds. C1/V6: 1-15; V5.5/V5.6: 5, 8, or 10; older
-      # models: 5 or 8." (img/generate)
+      # "V3.5/V4/V4.5: 5 or 8 (8 seconds unavailable at 1080p). V5/V5 Fast: 5
+      # or 8.": two params the catalog cannot pair, so the adapter refuses 8 s
+      # at 1080p before anything is sent.
+      # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
       duration_seconds: { kind: float, min: 5.0, max: 8.0, default: 5.0, values: [5.0, 8.0] }
       resolution:
         kind: string
@@ -31,12 +38,10 @@ models:
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["16:9","4:3","1:1","3:4","9:16"]
-        # img/generate's properties (model, prompt, duration, quality, seed,
-        # img_id, ...) and transition/generate's (prompt, model, duration,
-        # quality, seed, first_frame_img, last_frame_img, ...) hold no
-        # aspect_ratio, so a frame sets the shape (E5).
-        # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-11-11)
-        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-11-11)
+        # A frame sets the shape (E5): img/ says "Do not send `aspect_ratio`
+        # to this endpoint", and transition/'s properties hold none.
+        # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-12-23)
         frames_set_shape: without_references
     # No last frame: transition/generate's model enum is "c1 - v6 - v5.6 - v5".
     # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-10-30)
@@ -65,7 +70,7 @@ models:
     # "225 Credits = USD 1; 1 Credit ≈ USD 0.004444" (the earlier page, $10 per
     # 1,000 credits, is gone).
     # V5: "Fixed Credits per request for the selected duration" — 5 s at
-    # 360p/540p 45 credits, 720p 60, 1080p 120; 8 s 90, 90, 120, 240.
+    # 360p/540p 45 credits, 720p 60, 1080p 120; 8 s 90, 120, 240.
     pricing:
       base_cost_usd: 0.2
       variable_pricing:
@@ -75,14 +80,12 @@ models:
         - { when: { resolution: 1080p }, usd: 0.5333333 }
         - { when: { resolution: 1080p, duration_seconds: 8 }, usd: 1.0666667 }
     capabilities: { text_to_video: true, image_to_video: true }
-    # img/generate: "prompt: type: string … maxLength: 2048" (text/ and
-    # transition/ take 5000), and one limit serves every mode.
-    # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-10-30)
     prompt: { required: true, max_length: 2048 }
     params:
       seed: { kind: seed, min: 0, max: 2147483647 }
-      # "Duration in seconds. C1/V6: 1-15; V5.5/V5.6: 5, 8, or 10; older
-      # models: 5 or 8." (img/generate)
+      # "V3.5/V4/V4.5: 5 or 8 (8 seconds unavailable at 1080p). V5/V5 Fast: 5
+      # or 8."
+      # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
       duration_seconds: { kind: float, min: 5.0, max: 8.0, default: 5.0, values: [5.0, 8.0] }
       resolution:
         kind: string
@@ -91,12 +94,10 @@ models:
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["16:9","4:3","1:1","3:4","9:16"]
-        # img/generate's properties (model, prompt, duration, quality, seed,
-        # img_id, ...) and transition/generate's (prompt, model, duration,
-        # quality, seed, first_frame_img, last_frame_img, ...) hold no
-        # aspect_ratio, so a frame sets the shape (E5).
-        # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-11-11)
-        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-11-11)
+        # A frame sets the shape (E5): img/ says "Do not send `aspect_ratio`
+        # to this endpoint", and transition/'s properties hold none.
+        # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-12-23)
         frames_set_shape: without_references
     ref_inputs:
       max_total: 2
@@ -110,43 +111,45 @@ models:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         # A last frame needs a first: transition takes first_frame_img and last_frame_img (pixverse.rs refuses one alone).
         last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
-    # No generate_audio_switch: img/ "Generate native audio with V5.5, V5.6, V6,
-    # or C1." (text/ and transition/ now give it no per-model note). No
-    # negative_prompt or motion_mode: text/, img/ and transition/ define neither.
-    # https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-11-09)
+    # No sound and no multi-clip: `v5`, `v5-fast`, `v4.5`, `v4` and `v3.5` are
+    # "Off only" on both switches. No negative_prompt or motion_mode: text/, img/
+    # and transition/ define neither. No reference images: fusion/ wants a type
+    # on each ("Required for each image with v4.5 or v5"), which a request here
+    # does not say.
+    # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+    # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
     extra_allowlist: []
     tags: [text-to-video, image-to-video]
 
   # Timed keyframes (PixelGenie 3D doc §5) on PixVerse's Multi-Transition.
-  # @see https://docs.platform.pixverse.ai/multi-transition-video-43051215e0.md (2026-10-30)
+  # @see https://docs.platform.pixverse.ai/multi-transition-video-43051215e0.md (2026-12-23)
   #   POST /openapi/v2/video/multi_transition/generate: model (v3.5 | v4 |
   #   v4.5 | v5), quality (360p | 540p | 720p | 1080p), multi_transition
-  #   (minItems 2) of { img_id, duration (integer ≥ 0), prompt (≤ 2048) },
-  #   motion_mode (normal | fast). "Supply frames in order; each duration
-  #   describes the segment leading to the next frame. For the final item,
-  #   omit duration or set it to 0." No maxItems is given; 31 keyframes span
-  #   the longest priced clip (30 s) at whole seconds.
-  # @see https://docs.platform.pixverse.ai/model-capability-map-2394982m0.md (2026-10-30)
-  #   Multi-Transition Video: V5 "Supported"; V6 Max, C1, V6 and V5.6 not.
+  #   ("Ordered keyframes, 2-7 images") of { img_id, duration, prompt (≤ 2048) },
+  #   motion_mode ("For v5, omit or use normal; fast is not supported.").
+  #   "Non-final items require positive duration; the final item must omit
+  #   duration or use 0. With 2 images use 1-8 seconds; with 3-7 images use 1-5
+  #   seconds per transition." The adapter refuses a longer one before anything
+  #   is quoted; until 2026-12 the page gave no most, and up to 31 were taken.
   - id: pixverse/v5-multi-transition
     provider: pixverse
     media_type: video
     display_name: PixVerse v5 Multi-Transition
     description: >-
-      Keyframe-to-video on PixVerse v5. Two to 31 `keyframe` images, the
+      Keyframe-to-video on PixVerse v5. Two to seven `keyframe` images, the
       first at 0 s and each at a whole second, become one clip that passes
       through each in turn and ends on the last; the prompt describes every
-      segment.
+      transition. Two images sit at most 8 s apart, three or more at most 5 s.
     docs_url: https://docs.platform.pixverse.ai/multi-transition-video-43051215e0.md
-    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-10-30)
-    #   "Multi-Transition — Fixed duration tiers for motion_mode=normal"; "USD
-    #   amounts use total Credits ÷ 225". 5 seconds at 360p / 540p: "45
-    #   Credits", US$0.200. One tier per listed length (1–10, 15, 20, 25 and
-    #   30 s) and resolution (360p and 540p share theirs; litegen sends 540p
-    #   when none is asked for); "For durations not listed, refer to the
-    #   current production pricing table" — those bill the next listed tier
-    #   up (11–14 s the 15 s price, and so on), never less than a shorter
-    #   listed clip. A keyframe past 30 s is refused (`max_time_s`).
+    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
+    #   "Fixed duration tiers for `motion_mode=normal`."; "USD amounts use
+    #   `total Credits ÷ 225`". 5 seconds at 360p / 540p: "45 Credits",
+    #   US$0.200. One tier per listed length (1–10, 15, 20, 25 and 30 s) and
+    #   resolution (360p and 540p share theirs; litegen sends 540p when none is
+    #   asked for); "For durations not listed, refer to the current production
+    #   pricing table" — those bill the next listed tier up (11–14 s the 15 s
+    #   price, and so on), never less than a shorter listed clip. A keyframe
+    #   past 30 s is refused (`max_time_s`).
     pricing:
       base_cost_usd: 0.20
       variable_pricing:
@@ -248,16 +251,15 @@ models:
         kind: string
         enum_values: [360p, 540p, 720p, 1080p]
     ref_inputs:
-      max_total: 31
+      max_total: 7
       default_role: keyframe
       provider_format:
         form: multipart
         field_map:
           keyframe: image
       roles:
-        # At most the 30 s of the longest priced tier.
-        keyframe: { required: true, min_count: 2, max_count: 31, timing: any, time_step_s: 1.0, max_time_s: 30.0 }
-    # motion_mode fast doubles the price: it waits for variable pricing.
+        # "Total duration is the sum of non-final durations, at most 30 seconds."
+        keyframe: { required: true, min_count: 2, max_count: 7, timing: any, time_step_s: 1.0, max_time_s: 30.0 }
     extra_allowlist: []
     tags: [image-to-video, keyframes]
 
@@ -267,7 +269,7 @@ models:
     display_name: PixVerse v3.5
     description: PixVerse v3.5 text/image-to-video.
     docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
-    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-10-30)
+    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
     # "225 Credits = USD 1; 1 Credit ≈ USD 0.004444" (the earlier page, $10 per
     # 1,000 credits, is gone).
     # Not listed there any more ("no public rate is provided"); the 45 credits
@@ -275,21 +277,13 @@ models:
     pricing:
       base_cost_usd: 0.2
     capabilities: { text_to_video: true, image_to_video: true }
-    # img/generate: "prompt: type: string … maxLength: 2048" (text/ and
-    # transition/ take 5000), and one limit serves every mode.
-    # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-10-30)
     prompt: { required: true, max_length: 2048 }
     params:
       seed: { kind: seed, min: 0, max: 2147483647 }
-      # "Duration in seconds. C1/V6: 1-15; V5.5/V5.6: 5, 8, or 10; older
-      # models: 5 or 8." (img/generate). Not 8 s at 1080p: img/'s schema keeps
-      # that as a branch naming no model ("not: properties: duration: enum: - 8
-      # quality: enum: - 1080p"); the text/ and transition/ descriptions that
-      # pinned it to v3.5 ("v3.5 1080p cannot use 8", read 2026-10-31) became
-      # bare enums by 2026-11-09. Two params the catalog cannot pair, so the
-      # adapter refuses 8 s at 1080p before anything is sent
-      # (v3_5_makes_no_8_s_clip_at_1080p).
-      # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-11-09)
+      # "V3.5/V4/V4.5: 5 or 8 (8 seconds unavailable at 1080p). V5/V5 Fast: 5
+      # or 8.": two params the catalog cannot pair, so the adapter refuses 8 s
+      # at 1080p before anything is sent.
+      # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
       duration_seconds: { kind: float, min: 5.0, max: 8.0, default: 5.0, values: [5.0, 8.0] }
       resolution:
         kind: string
@@ -298,12 +292,10 @@ models:
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["16:9","4:3","1:1","3:4","9:16"]
-        # img/generate's properties (model, prompt, duration, quality, seed,
-        # img_id, ...) and transition/generate's (prompt, model, duration,
-        # quality, seed, first_frame_img, last_frame_img, ...) hold no
-        # aspect_ratio, so a frame sets the shape (E5).
-        # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-11-11)
-        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-11-11)
+        # A frame sets the shape (E5): img/ says "Do not send `aspect_ratio`
+        # to this endpoint", and transition/'s properties hold none.
+        # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-12-23)
         frames_set_shape: without_references
     # No last frame: transition/generate's model enum is "c1 - v6 - v5.6 - v5".
     # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-10-30)
@@ -323,15 +315,16 @@ models:
     tags: [text-to-video, image-to-video]
 
   # ─── V6 / C1 (added 2026-09-11, model-drift) ───────────────────────────────
-  # The capability map: "Compare models and core capabilities to choose V6
-  # Max, C1, V6, V5.6, or V5." Both serve text/, img/ and transition/generate
-  # (the three endpoints the adapter calls); fusion/ and extend/ are not wired.
-  # https://docs.platform.pixverse.ai/model-capability-map-2394982m0.md (2026-10-30)
+  # The capability map: "Compare models and core capabilities to choose V7, V6
+  # Max, C1, V6, or V5.6." Both serve text/, img/, transition/ and, for up to
+  # seven reference images, fusion/generate; extend/, V6's reference videos and
+  # its audio-only modes are not wired.
+  # @see https://docs.platform.pixverse.ai/model-capability-map-2394982m0.md (2026-12-23)
   - id: pixverse/v6
     provider: pixverse
     media_type: video
     display_name: PixVerse V6
-    description: PixVerse V6 text/image-to-video + first/last-frame transition, 1-15s, optional native audio.
+    description: PixVerse V6 text/image-to-video, first/last-frame transition and up to seven reference images, 1-15s, optional native audio.
     docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
     # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-10-30)
     # "225 Credits = USD 1; 1 Credit ≈ USD 0.004444" (the earlier page, $10 per
@@ -350,17 +343,13 @@ models:
         - { when: { resolution: 720p, audio: true }, per_second_usd: 0.0533333 }
         - { when: { resolution: 1080p, audio: true }, per_second_usd: 0.1022222 }
     capabilities: { text_to_video: true, image_to_video: true }
-    # img/generate: "prompt: type: string … maxLength: 2048" (text/ and
-    # transition/ take 5000), and one limit serves every mode.
-    # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-10-30)
     prompt: { required: true, max_length: 2048 }
     params:
       # PixelGenie L10: audio is sent as generate_audio_switch (default false).
       audio: { kind: bool, default: false }
       seed: { kind: seed, min: 0, max: 2147483647 }
-      # text/generate: "duration: type: integer minimum: 1 maximum: 15"; img/:
-      # "C1/V6: 1-15".
-      # https://docs.platform.pixverse.ai/text-to-video-13016634e0.md (2026-10-30)
+      # `v6-max`, `c1`, `v6`: "1–15 seconds" on every endpoint they serve.
+      # @see https://docs.platform.pixverse.ai/text-to-video-13016634e0.md (2026-12-23)
       # `integer`: whole seconds, so a fraction is rounded once, before the
       # per-second price (C5) — 5.5 s was billed and then sent as 5.
       duration_seconds: { kind: int, min: 1, max: 15, default: 5 }
@@ -377,32 +366,35 @@ models:
         # @see https://docs.platform.pixverse.ai/text-to-video-13016634e0.md (2026-11-09)
         # @see https://docs.platform.pixverse.ai/model-capability-map-2394982m0.md (2026-11-09)
         allowed: ["16:9","4:3","1:1","3:4","9:16","2:3","3:2","21:9"]
-        # img/generate's properties (model, prompt, duration, quality, seed,
-        # img_id, ...) and transition/generate's (prompt, model, duration,
-        # quality, seed, first_frame_img, last_frame_img, ...) hold no
-        # aspect_ratio, so a frame sets the shape (E5).
-        # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-11-11)
-        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-11-11)
+        # A frame sets the shape (E5): img/ says "Do not send `aspect_ratio`
+        # to this endpoint", and transition/'s properties hold none.
+        # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-12-23)
         frames_set_shape: without_references
     ref_inputs:
-      max_total: 2
+      max_total: 7
       default_role: first_frame
       provider_format:
         form: multipart
         field_map:
           first_frame: image
           last_frame: image
+          reference: image
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         # A last frame needs a first: transition takes first_frame_img and last_frame_img (pixverse.rs refuses one alone).
         last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
-    # generate_audio_switch (default false; img/ "Generate native audio with
-    # V5.5, V5.6, V6, or C1.") and generate_multi_clip_switch (img/ "Enable
-    # multi-clip generation with V5.5 or V6. Not supported with other models or
-    # template_id."; text/ and img/ only). Audio is priced by the rules above
-    # (9 credits/s at 540p). No negative_prompt, motion_mode or sound_effect_* /
-    # lip_sync_* (v5 and below).
-    # https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-11-09)
+        # fusion/: "`c1` / `v6` standard image mode, `v5.6`, `v5.5`, `v5`, `v4.5`
+        # | 1–7", at the model's own rate; its body has no field for a frame.
+        # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
+        reference:   { required: false, min_count: 0, max_count: 7, not_with: [first_frame, last_frame] }
+    # generate_audio_switch and generate_multi_clip_switch are "On or off" for
+    # `v6-max`, `v6` and `v5.5`, and "both switches default to `false`". Only
+    # text/ and img/ take the multi-clip one: with a last frame or reference
+    # images it is left out of the body. Audio is priced by the rules above (9
+    # credits/s at 540p); more clips add nothing on V6. No negative_prompt,
+    # motion_mode or sound_effect_* / lip_sync_* (v5 and below).
+    # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
     extra_allowlist: [generate_multi_clip_switch]
     extra_params:
       # From PixVerse's OpenAPI (drift snapshot pixverse/image-to-video.txt: boolean).
@@ -413,7 +405,7 @@ models:
     provider: pixverse
     media_type: video
     display_name: PixVerse C1
-    description: PixVerse C1 cinematic text/image-to-video + first/last-frame transition, 1-15s, optional native audio.
+    description: PixVerse C1 cinematic text/image-to-video, first/last-frame transition and up to seven reference images, 1-15s, optional native audio.
     docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
     # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-10-30)
     # "225 Credits = USD 1; 1 Credit ≈ USD 0.004444" (the earlier page, $10 per
@@ -432,16 +424,13 @@ models:
         - { when: { resolution: 720p, audio: true }, per_second_usd: 0.0577778 }
         - { when: { resolution: 1080p, audio: true }, per_second_usd: 0.1066667 }
     capabilities: { text_to_video: true, image_to_video: true }
-    # img/generate: "prompt: type: string … maxLength: 2048" (text/ and
-    # transition/ take 5000), and one limit serves every mode.
-    # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-10-30)
     prompt: { required: true, max_length: 2048 }
     params:
       # PixelGenie L10: audio is sent as generate_audio_switch (default false).
       audio: { kind: bool, default: false }
       seed: { kind: seed, min: 0, max: 2147483647 }
-      # img/: "Duration in seconds. C1/V6: 1-15"; text/: "minimum: 1 maximum: 15".
-      # https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-10-30)
+      # `v6-max`, `c1`, `v6`: "1–15 seconds" on every endpoint they serve.
+      # @see https://docs.platform.pixverse.ai/text-to-video-13016634e0.md (2026-12-23)
       # `integer`: whole seconds, so a fraction is rounded once, before the
       # per-second price (C5) — 5.5 s was billed and then sent as 5.
       duration_seconds: { kind: int, min: 1, max: 15, default: 5 }
@@ -457,51 +446,55 @@ models:
         # @see https://docs.platform.pixverse.ai/text-to-video-13016634e0.md (2026-11-09)
         # @see https://docs.platform.pixverse.ai/model-capability-map-2394982m0.md (2026-11-09)
         allowed: ["16:9","4:3","1:1","3:4","9:16","2:3","3:2","21:9"]
-        # img/generate's properties (model, prompt, duration, quality, seed,
-        # img_id, ...) and transition/generate's (prompt, model, duration,
-        # quality, seed, first_frame_img, last_frame_img, ...) hold no
-        # aspect_ratio, so a frame sets the shape (E5).
-        # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-11-11)
-        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-11-11)
+        # A frame sets the shape (E5): img/ says "Do not send `aspect_ratio`
+        # to this endpoint", and transition/'s properties hold none.
+        # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-12-23)
         frames_set_shape: without_references
     ref_inputs:
-      max_total: 2
+      max_total: 7
       default_role: first_frame
       provider_format:
         form: multipart
         field_map:
           first_frame: image
           last_frame: image
+          reference: image
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         # A last frame needs a first: transition takes first_frame_img and last_frame_img (pixverse.rs refuses one alone).
         last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
-    # generate_audio_switch only: img/ "Enable multi-clip generation with V5.5
-    # or V6. Not supported with other models or template_id." Audio is priced
-    # by the rules above (10 credits/s at 540p).
-    # https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-10-30)
+        # fusion/: "`c1` / `v6` standard image mode, `v5.6`, `v5.5`, `v5`, `v4.5`
+        # | 1–7", at the model's own rate; its body has no field for a frame.
+        # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
+        reference:   { required: false, min_count: 0, max_count: 7, not_with: [first_frame, last_frame] }
+    # generate_audio_switch only: for `c1`, "Omit the switch and describe shots
+    # in the prompt". Audio is priced by the rules above (10 credits/s at 540p).
+    # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
     extra_allowlist: []
     tags: [text-to-video, image-to-video, premium]
-  # PixVerse V6 Max (new 2026-11-03): "V6 MAX (v6-max) Only support
-  # text-to-video/image-to-video now" — text/ and img/generate (both `model`
-  # enums list v6-max), never transition/ ("c1, v6, v5.6, v5"), so no last
-  # frame. The capability map: "1-15 seconds", "360p / 540p / 720p / 1080p",
-  # "16:9 / 9:16 / 4:3 / 3:4 / 1:1 / 2:3 / 3:2 / 21:9", "Text-to-video and
-  # image-to-video with optional native audio". No multi-clip switch (img/:
-  # "Enable multi-clip generation with V5.5 or V6").
-  # @see https://docs.platform.pixverse.ai/model-capability-map-2394982m0.md (2026-11-03)
-  # @see https://docs.platform.pixverse.ai/text-to-video-13016634e0.md (2026-11-03)
+  # PixVerse V6 Max (new 2026-11-03): "V6 Max (`v6-max`) supports text-to-video
+  # and image-to-video only." — text/ and img/generate, never transition/ or
+  # fusion/ ("V6 Max is not supported by this endpoint"), so no last frame and no
+  # reference images. "1–15 seconds" at 360p to 1080p in eight ratios, with
+  # optional native audio, and, since 2026-12, the multi-clip switch ("On or
+  # off", which adds nothing to its price).
+  # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
+  # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
+  # @see https://docs.platform.pixverse.ai/text-to-video-13016634e0.md (2026-12-23)
   - id: pixverse/v6-max
     provider: pixverse
     media_type: video
     display_name: PixVerse V6 Max
     description: PixVerse V6 Max text/image-to-video (first frame), 1-15s, optional native audio.
     docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
-    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-11-03)
-    # "V6 Max | Off | 6 Credits/s … | 9 Credits/s USD 0.040/s | 11 Credits/s |
-    # 22 Credits/s" and "On | 9 | 11 | 15 | 28" (360p | 540p | 720p | 1080p);
-    # "USD amounts use total Credits ÷ 225". Default request (540p, 5 s, no
-    # audio): 9 x 5 = 45 credits = $0.20.
+    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
+    # 360p | 540p | 720p | 1080p: "V6 Max | Off | 6 Credits/s US$0.027/s |
+    # 9 Credits/s US$0.040/s | 11 Credits/s US$0.049/s | 22 Credits/s US$0.098/s"
+    # and "V6 Max | On | 9 Credits/s US$0.040/s | 11 Credits/s US$0.049/s |
+    # 15 Credits/s US$0.067/s | 28 Credits/s US$0.124/s"; "USD amounts use
+    # `total Credits ÷ 225`". Default request (540p, 5 s, no audio): 9 x 5 = 45
+    # credits = $0.20.
     pricing:
       base_cost_usd: 0.2
       variable_pricing:
@@ -514,8 +507,6 @@ models:
         - { when: { resolution: 720p, audio: true }, per_second_usd: 0.0666667 }
         - { when: { resolution: 1080p, audio: true }, per_second_usd: 0.1244444 }
     capabilities: { text_to_video: true, image_to_video: true }
-    # img/generate: "prompt: type: string … maxLength: 2048" (text/ takes
-    # 5000), and one limit serves both modes.
     prompt: { required: true, max_length: 2048 }
     params:
       # PixelGenie L10: audio is sent as generate_audio_switch (default false).
@@ -531,9 +522,9 @@ models:
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["16:9","4:3","1:1","3:4","9:16","2:3","3:2","21:9"]
-        # img/generate's properties (model, prompt, duration, quality, seed,
-        # img_id, ...) hold no aspect_ratio, so a frame sets the shape (E5).
-        # @see https://docs.platform.pixverse.ai/image-to-video-and-video-templates-13016633e0.md (2026-11-11)
+        # A frame sets the shape (E5): img/ says "Do not send `aspect_ratio`
+        # to this endpoint".
+        # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
         frames_set_shape: without_references
     ref_inputs:
       max_total: 1
@@ -544,6 +535,213 @@ models:
           first_frame: image
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
-    extra_allowlist: []
+    extra_allowlist: [generate_multi_clip_switch]
+    extra_params:
+      # From PixVerse's OpenAPI (drift snapshot pixverse/image-to-video.txt: boolean).
+      generate_multi_clip_switch: { kind: bool }
     tags: [text-to-video, image-to-video]
 
+  # ─── V7, V5.6, V5.5 (added 2026-12-23, model-drift) ────────────────────────
+  # V7: text/, img/ and fusion/ (never transition/). text/ and img/ give it
+  # "3–60 seconds" in their tables and 1–60 in their schemas, fusion/ "specify
+  # an integer from 3 to 60 seconds", so the row starts at 3. Not carried:
+  # fusion/'s reference videos (up to 5, billed by their own seconds) and audio
+  # clips, which no litegen field holds, and its "auto" ratio, which only a
+  # request with images or videos may send.
+  # @see https://docs.platform.pixverse.ai/text-to-video-13016634e0.md (2026-12-23)
+  # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+  # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
+  - id: pixverse/v7
+    provider: pixverse
+    media_type: video
+    display_name: PixVerse V7
+    description: PixVerse V7 text/image-to-video and up to 30 reference images, 3-60s at up to 2K, with optional native audio at no extra cost.
+    docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
+    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
+    # "V7 uses the same rate with or without output audio. Reference images and
+    # audio add no charge." 480p 8 credits a second, 720p 16, 1080p 32, 2K 60,
+    # and "225 Credits = USD 1". Default request (720p, 5 s): 80 credits.
+    pricing:
+      base_cost_usd: 0.35555556
+      variable_pricing:
+        - { per_second_usd: 0.07111111 }
+        - { when: { resolution: 480p }, per_second_usd: 0.03555556 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.14222222 }
+        - { when: { resolution: 2k }, per_second_usd: 0.26666667 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    # "Optional for V7; required for other models" on img/; text/ requires one,
+    # and fusion/'s "V7 visual references require nonblank text".
+    prompt: { required: false, required_for_text_to_video: true }
+    params:
+      # generate_audio_switch: "Set `true` for audio". No default here: "For
+      # models other than V7, both switches default to `false`", and V7's own
+      # default is not stated, so an unset one is left to PixVerse.
+      audio: { kind: bool }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      duration_seconds: { kind: int, min: 3, max: 60, default: 5 }
+      # "480p, 720p, 1080p, `2k` (lowercase)". PixVerse has no default of its
+      # own; 720p is its examples' quality.
+      resolution:
+        kind: string
+        enum_values: [480p, 720p, 1080p, 2k]
+        default: 720p
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","4:3","1:1","3:4","9:16","2:3","3:2","21:9"]
+        # A frame sets the shape (E5): img/ says "Do not send `aspect_ratio`
+        # to this endpoint". fusion/ requires one, 16:9 unless asked for.
+        # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+        frames_set_shape: without_references
+    # "V7: up to 30 images"; each "no more than 4 times the shorter side (4:1
+    # maximum). Maximum file size: 20 MB per image".
+    # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
+    ref_inputs:
+      max_total: 30
+      default_role: first_frame
+      provider_format:
+        form: multipart
+        field_map:
+          first_frame: image
+          reference: image
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        reference:   { required: false, min_count: 0, max_count: 30, not_with: [first_frame] }
+    # No multi-clip switch: "Describe the shot sequence in the prompt".
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video, reference-to-video, premium]
+
+  # V5.6 and V5.5: "5, 8, or 10 seconds; 10 seconds is unavailable at 1080p",
+  # two params the catalog cannot pair, so the adapter refuses that clip before
+  # anything is quoted.
+  # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
+  - id: pixverse/v5.6
+    provider: pixverse
+    media_type: video
+    display_name: PixVerse V5.6
+    description: PixVerse V5.6 text/image-to-video, first/last-frame transition and up to seven reference images, 5, 8 or 10s, optional native audio.
+    docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
+    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
+    # "Fixed Credits per request for the selected duration and audio setting."
+    # Without audio: 5 s 35 credits at 360p/540p, 45 at 720p, 75 at 1080p; 8 s
+    # 70, 90, 150; 10 s 77, 99. With audio, 45 more on each.
+    pricing:
+      base_cost_usd: 0.1555556
+      variable_pricing:
+        - { when: { duration_seconds: 8 }, usd: 0.3111111 }
+        - { when: { duration_seconds: 10 }, usd: 0.3422222 }
+        - { when: { resolution: 720p }, usd: 0.2 }
+        - { when: { resolution: 720p, duration_seconds: 8 }, usd: 0.4 }
+        - { when: { resolution: 720p, duration_seconds: 10 }, usd: 0.44 }
+        - { when: { resolution: 1080p }, usd: 0.3333333 }
+        - { when: { resolution: 1080p, duration_seconds: 8 }, usd: 0.6666667 }
+        - { when: { audio: true }, add_usd: 0.2 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 2048 }
+    params:
+      # generate_audio_switch: "On or off", default false.
+      # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+      audio: { kind: bool, default: false }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      duration_seconds: { kind: int, min: 5, max: 10, default: 5, values: [5, 8, 10] }
+      resolution:
+        kind: string
+        enum_values: [360p, 540p, 720p, 1080p]
+        default: 540p
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","4:3","1:1","3:4","9:16"]
+        # A frame sets the shape (E5): img/ says "Do not send `aspect_ratio`
+        # to this endpoint", and transition/'s properties hold none.
+        # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+        # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-12-23)
+        frames_set_shape: without_references
+    ref_inputs:
+      max_total: 7
+      default_role: first_frame
+      provider_format:
+        form: multipart
+        field_map:
+          first_frame: image
+          last_frame: image
+          reference: image
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # A last frame needs a first: transition takes first_frame_img and last_frame_img (pixverse.rs refuses one alone).
+        last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
+        # fusion/: "`c1` / `v6` standard image mode, `v5.6`, `v5.5`, `v5`, `v4.5`
+        # | 1–7"; its body has no field for a frame.
+        # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
+        reference:   { required: false, min_count: 0, max_count: 7, not_with: [first_frame, last_frame] }
+    # The multi-clip switch is "Off only" for `v5.6`.
+    extra_allowlist: []
+    tags: [text-to-video, image-to-video, reference-to-video]
+
+  - id: pixverse/v5.5
+    provider: pixverse
+    media_type: video
+    display_name: PixVerse V5.5
+    description: PixVerse V5.5 text/image-to-video and up to seven reference images, 5, 8 or 10s, single- or multi-shot, optional native audio.
+    docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
+    # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
+    # "Fixed Credits per request. Single-shot and multi-shot modes are shown
+    # separately." Single-shot without audio: 5 s 45 credits at 360p/540p, 60 at
+    # 720p, 120 at 1080p; 8 s 90, 120, 240; 10 s 99, 132. Audio adds 10 on each,
+    # multi-shot 30.
+    pricing:
+      base_cost_usd: 0.2
+      variable_pricing:
+        - { when: { duration_seconds: 8 }, usd: 0.4 }
+        - { when: { duration_seconds: 10 }, usd: 0.44 }
+        - { when: { resolution: 720p }, usd: 0.2666667 }
+        - { when: { resolution: 720p, duration_seconds: 8 }, usd: 0.5333333 }
+        - { when: { resolution: 720p, duration_seconds: 10 }, usd: 0.5866667 }
+        - { when: { resolution: 1080p }, usd: 0.5333333 }
+        - { when: { resolution: 1080p, duration_seconds: 8 }, usd: 1.0666667 }
+        - { when: { audio: true }, add_usd: 0.0444444 }
+        - { when: { extra.generate_multi_clip_switch: true }, add_usd: 0.1333333 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true, max_length: 2048 }
+    params:
+      # generate_audio_switch: "On or off", default false. Not with reference
+      # images, which the adapter refuses: "Cannot enable audio through this
+      # field. Omit it or use `false`; a supplied `true` is normalized to `false`."
+      # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+      # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
+      audio: { kind: bool, default: false }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+      duration_seconds: { kind: int, min: 5, max: 10, default: 5, values: [5, 8, 10] }
+      resolution:
+        kind: string
+        enum_values: [360p, 540p, 720p, 1080p]
+        default: 540p
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["16:9","4:3","1:1","3:4","9:16"]
+        # A frame sets the shape (E5): img/ says "Do not send `aspect_ratio`
+        # to this endpoint".
+        # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+        frames_set_shape: without_references
+    # No last frame: transition/generate's model enum is c1, v6, v5.6, v5.
+    # @see https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md (2026-12-23)
+    ref_inputs:
+      max_total: 7
+      default_role: first_frame
+      provider_format:
+        form: multipart
+        field_map:
+          first_frame: image
+          reference: image
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+        # fusion/: "`c1` / `v6` standard image mode, `v5.6`, `v5.5`, `v5`, `v4.5`
+        # | 1–7"; its body has no field for a frame.
+        # @see https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0.md (2026-12-23)
+        reference:   { required: false, min_count: 0, max_count: 7, not_with: [first_frame] }
+    # generate_multi_clip_switch: "On or off", default false, on text/ and img/;
+    # fusion/ has no such field, so the adapter refuses it with reference images.
+    # @see https://docs.platform.pixverse.ai/image-to-video-13016633e0.md (2026-12-23)
+    extra_allowlist: [generate_multi_clip_switch]
+    extra_params:
+      # From PixVerse's OpenAPI (drift snapshot pixverse/image-to-video.txt: boolean).
+      generate_multi_clip_switch: { kind: bool }
+    tags: [text-to-video, image-to-video, reference-to-video]

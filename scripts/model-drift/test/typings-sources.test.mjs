@@ -17,7 +17,17 @@ test("vidu's Model Map is the lineup, not a request schema: naming a model there
   const vidu = await def('vidu');
   const lineup = Object.values(vidu.models).map((id) => `Model | ${id}`).join('\n');
   const gaps = typingsGaps(vidu, results(vidu, { 'model-map': lineup })).map((g) => g.error.split(':')[0]);
-  assert.deepEqual(gaps.sort(), Object.keys(vidu.models).sort());
+  // A pinned model's typings are its named sources', whatever the lineup says.
+  assert.deepEqual(gaps.sort(), Object.keys(vidu.models).filter((id) => !vidu.typingsFrom[id]).sort());
+});
+
+test("vidu's image rows are typed by the image endpoint, not by the videos that share their ids", async () => {
+  const vidu = await def('vidu');
+  const without = { ...vidu, sources: vidu.sources.filter((s) => s.key !== 'image-generation') };
+  const problems = validateDefinitions(new Map([['vidu', registry.get('vidu')]]), [without]).map((p) => p.error);
+  for (const id of ['vidu/image-viduq2', 'vidu/image-viduq1']) {
+    assert.ok(problems.some((e) => e.includes(id) && e.includes('image-generation')), `${id}: ${problems.join('\n') || 'no problem reported'}`);
+  }
 });
 
 test("leonardo/diffusion-xl's typings are the v1 /generations schema, so that source cannot be dropped", async () => {

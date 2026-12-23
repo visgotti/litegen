@@ -115,7 +115,7 @@ fn stability_model(native: &str) -> Option<Stability> {
 const STABILITY_REGION: &str = "us-west-2";
 
 /// The SD3.5 image-to-image strength sent when none is asked: the field is
-/// required there, and 0.5 is what the direct `stability` rows send.
+/// required there, and 0.5 is what `StabilityProvider` sends too.
 const DEFAULT_STRENGTH: f64 = 0.5;
 
 impl Default for BedrockImageProvider {

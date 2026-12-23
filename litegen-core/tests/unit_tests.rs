@@ -408,7 +408,7 @@ mod tests {
 
         // Test glob
         assert!(route_matches("openai/*", "openai/dall-e-3"));
-        assert!(!route_matches("openai/*", "stability/sdxl"));
+        assert!(!route_matches("openai/*", "fal/sdxl"));
     }
 
     fn route_matches(pattern: &str, model: &str) -> bool {

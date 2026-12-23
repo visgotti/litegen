@@ -1,0 +1,472 @@
+openapi: 3.1.0
+info:
+  license:
+    name: MIT
+  version: 1.0.0
+servers:
+  - url: https://api.minimax.io
+security:
+  - bearerAuth: []
+paths:
+  /v1/images/edits:
+    post:
+      tags:
+        - Image
+      operationId: h3ImageEdits
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/H3ImageEditReq'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/H3ImageEditMultipartReq'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImagesResponse'
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/ImageStreamEvent'
+        '400':
+          $ref: '#/components/responses/Err400'
+        '401':
+          $ref: '#/components/responses/Err401'
+        '402':
+          $ref: '#/components/responses/Err402'
+        '422':
+          $ref: '#/components/responses/Err422'
+        '429':
+          $ref: '#/components/responses/Err429'
+        '500':
+          $ref: '#/components/responses/Err500'
+      x-codeSamples:
+        - lang: cURL
+          label: cURL (JSON)
+          source: |-
+            curl --request POST \
+              --url https://api.minimax.io/v1/images/edits \
+              --header 'Authorization: Bearer <token>' \
+              --header 'Content-Type: application/json' \
+              --data '{
+              "model": "MiniMax-H3-Image",
+              "prompt": "Replace the cat in image 1 with the Shiba Inu in image 2, keep the background unchanged",
+              "images": [
+                {"image_url": "https://example.com/cat.jpg"},
+                {"image_url": "https://example.com/dog.png"}
+              ],
+              "size": "auto",
+              "response_format": "url"
+            }'
+        - lang: cURL
+          label: cURL (multipart)
+          source: |-
+            curl --request POST \
+              --url https://api.minimax.io/v1/images/edits \
+              --header 'Authorization: Bearer <token>' \
+              --form model=MiniMax-H3-Image \
+              --form 'prompt=Replace the cat in image 1 with the Shiba Inu in image 2, keep the background unchanged' \
+              --form 'image[]=@cat.jpg' \
+              --form 'image[]=@dog.png' \
+              --form size=auto \
+              --form response_format=url
+        - lang: Python
+          label: Python (requests)
+          source: >-
+            import os
+
+            import requests
+
+
+            url = "https://api.minimax.io/v1/images/edits"
+
+            headers = {"Authorization": f"Bearer
+            {os.environ.get('MINIMAX_API_KEY')}"}
+
+
+            payload = {
+                "model": "MiniMax-H3-Image",
+                "prompt": "Replace the cat in image 1 with the Shiba Inu in image 2, keep the background unchanged",
+                "images": [
+                    {"image_url": "https://example.com/cat.jpg"},
+                    {"image_url": "https://example.com/dog.png"},
+                ],
+                "size": "auto",
+                "response_format": "url",
+            }
+
+
+            response = requests.post(url, headers=headers, json=payload,
+            timeout=600)
+
+            print(response.json())
+        - lang: Python
+          label: Python (OpenAI SDK)
+          source: |-
+            import os
+            from openai import OpenAI
+
+            client = OpenAI(
+                base_url="https://api.minimax.io/v1",
+                api_key=os.environ.get("MINIMAX_API_KEY"),
+            )
+
+            # Upload reference images as files; list order is the Picture number
+            result = client.images.edit(
+                model="MiniMax-H3-Image",
+                image=[open("cat.jpg", "rb"), open("dog.png", "rb")],
+                prompt="Replace the cat in image 1 with the Shiba Inu in image 2, keep the background unchanged",
+                size="auto",
+                response_format="url",
+            )
+
+            for i, item in enumerate(result.data):
+                print(i, item.url)  # url is None for images that failed
+components:
+  schemas:
+    H3ImageEditReq:
+      type: object
+      required:
+        - model
+        - prompt
+        - images
+      properties:
+        model:
+          type: string
+          enum:
+            - MiniMax-H3-Image
+            - MiniMax-H3-Image-Highspeed
+        prompt:
+          type: string
+          maxLength: 32000
+        images:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/ImageInput'
+        'n':
+          type: integer
+          default: 1
+          minimum: 1
+          maximum: 10
+          description: Number of images, range [1, 10], default 1.
+        size:
+          type: string
+          default: auto
+        aspect_ratio:
+          type: string
+          default: auto
+        area:
+          type: string
+          enum:
+            - 1K
+            - 2K
+            - 4K
+          default: 4K
+        output_format:
+          type: string
+          enum:
+            - png
+            - jpeg
+            - jpg
+            - webp
+          default: jpeg
+        response_format:
+          type: string
+          enum:
+            - url
+            - b64_json
+          default: url
+        stream:
+          type: boolean
+          default: false
+        output_compression:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 95
+    H3ImageEditMultipartReq:
+      type: object
+      required:
+        - model
+        - prompt
+        - image
+      properties:
+        model:
+          type: string
+          enum:
+            - MiniMax-H3-Image
+            - MiniMax-H3-Image-Highspeed
+        prompt:
+          type: string
+          maxLength: 32000
+        image:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items:
+            type: string
+            format: binary
+        'n':
+          type: integer
+          default: 1
+          minimum: 1
+          maximum: 10
+          description: Number of images, range [1, 10], default 1.
+        size:
+          type: string
+          default: auto
+        aspect_ratio:
+          type: string
+          default: auto
+        area:
+          type: string
+          enum:
+            - 1K
+            - 2K
+            - 4K
+          default: 4K
+        output_format:
+          type: string
+          enum:
+            - png
+            - jpeg
+            - jpg
+            - webp
+          default: jpeg
+        response_format:
+          type: string
+          enum:
+            - url
+            - b64_json
+          default: url
+        stream:
+          type: boolean
+          default: false
+        output_compression:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 95
+    ImagesResponse:
+      type: object
+      properties:
+        created:
+          type: integer
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageObject'
+        output_format:
+          type: string
+          enum:
+            - png
+            - jpeg
+            - webp
+        usage:
+          $ref: '#/components/schemas/ImageUsage'
+        request_id:
+          type: string
+    ImageStreamEvent:
+      oneOf:
+        - $ref: '#/components/schemas/ImageStreamPartialSucceeded'
+        - $ref: '#/components/schemas/ImageStreamPartialFailed'
+        - $ref: '#/components/schemas/ImageStreamCompleted'
+        - $ref: '#/components/schemas/ImageStreamError'
+    ImageInput:
+      type: object
+      required:
+        - image_url
+      properties:
+        image_url:
+          type: string
+    ImageObject:
+      type: object
+      properties:
+        url:
+          type: string
+        b64_json:
+          type: string
+        size:
+          type: string
+        revised_prompt:
+          type: string
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+    ImageUsage:
+      type: object
+      properties:
+        generated_images:
+          type: integer
+        total_tokens:
+          type: integer
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+        input_tokens_details:
+          type: object
+          properties:
+            text_tokens:
+              type: integer
+            image_tokens:
+              type: integer
+        output_tokens_details:
+          type: object
+          properties:
+            image_tokens:
+              type: integer
+    ImageStreamPartialSucceeded:
+      type: object
+      required:
+        - type
+        - image_index
+        - url
+      properties:
+        type:
+          type: string
+          enum:
+            - image_edit.partial_succeeded
+        created:
+          type: integer
+        model:
+          type: string
+        image_index:
+          type: integer
+        url:
+          type: string
+        size:
+          type: string
+        output_format:
+          type: string
+          enum:
+            - png
+            - jpeg
+            - webp
+        revised_prompt:
+          type: string
+    ImageStreamPartialFailed:
+      type: object
+      required:
+        - type
+        - image_index
+        - code
+        - message
+      properties:
+        type:
+          type: string
+          enum:
+            - image_edit.partial_failed
+        created:
+          type: integer
+        model:
+          type: string
+        image_index:
+          type: integer
+        code:
+          type: string
+        message:
+          type: string
+    ImageStreamCompleted:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          enum:
+            - image_edit.completed
+        created:
+          type: integer
+        model:
+          type: string
+        usage:
+          $ref: '#/components/schemas/ImageUsage'
+        request_id:
+          type: string
+    ImageStreamError:
+      type: object
+      required:
+        - type
+        - error
+      properties:
+        type:
+          type: string
+          enum:
+            - error
+        error:
+          $ref: '#/components/schemas/OaiErrorDetail'
+        usage:
+          $ref: '#/components/schemas/ImageUsage'
+        request_id:
+          type: string
+    OaiError:
+      type: object
+      properties:
+        type:
+          type: string
+        error:
+          $ref: '#/components/schemas/OaiErrorDetail'
+        created:
+          type: integer
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageObject'
+        usage:
+          $ref: '#/components/schemas/ImageUsage'
+        request_id:
+          type: string
+    OaiErrorDetail:
+      type: object
+      properties:
+        type:
+          type: string
+        message:
+          type: string
+        http_code:
+          type: string
+  responses:
+    Err400:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OaiError'
+    Err401:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OaiError'
+    Err402:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OaiError'
+    Err422:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OaiError'
+    Err429:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OaiError'
+    Err500:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/OaiError'
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

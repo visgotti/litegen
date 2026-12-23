@@ -1,0 +1,518 @@
+//! `POST /v1/admin/providers/import-keys`: provider keys copied from a file on
+//! the server into the database, encrypted, for whoever sets a gateway up
+//! without handling the keys themselves (an agent on `/admin/mcp`, say). No
+//! key may show anywhere on the way: not in the answer, the audit log or the
+//! database's bytes.
+
+mod harness;
+mod mcp_support;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use base64::Engine;
+use litegen::config::{AppConfig, Mode};
+use litegen::db::sqlite::SqliteDatabase;
+use mcp_support::{Mcp, MASTER_KEY};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const IMPORT: &str = "/v1/admin/providers/import-keys";
+
+/// Every secret the test files hold. None may ever be seen again.
+const SECRETS: [&str; 7] = [
+    "sk-openai-first-1111aaaa",
+    "sk-openai-second-2222bbbb",
+    "fal-id-7777:fal-secret-3333cccc",
+    "bedrock-key-id-4444",
+    "bedrock-secret-5555dddd",
+    "sk_live_stripe_6666eeee",
+    "broken-line-secret-8888ffff",
+];
+
+fn assert_no_secret(what: &str, text: &str) {
+    for secret in SECRETS {
+        assert!(!text.contains(secret), "{what} shows {secret}");
+    }
+}
+
+/// A gateway over a database on disk, that may import from `files` (paths
+/// under its own directory).
+struct Gateway {
+    app: Router,
+    dir: tempfile::TempDir,
+}
+
+impl Gateway {
+    async fn new(files: &[&str]) -> Self {
+        Self::with(files, Mode::SingleTenant, |_| {}).await
+    }
+
+    async fn with(files: &[&str], mode: Mode, tweak: impl FnOnce(&mut AppConfig)) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("litegen.db").display());
+        let db = Arc::new(SqliteDatabase::connect(&url).await.unwrap());
+        let listed: Vec<String> = files.iter().map(|f| dir.path().join(f).display().to_string()).collect();
+        let configure = |c: &mut AppConfig| {
+            c.secrets_key = Some(base64::engine::general_purpose::STANDARD.encode([7u8; 32]));
+            c.provider_key_files = listed;
+            tweak(c);
+        };
+        let app = harness::app_over_with(db, &dir.path().join("assets"), configure, Some(MASTER_KEY), mode).await;
+        Gateway { app, dir }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.dir.path().join(name).display().to_string()
+    }
+
+    fn write(&self, name: &str, text: &str) -> String {
+        let path = self.dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        path.display().to_string()
+    }
+
+    async fn call(&self, method: &str, path: &str, bearer: &str, body: Option<Value>) -> (StatusCode, String) {
+        let req = Request::builder().method(method).uri(path).header("authorization", format!("Bearer {bearer}"));
+        let req = match body {
+            Some(b) => req.header("content-type", "application/json").body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        };
+        let resp = self.app.clone().oneshot(req.unwrap()).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    /// An import with the master key: its status and answer, which holds no key.
+    async fn import(&self, body: Value) -> (StatusCode, Value) {
+        let (status, text) = self.call("POST", IMPORT, MASTER_KEY, Some(body)).await;
+        assert_no_secret("the answer", &text);
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    async fn provider(&self, name: &str) -> Value {
+        let (status, text) = self.call("GET", &format!("/v1/admin/providers/{name}"), MASTER_KEY, None).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Every byte the database keeps on disk, as text.
+    fn stored_bytes(&self) -> String {
+        std::fs::read_dir(self.dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|f| f.file_name().to_string_lossy().starts_with("litegen.db"))
+            .map(|f| String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()).to_string())
+            .collect()
+    }
+}
+
+/// The outcome for `provider`.
+fn outcome<'a>(answer: &'a Value, provider: &str) -> &'a Value {
+    let data = answer["data"].as_array().unwrap_or_else(|| panic!("outcomes: {answer}"));
+    data.iter().find(|p| p["provider"] == provider).unwrap_or_else(|| panic!("no outcome for {provider}: {answer}"))
+}
+
+fn error_code(answer: &Value) -> &str {
+    answer["error"]["code"].as_str().unwrap_or_else(|| panic!("an error: {answer}"))
+}
+
+const KEYS_ENV: &str = r#"
+# provider keys, among others
+export OPENAI_API_KEY="sk-openai-first-1111aaaa"
+FAL_KEY=fal-id-7777:fal-secret-3333cccc
+BEDROCK_ACCESS_KEY_ID='bedrock-key-id-4444'
+BEDROCK_SECRET_ACCESS_KEY=bedrock-secret-5555dddd
+BEDROCK_REGION=us-west-2
+STRIPE_SECRET_KEY=sk_live_stripe_6666eeee
+MY_RUNWAY_THING=unused
+RECRAFT_API_TOKEN=
+"#;
+
+#[tokio::test]
+async fn keys_are_copied_from_the_file_into_the_database_encrypted() {
+    let g = Gateway::new(&["keys.env"]).await;
+    let file = g.write("keys.env", KEYS_ENV);
+    assert_eq!(g.provider("openai").await["active"], false, "not set up before");
+
+    let (status, answer) = g.import(json!({ "file": file })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["dry_run"], false);
+    let names: Vec<&str> = answer["data"].as_array().unwrap().iter().map(|p| p["provider"].as_str().unwrap()).collect();
+    assert_eq!(names, ["bedrock", "fal", "openai"], "a blank variable is no key: {answer}");
+    let openai = outcome(&answer, "openai");
+    assert_eq!(openai["status"], "imported", "{answer}");
+    assert_eq!(openai["variables"], json!(["OPENAI_API_KEY"]));
+    assert_eq!(openai["key_hint"], "…aaaa");
+    assert_eq!(outcome(&answer, "bedrock")["variables"], json!(["BEDROCK_ACCESS_KEY_ID", "BEDROCK_REGION", "BEDROCK_SECRET_ACCESS_KEY"]));
+
+    // A variable that names a provider is offered for mapping; any other is
+    // only counted, so the answer doesn't say what else the file holds.
+    assert_eq!(answer["unmatched"], json!(["MY_RUNWAY_THING"]), "{answer}");
+    assert_eq!(answer["other_variables"], 1, "{answer}");
+    assert!(!answer.to_string().contains("STRIPE"), "{answer}");
+
+    for (name, hint) in [("openai", "…aaaa"), ("fal", "…cccc"), ("bedrock", "…4444")] {
+        let view = g.provider(name).await;
+        assert_eq!((view["active"].as_bool(), view["source"].as_str(), view["key_hint"].as_str()), (Some(true), Some("runtime"), Some(hint)), "{view}");
+    }
+    assert_eq!(g.provider("bedrock").await["region"], "us-west-2");
+
+    let stored = g.stored_bytes();
+    assert!(stored.contains("…aaaa") && stored.contains("us-west-2"), "the bytes read are the ones it was stored in");
+    assert_no_secret("the database", &stored);
+    let mut entries = String::new();
+    for _ in 0..50 {
+        entries = g.call("GET", "/v1/audit", MASTER_KEY, None).await.1;
+        if entries.contains("provider.import_keys") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(entries.contains("provider.import_keys") && entries.contains("keys.env"), "{entries}");
+    assert_no_secret("the audit log", &entries);
+}
+
+#[tokio::test]
+async fn a_dry_run_says_what_would_be_imported_and_stores_nothing() {
+    let g = Gateway::new(&["keys.env"]).await;
+    let file = g.write("keys.env", KEYS_ENV);
+    let (status, answer) = g.import(json!({ "file": file, "dry_run": true })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["dry_run"], true);
+    assert_eq!(outcome(&answer, "openai")["status"], "imported", "{answer}");
+    assert_eq!(g.provider("openai").await["source"], "none", "nothing was stored");
+}
+
+#[tokio::test]
+async fn a_key_already_stored_is_kept_unless_told_to_overwrite() {
+    let g = Gateway::new(&["keys"]).await;
+    let first = g.write("keys/first.env", "OPENAI_API_KEY=sk-openai-first-1111aaaa\n");
+    let second = g.write("keys/second.env", "OPENAI_API_KEY=sk-openai-second-2222bbbb\nFAL_KEY=fal-id-7777:fal-secret-3333cccc\n");
+    g.import(json!({ "file": first })).await;
+
+    let again = g.import(json!({ "file": first })).await.1;
+    assert_eq!(outcome(&again, "openai")["status"], "unchanged", "{again}");
+
+    let kept = g.import(json!({ "file": second })).await.1;
+    assert_eq!(outcome(&kept, "openai")["status"], "kept", "{kept}");
+    assert!(outcome(&kept, "openai")["detail"].as_str().unwrap().contains("overwrite"), "{kept}");
+    assert_eq!(outcome(&kept, "fal")["status"], "imported", "the others still go in: {kept}");
+    assert_eq!(g.provider("openai").await["key_hint"], "…aaaa");
+
+    let replaced = g.import(json!({ "file": second, "overwrite": true, "providers": ["openai"] })).await.1;
+    assert_eq!(replaced["data"].as_array().unwrap().len(), 1, "only the provider asked for: {replaced}");
+    assert_eq!(outcome(&replaced, "openai")["status"], "replaced", "{replaced}");
+    assert_eq!(g.provider("openai").await["key_hint"], "…bbbb");
+    assert_no_secret("the database", &g.stored_bytes());
+}
+
+/// A pool stored before is not left beside the imported key, where it would
+/// go on being used.
+#[tokio::test]
+async fn an_imported_key_replaces_a_stored_pool() {
+    let g = Gateway::new(&["keys.env"]).await;
+    let vendor = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any()).respond_with(wiremock::ResponseTemplate::new(500)).mount(&vendor).await;
+    let (status, _) = g
+        .call("PUT", "/v1/admin/providers/openai", MASTER_KEY, Some(json!({ "api_keys": "sk-old-pool-1:1,sk-old-pool-2:1", "api_base": vendor.uri() })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let file = g.write("keys.env", "OPENAI_API_KEY=sk-openai-first-1111aaaa\n");
+    let (_, answer) = g.import(json!({ "file": file, "overwrite": true })).await;
+    assert_eq!(outcome(&answer, "openai")["status"], "replaced", "{answer}");
+    assert_eq!(g.provider("openai").await["api_base"].as_str(), Some(vendor.uri().as_str()), "a base the file doesn't set stays");
+
+    g.call("POST", "/v1/images/generations", MASTER_KEY, Some(json!({ "model": "openai/gpt-image-2", "prompt": "x" }))).await;
+    let calls = vendor.received_requests().await.unwrap();
+    assert!(!calls.is_empty(), "the vendor was called");
+    for call in calls {
+        assert_eq!(call.headers["authorization"], "Bearer sk-openai-first-1111aaaa");
+    }
+}
+
+/// A provider an operator switched off stays off, and the answer says that is
+/// why its new key does nothing yet.
+#[tokio::test]
+async fn a_switched_off_provider_stays_off_and_says_so() {
+    let g = Gateway::new(&["keys.env"]).await;
+    let file = g.write("keys.env", KEYS_ENV);
+    let (status, _) = g.call("PUT", "/v1/admin/providers/fal", MASTER_KEY, Some(json!({ "enabled": false }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, answer) = g.import(json!({ "file": file })).await;
+    assert_eq!(outcome(&answer, "fal")["status"], "imported", "{answer}");
+    assert!(outcome(&answer, "fal")["detail"].as_str().unwrap().contains("switched off"), "{answer}");
+    assert_eq!(outcome(&answer, "openai")["detail"], Value::Null, "{answer}");
+    let fal = g.provider("fal").await;
+    assert_eq!((fal["active"].as_bool(), fal["key_hint"].as_str()), (Some(false), Some("…cccc")), "{fal}");
+}
+
+/// Nor does a pool from the environment go on serving over the key that was
+/// just imported: what is stored at runtime wins.
+#[tokio::test]
+async fn an_imported_key_wins_over_the_environments_pool() {
+    let vendor = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any()).respond_with(wiremock::ResponseTemplate::new(500)).mount(&vendor).await;
+    let base = vendor.uri();
+    let g = Gateway::with(&["keys.env"], Mode::SingleTenant, |c| {
+        c.providers.insert("openai".into(), serde_json::from_value(json!({ "api_keys": "sk-env-pool-1:1,sk-env-pool-2:1", "api_base": base })).unwrap());
+    })
+    .await;
+    let file = g.write("keys.env", "OPENAI_API_KEY=sk-openai-first-1111aaaa\n");
+    let (_, answer) = g.import(json!({ "file": file })).await;
+    assert_eq!(outcome(&answer, "openai")["status"], "imported", "{answer}");
+    g.call("POST", "/v1/images/generations", MASTER_KEY, Some(json!({ "model": "openai/gpt-image-2", "prompt": "x" }))).await;
+    let calls = vendor.received_requests().await.unwrap();
+    assert!(!calls.is_empty(), "the vendor was called");
+    for call in calls {
+        assert_eq!(call.headers["authorization"], "Bearer sk-openai-first-1111aaaa");
+    }
+}
+
+/// The API can't be used to read the server's disk: only a file the operator
+/// listed, or one inside a directory they listed, once symlinks and `..` are
+/// resolved.
+#[tokio::test]
+async fn only_files_the_operator_listed_are_read() {
+    let none = Gateway::new(&[]).await;
+    let file = none.write("keys.env", KEYS_ENV);
+    let (status, answer) = none.import(json!({ "file": file })).await;
+    assert_eq!((status, error_code(&answer)), (StatusCode::FORBIDDEN, "key_import_disabled"), "{answer}");
+    assert!(answer["error"]["message"].as_str().unwrap().contains("provider_key_files"), "{answer}");
+
+    let g = Gateway::new(&["keys"]).await;
+    let outside = g.write("elsewhere/other.env", KEYS_ENV);
+    let inside = g.write("keys/mine.env", KEYS_ENV);
+    let link = g.dir.path().join("keys/link.env");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    for refused in [outside.clone(), g.path("keys/../elsewhere/other.env"), link.display().to_string(), g.path("keys/missing.env"), "/etc/hosts".into()] {
+        let (status, answer) = g.import(json!({ "file": refused })).await;
+        // A file that isn't there is answered as one that isn't listed, so
+        // the API doesn't say which files exist.
+        assert_eq!((status, error_code(&answer)), (StatusCode::FORBIDDEN, "key_file_not_allowed"), "{refused}: {answer}");
+    }
+    let (status, answer) = g.import(json!({ "file": g.path("keys") })).await;
+    assert_eq!((status, error_code(&answer)), (StatusCode::BAD_REQUEST, "key_file_unreadable"), "a directory: {answer}");
+    assert_eq!(g.import(json!({ "file": inside })).await.0, StatusCode::OK);
+}
+
+/// Left out, `file` is the one the operator listed; with a choice to make,
+/// the answer names the choices.
+#[tokio::test]
+async fn the_only_listed_file_needs_no_naming() {
+    let one = Gateway::new(&["keys.env"]).await;
+    one.write("keys.env", KEYS_ENV);
+    let (status, answer) = one.import(json!({ "dry_run": true })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let two = Gateway::new(&["a.env", "b.env"]).await;
+    two.write("a.env", KEYS_ENV);
+    let (status, answer) = two.import(json!({})).await;
+    assert_eq!((status, error_code(&answer)), (StatusCode::BAD_REQUEST, "key_file_required"), "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("a.env") && message.contains("b.env"), "{message}");
+}
+
+/// A file with names of its own: the caller says which variable is whose.
+#[tokio::test]
+async fn variables_with_other_names_are_mapped_by_the_caller() {
+    let g = Gateway::new(&["keys.env"]).await;
+    let file = g.write(
+        "keys.env",
+        "IMAGES=sk-openai-first-1111aaaa\nAWS_ACCESS_KEY_ID=bedrock-key-id-4444\nAWS_SECRET_ACCESS_KEY=bedrock-secret-5555dddd\nGEMINI_API_KEY=fal-id-7777:fal-secret-3333cccc\n",
+    );
+    let (_, plain) = g.import(json!({ "file": file, "dry_run": true })).await;
+    let names: Vec<&str> = plain["data"].as_array().unwrap().iter().map(|p| p["provider"].as_str().unwrap()).collect();
+    assert_eq!(names, ["google"], "Google's SDK name is known; AWS's ambient names are never taken for Bedrock's unasked: {plain}");
+
+    let map = json!({ "IMAGES": "openai", "AWS_ACCESS_KEY_ID": "bedrock.key_id", "AWS_SECRET_ACCESS_KEY": "bedrock.key_secret" });
+    let (status, answer) = g.import(json!({ "file": file, "variables": map })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(outcome(&answer, "openai")["status"], "imported", "{answer}");
+    assert_eq!(outcome(&answer, "bedrock")["status"], "imported", "{answer}");
+
+    for (map, code) in [
+        (json!({ "IMAGES": "nobody" }), "unknown_provider"),
+        (json!({ "IMAGES": "openai.password" }), "unknown_provider_field"),
+        (json!({ "NOT_THERE": "openai" }), "variable_not_found"),
+    ] {
+        let (status, answer) = g.import(json!({ "file": file, "variables": map })).await;
+        assert_eq!((status, error_code(&answer)), (StatusCode::BAD_REQUEST, code), "{answer}");
+    }
+    let (status, answer) = g.import(json!({ "file": file, "providers": ["nobody"] })).await;
+    assert_eq!((status, error_code(&answer)), (StatusCode::BAD_REQUEST, "unknown_provider"), "{answer}");
+}
+
+/// litegen's own secrets are no provider's key, whatever the caller says: a
+/// mapped one would be sent to the vendor as its API key.
+#[tokio::test]
+async fn litegens_own_settings_cannot_be_mapped_to_a_provider() {
+    let g = Gateway::new(&["keys"]).await;
+    let env = g.write("keys/litegen.env", "LITEGEN__MASTER_KEY=broken-line-secret-8888ffff\nLITEGEN_DATABASE_URL=x\nOPENAI_API_KEY=sk-openai-first-1111aaaa\n");
+    for own in ["LITEGEN__MASTER_KEY", "LITEGEN_DATABASE_URL"] {
+        let (status, answer) = g.import(json!({ "file": env, "variables": { own: "fal" } })).await;
+        assert_eq!((status, error_code(&answer)), (StatusCode::BAD_REQUEST, "variable_not_importable"), "{answer}");
+    }
+    assert_eq!(g.provider("openai").await["source"], "none", "a refused import stores nothing");
+
+    let yaml = g.write("keys/litegen.yaml", "master_key: broken-line-secret-8888ffff\nproviders:\n  openai:\n    api_key: sk-openai-first-1111aaaa\n");
+    let (status, answer) = g.import(json!({ "file": yaml, "variables": { "master_key": "fal" } })).await;
+    assert_eq!((status, error_code(&answer)), (StatusCode::BAD_REQUEST, "variable_not_found"), "only a litegen.yaml's providers are read: {answer}");
+    assert_eq!(g.import(json!({ "file": yaml })).await.0, StatusCode::OK);
+}
+
+/// What can't be used is said, never quoted.
+#[tokio::test]
+async fn half_a_key_pair_and_unreadable_lines_are_reported_without_their_text() {
+    let g = Gateway::new(&["keys.env"]).await;
+    let file = g.write(
+        "keys.env",
+        "BEDROCK_ACCESS_KEY_ID=bedrock-key-id-4444\nthis is not a line broken-line-secret-8888ffff\nOPENAI_API_KEY=sk-openai-first-1111aaaa\nFAL_KEY=os.environ/FAL_KEY\n",
+    );
+    let (status, answer) = g.import(json!({ "file": file })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let bedrock = outcome(&answer, "bedrock");
+    assert_eq!(bedrock["status"], "incomplete", "{answer}");
+    assert!(bedrock["detail"].as_str().unwrap().contains("key_secret"), "{answer}");
+    assert_eq!(g.provider("bedrock").await["source"], "none", "half a pair is not stored");
+    assert_eq!(outcome(&answer, "fal")["status"], "incomplete", "a reference is no key: {answer}");
+    assert_eq!(answer["unreadable_lines"], 1, "{answer}");
+    assert_eq!(outcome(&answer, "openai")["status"], "imported", "the good lines still count: {answer}");
+}
+
+/// litegen's own config file, whose keys move into the database, and a JSON
+/// object of variables.
+#[tokio::test]
+async fn yaml_and_json_files_are_read_too() {
+    let g = Gateway::new(&["keys"]).await;
+    let yaml = g.write(
+        "keys/litegen.yaml",
+        "server:\n  port: 4000\nproviders:\n  openai:\n    api_key: sk-openai-first-1111aaaa\n    api_base: https://gateway.example/v1\n  bedrock:\n    key_id: bedrock-key-id-4444\n    key_secret: bedrock-secret-5555dddd\n    region: eu-west-1\n",
+    );
+    let (status, answer) = g.import(json!({ "file": yaml })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(outcome(&answer, "openai")["variables"], json!(["providers.openai.api_base", "providers.openai.api_key"]), "{answer}");
+    assert_eq!(g.provider("openai").await["api_base"], "https://gateway.example/v1");
+    assert_eq!(g.provider("bedrock").await["region"], "eu-west-1");
+
+    let json_file = g.write("keys/keys.json", r#"{ "FAL_KEY": "fal-id-7777:fal-secret-3333cccc", "STRIPE_SECRET_KEY": "sk_live_stripe_6666eeee" }"#);
+    let (_, answer) = g.import(json!({ "file": json_file })).await;
+    assert_eq!(outcome(&answer, "fal")["status"], "imported", "{answer}");
+
+    let broken = g.write("keys/broken.json", r#"{ "FAL_KEY": "broken-line-secret-8888ffff" "#);
+    let (status, answer) = g.import(json!({ "file": broken })).await;
+    assert_eq!((status, error_code(&answer)), (StatusCode::BAD_REQUEST, "key_file_unreadable"), "{answer}");
+}
+
+#[tokio::test]
+async fn an_import_needs_the_secrets_key() {
+    let g = Gateway::with(&["keys.env"], Mode::SingleTenant, |c| c.secrets_key = None).await;
+    let file = g.write("keys.env", KEYS_ENV);
+    let (status, answer) = g.import(json!({ "file": file })).await;
+    assert_eq!((status, error_code(&answer)), (StatusCode::BAD_REQUEST, "secrets_key_missing"), "{answer}");
+    assert_no_secret("the database", &g.stored_bytes());
+}
+
+#[tokio::test]
+async fn only_the_gateways_admin_may_import() {
+    let g = Gateway::new(&["keys.env"]).await;
+    let file = g.write("keys.env", KEYS_ENV);
+    let reader = mcp_support::create_key(&g.app, "generate,read").await;
+    let (status, _) = g.call("POST", IMPORT, &reader, Some(json!({ "file": file }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let hosted = Gateway::with(&["keys.env"], Mode::Hosted, |_| {}).await;
+    let file = hosted.write("keys.env", KEYS_ENV);
+    let tenant = mcp_support::org_key(&hosted.app, "generate,read,admin").await;
+    let (status, _) = hosted.call("POST", IMPORT, &tenant, Some(json!({ "file": file }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a tenant's admin key is not the platform's");
+}
+
+/// A key file others on the machine can read is worth a word.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_others_can_read_is_warned_about() {
+    use std::os::unix::fs::PermissionsExt;
+    let g = Gateway::new(&["keys.env"]).await;
+    let file = g.write("keys.env", KEYS_ENV);
+    let (_, private) = g.import(json!({ "file": file, "dry_run": true })).await;
+    assert_eq!(private["warnings"], json!([]), "{private}");
+    std::fs::set_permissions(Path::new(&file), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let (_, open) = g.import(json!({ "file": file, "dry_run": true })).await;
+    assert!(open["warnings"][0].as_str().unwrap().contains("chmod 600"), "{open}");
+}
+
+/// The whole point: an agent on `/admin/mcp` sets a provider up from the file
+/// without seeing the key, and an agent on `/mcp` then finds its models and
+/// generates with them.
+#[tokio::test]
+async fn an_agent_imports_a_key_over_mcp_then_generates_with_it() {
+    let vendor = wiremock::MockServer::start().await;
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(64, 64, image::Rgb([200, 30, 30]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::header("authorization", "Bearer sk-openai-first-1111aaaa"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+            json!({ "created": 1, "data": [{ "b64_json": base64::engine::general_purpose::STANDARD.encode(&png) }] }),
+        ))
+        .mount(&vendor)
+        .await;
+
+    let g = Gateway::new(&["keys.env"]).await;
+    g.write("keys.env", &format!("OPENAI_API_KEY=sk-openai-first-1111aaaa\nOPENAI_API_BASE={}\n", vendor.uri()));
+    let admin_key = mcp_support::create_key(&g.app, "read,admin").await;
+    let ai_key = mcp_support::create_key(&g.app, "generate").await;
+    let admin = Mcp::new(&g.app, "/admin/mcp").bearer(&admin_key);
+    let ai = Mcp::new(&g.app, "/mcp").bearer(&ai_key);
+    let openai_models = |r: &Value| r["structuredContent"]["data"].as_array().unwrap().iter().filter(|m| m["provider"] == "openai").count();
+
+    assert_eq!(openai_models(&ai.call("list_models", json!({})).await), 0, "no OpenAI key yet");
+    let imported = admin.call("import_provider_keys", json!({})).await;
+    assert!(!imported["isError"].as_bool().unwrap_or(false), "{imported}");
+    assert_no_secret("the tool result", &imported.to_string());
+    assert_eq!(outcome(&imported["structuredContent"], "openai")["status"], "imported", "{imported}");
+
+    assert!(openai_models(&ai.call("list_models", json!({})).await) > 0, "its models are offered at once");
+    let made = ai.call("generate_image", json!({ "model": "openai/gpt-image-2", "prompt": "a red square" })).await;
+    assert!(!made["isError"].as_bool().unwrap_or(false), "{made}");
+    assert!(made["structuredContent"]["data"][0]["url"].is_string(), "{made}");
+    assert_no_secret("the generation", &made.to_string());
+}
+
+/// After an import the agent checks the keys. A vendor that refuses one is
+/// the report's news, not a failed tool call: the agent reads which it was.
+#[tokio::test]
+async fn an_agent_reads_which_imported_key_a_vendor_refuses() {
+    let vendor = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": "Incorrect API key provided" } })))
+        .mount(&vendor)
+        .await;
+    let g = Gateway::new(&["keys.env"]).await;
+    g.write("keys.env", &format!("OPENAI_API_KEY=sk-openai-first-1111aaaa\nOPENAI_API_BASE={}\n", vendor.uri()));
+    let key = mcp_support::create_key(&g.app, "read,admin").await;
+    let admin = Mcp::new(&g.app, "/admin/mcp").bearer(&key);
+    admin.call("import_provider_keys", json!({})).await;
+
+    let health = admin.call("get_provider_health", json!({})).await;
+    assert!(!health["isError"].as_bool().unwrap_or(false), "{health}");
+    let report = &health["structuredContent"];
+    assert_eq!(report["status"], "degraded", "{health}");
+    let openai: Vec<&Value> = report["providers"].as_array().unwrap().iter().filter(|p| p["name"] == "openai" || p["provider"] == "openai").collect();
+    assert!(!openai.is_empty() && openai.iter().all(|p| p["healthy"] == false), "{report}");
+    assert!(report["providers"].as_array().unwrap().iter().any(|p| p["healthy"] == true), "the mock provider is fine: {report}");
+    assert_no_secret("the report", &health.to_string());
+}

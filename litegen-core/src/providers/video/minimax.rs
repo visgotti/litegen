@@ -14,10 +14,25 @@ use crate::types::*;
 
 /// Vendor model ids served only by the V2 video API. Routing is by id so the
 /// v1 models' requests are untouched.
-/// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-11-03)
+/// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
 ///   Verbatim: "Currently available: `MiniMax-H3`, `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite`,
-///   `MiniMax-H3-Max`" — all four are carried (a new one needs its id here, or it is sent to v1).
-const V2_MODELS: &[&str] = &["MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-Max"];
+///   `MiniMax-H3-Max`, `MiniMax-H3-Max-Turbo`, `MiniMax-H3-MG`, `MiniMax-H3-NC`." — all seven
+///   are carried (a new one needs its id here, or it is sent to v1).
+const V2_MODELS: &[&str] = &[
+    "MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-Max", "MiniMax-H3-Max-Turbo", "MiniMax-H3-MG", "MiniMax-H3-NC",
+];
+
+/// The V2 models with no `adaptive` ratio, which a reference request that names
+/// none would ride on.
+/// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
+///   Verbatim: "`MiniMax-H3-Lite` and `MiniMax-H3-NC` do not support `adaptive` yet; specify a concrete ratio."
+const NO_ADAPTIVE_RATIO: &[&str] = &["MiniMax-H3-Lite", "MiniMax-H3-NC"];
+
+/// The one key of MiniMax's own `extra` object, on H3-Max and H3-Max-Turbo.
+/// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
+///   Verbatim: "Additional generation options for `MiniMax-H3-Max` and `MiniMax-H3-Max-Turbo`. Currently
+///   only `prompt_expansion_mode` is supported."
+const PROMPT_EXPANSION: &str = "prompt_expansion_mode";
 
 /// MiniMax (Hailuo) video generation provider.
 ///
@@ -118,9 +133,9 @@ impl MiniMaxVideoProvider {
     /// role. `resolution` and `duration` are required; `ratio` is required
     /// (and may not be `adaptive`) for text-only requests, ignored for
     /// first/last-frame requests and optional for reference requests, so the
-    /// catalog default is sent when the request is text-only, and for
-    /// MiniMax-H3-Lite, which "does not support `adaptive` yet".
-    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-11-09)
+    /// catalog default is sent when the request is text-only, and for the
+    /// models without `adaptive` ([`NO_ADAPTIVE_RATIO`]).
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
     ///   Verbatim: "required: - model - content - resolution - duration"
     ///   Verbatim: "Text-to-video (t2va, content contains only `text`)**: `ratio` is required and cannot be `adaptive`"
     async fn generate_v2(
@@ -170,26 +185,35 @@ impl MiniMaxVideoProvider {
         if let Some(r) = resolution {
             body["resolution"] = r;
         }
-        // Reference-to-video: "`ratio` is optional and defaults to `adaptive` …
-        // `MiniMax-H3-Lite` does not support `adaptive` yet; specify a concrete
-        // ratio" — so H3-Lite gets the catalog default too. On first/last-frame
-        // requests a ratio "does not error but is ignored and treated as
-        // `adaptive`".
-        // @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-11-09)
-        let needs_ratio = text_only || Self::resolve_model(&model.id) == "MiniMax-H3-Lite";
+        // Reference-to-video: "`ratio` is optional and defaults to `adaptive`",
+        // where the model has one. On first/last-frame requests a ratio "does
+        // not error but is ignored and treated as `adaptive`".
+        // @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
+        let needs_ratio = text_only || NO_ADAPTIVE_RATIO.contains(&Self::resolve_model(&model.id));
         let ratio = extras.aspect_ratio.clone().map(Value::String).or_else(|| {
             if needs_ratio { Self::param_default(model, "aspect_ratio") } else { None }
         });
         if let Some(r) = ratio {
             body["ratio"] = r;
         }
+        // PixelGenie L10: audio on or off: "`true` (default) outputs a video with
+        // audio; `false` outputs a silent video".
+        if let Some(audio) = extras.audio {
+            body["generate_audio"] = Value::Bool(audio);
+        }
         // `extra` adds the endpoint's own fields; it cannot replace one litegen
-        // sets (rule 11).
+        // sets (rule 11). `response_format` would flatten the answer the poll
+        // reads, and the expansion mode goes inside MiniMax's own `extra`.
         if let Some(obj) = body.as_object_mut() {
-            let owned = |k: &str| matches!(k, "model" | "content" | "duration" | "resolution" | "ratio");
+            let owned = |k: &str| {
+                matches!(k, "model" | "content" | "duration" | "resolution" | "ratio" | "generate_audio" | "response_format" | "extra" | PROMPT_EXPANSION)
+            };
             for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), owned) {
                 obj.insert(k.clone(), v.clone());
             }
+        }
+        if let Some(mode) = extras.extra.as_ref().and_then(|e| e.get(PROMPT_EXPANSION)).filter(|m| !m.is_null()) {
+            body["extra"] = json!({ PROMPT_EXPANSION: mode });
         }
 
         let builder = crate::providers::auth::apply(
@@ -398,19 +422,26 @@ impl VideoProvider for MiniMaxVideoProvider {
         let native = Self::resolve_model(&model.id);
         let url = format!("{}/video_generation", self.api_base());
 
-        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native), "prompt": base.prompt });
-        // S2V-01's request has no duration or resolution: "required: - model
-        // - subject_reference". Its catalog row was retired 2026-11-16 (MiniMax
-        // publishes no price for it), but MiniMax still serves it and ids pass
-        // through verbatim, so an operator's runtime row can still send it here.
-        // @see <https://platform.minimax.io/docs/api-reference/video-generation-s2v.md>
-        let takes_length = native != "S2V-01";
-        if takes_length && extras.duration_seconds > 0.0 {
-            let secs = extras.duration_seconds.round() as i64;
-            body["duration"] = Value::Number(secs.into());
+        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native) });
+        // Text-to-video requires a prompt (the validator asks for it); image-to-
+        // video ("required: - model - first_frame_image") and S2V-01 do not.
+        // @see <https://platform.minimax.io/docs/api-reference/video-generation-i2v.md> (2026-12-23)
+        if !base.prompt.trim().is_empty() {
+            body["prompt"] = Value::String(base.prompt.clone());
         }
-        if takes_length {
-            if let Some(res) = extras.resolution.as_deref() {
+        // S2V-01's request has no duration or resolution: "required: - model
+        // - subject_reference".
+        // @see <https://platform.minimax.io/docs/api-reference/video-generation-s2v.md> (2026-12-23)
+        if native != "S2V-01" {
+            if extras.duration_seconds > 0.0 {
+                let secs = extras.duration_seconds.round() as i64;
+                body["duration"] = Value::Number(secs.into());
+            }
+            // The row's own default when none is named (MiniMax's: "`768P`
+            // (default)", "Other models | `720P` (default)"), so the clip is
+            // the one it was priced as.
+            // @see <https://platform.minimax.io/docs/api-reference/video-generation-i2v.md> (2026-12-23)
+            if let Some(res) = extras.resolution.as_deref().or(model.string_default("resolution")) {
                 body["resolution"] = Value::String(res.to_string());
             }
         }
@@ -614,15 +645,6 @@ mod tests {
         r.get(id).expect("model").clone()
     }
 
-    /// S2V-01 left the catalog on 2026-11-16 (MiniMax publishes no price for
-    /// it), but its request shape stays for an operator's runtime row; its last
-    /// catalog row is kept as a test fixture.
-    fn retired_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let yaml = include_str!("../../../tests/fixtures/retired-models.yaml");
-        let r = crate::capabilities::CapabilityRegistry::from_yaml_strs(&[("retired-models.yaml", yaml)]).expect("load");
-        r.get(id).expect("model").clone()
-    }
-
     fn make_provider(api_base: &str) -> MiniMaxVideoProvider {
         let mut p = MiniMaxVideoProvider::new();
         let mut cfg = ProviderInstanceConfig { api_key: "mm-key".to_string(), api_base: Some(api_base.to_string()), ..Default::default() };
@@ -699,7 +721,7 @@ mod tests {
             .await;
 
         let provider = make_provider(&server.uri());
-        let schema = retired_schema("minimax/S2V-01");
+        let schema = ref_schema("minimax/S2V-01");
         let base = make_base("the same character waves", "minimax/S2V-01");
         let extras = VideoExtras { duration_seconds: 6.0, aspect_ratio: None, resolution: None, fps: None, extra: None, camera: None, audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None };
         let materialized = MaterializedRequest {
@@ -809,13 +831,20 @@ mod tests {
     }
 
     /// Reference-to-video: "`ratio` is optional and defaults to `adaptive` …
-    /// `MiniMax-H3-Lite` does not support `adaptive` yet; specify a concrete
-    /// ratio." So an H3-Lite reference request that names no ratio goes with the
-    /// row's default; MiniMax-H3's still sends none, so `adaptive` applies.
-    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-11-09)
+    /// `MiniMax-H3-Lite` and `MiniMax-H3-NC` do not support `adaptive` yet;
+    /// specify a concrete ratio." So a reference request to either that names
+    /// no ratio goes with the row's default; the others still send none, so
+    /// `adaptive` applies.
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
     #[tokio::test]
     async fn h3_lite_references_never_ride_on_the_adaptive_default() {
-        for (id, want) in [("minimax/MiniMax-H3-Lite", Some("16:9")), ("minimax/MiniMax-H3", None)] {
+        for (id, want) in [
+            ("minimax/MiniMax-H3-Lite", Some("16:9")),
+            ("minimax/MiniMax-H3-NC", Some("16:9")),
+            ("minimax/MiniMax-H3", None),
+            ("minimax/MiniMax-H3-MG", None),
+            ("minimax/MiniMax-H3-Max-Turbo", None),
+        ] {
             let server = MockServer::start().await;
             mount_v2_submit(&server, "h3-ref").await;
             let materialized = MaterializedRequest { refs: vec![url_ref("reference", "https://img.test/r.png")], cleanup: Cleanup::empty() };
@@ -1094,7 +1123,7 @@ mod tests {
             refs: vec![MaterializedRef { role: "subject".into(), form: MaterializedRefForm::Url("https://x/face.png".into()), time_s: None }],
             cleanup: Cleanup::empty(),
         };
-        make_provider(&server.uri()).generate(&retired_schema("minimax/S2V-01"), &make_base("x", "minimax/S2V-01"), &make_extras(), &refs).await.unwrap();
+        make_provider(&server.uri()).generate(&ref_schema("minimax/S2V-01"), &make_base("x", "minimax/S2V-01"), &make_extras(), &refs).await.unwrap();
         let body = submitted(&server).await;
         assert!(body.get("duration").is_none() && body.get("resolution").is_none(), "{body}");
     }
@@ -1211,5 +1240,132 @@ mod tests {
         let r = make_provider(&server.uri()).poll_status(&handle).await.unwrap();
         assert_eq!(r.status, GenerationStatus::Failed);
         assert!(r.error.as_deref().is_some_and(|e| e.contains("sensitive")), "{:?}", r.error);
+    }
+
+    // ─── H3 variants, generate_audio, the 01 series (model-drift, 2026-12-23) ─
+
+    /// "This video generation V2 endpoint" serves every H3 model ("Currently
+    /// available: `MiniMax-H3`, `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite`,
+    /// `MiniMax-H3-Max`, `MiniMax-H3-Max-Turbo`, `MiniMax-H3-MG`,
+    /// `MiniMax-H3-NC`"), and the v1 endpoint every other video row: each
+    /// catalog row goes to its own, by its own id.
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
+    #[tokio::test]
+    async fn every_video_row_goes_to_the_api_that_serves_it() {
+        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        dir.pop();
+        dir.push("models");
+        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).expect("load");
+        let mut v2 = Vec::new();
+        for m in catalog.for_provider("minimax").filter(|m| m.media_type == crate::capabilities::MediaType::Video) {
+            let native = m.id.trim_start_matches("minimax/");
+            assert_eq!(MiniMaxVideoProvider::is_v2(&m.id), native.starts_with("MiniMax-H3"), "{}", m.id);
+            if !MiniMaxVideoProvider::is_v2(&m.id) {
+                continue;
+            }
+            let server = MockServer::start().await;
+            mount_v2_submit(&server, "h3").await;
+            let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            make_v2_provider(&server).generate(m, &make_base("a lighthouse", &m.id), &default_extras(), &none).await.unwrap_or_else(|e| panic!("{}: {e:?}", m.id));
+            let body = sent_body(&server).await;
+            assert_eq!((body["model"].as_str(), body["resolution"].as_str()), (Some(native), Some("768P")), "{body}");
+            v2.push(native.to_string());
+        }
+        v2.sort();
+        assert_eq!(
+            v2,
+            ["MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-MG", "MiniMax-H3-Max", "MiniMax-H3-Max-Turbo", "MiniMax-H3-NC"]
+        );
+    }
+
+    /// "Use the optional `generate_audio` parameter to control whether the
+    /// video includes audio: `true` (default) outputs a video with audio;
+    /// `false` outputs a silent video." litegen's `audio` goes as it, and
+    /// nothing is sent when the caller names none.
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
+    #[tokio::test]
+    async fn audio_goes_as_minimaxs_generate_audio() {
+        let id = "minimax/MiniMax-H3";
+        for audio in [Some(false), Some(true), None] {
+            let server = MockServer::start().await;
+            mount_v2_submit(&server, "h3-audio").await;
+            let mut extras = default_extras();
+            extras.audio = audio;
+            extras.extra = Some(json!({ "generate_audio": true, "response_format": "flat" }));
+            let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            make_v2_provider(&server).generate(&ref_schema(id), &make_base("a paper boat", id), &extras, &none).await.unwrap();
+            let body = sent_body(&server).await;
+            assert_eq!(body["generate_audio"].as_bool(), audio, "{audio:?}: {body}");
+            assert!(body.get("audio").is_none(), "MiniMax's field is generate_audio: {body}");
+            assert!(body.get("response_format").is_none(), "the poll reads the nested task: {body}");
+        }
+    }
+
+    /// "Additional generation options for `MiniMax-H3-Max` and
+    /// `MiniMax-H3-Max-Turbo`. Currently only `prompt_expansion_mode` is
+    /// supported": the key goes inside MiniMax's own `extra` object.
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
+    #[tokio::test]
+    async fn prompt_expansion_mode_goes_inside_minimaxs_extra() {
+        for id in ["minimax/MiniMax-H3-Max", "minimax/MiniMax-H3-Max-Turbo"] {
+            let server = MockServer::start().await;
+            mount_v2_submit(&server, "h3-expand").await;
+            let mut extras = default_extras();
+            extras.extra = Some(json!({ "prompt_expansion_mode": "disabled" }));
+            let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            make_v2_provider(&server).generate(&ref_schema(id), &make_base("a paper boat", id), &extras, &none).await.unwrap();
+            let body = sent_body(&server).await;
+            assert_eq!(body["extra"], json!({ "prompt_expansion_mode": "disabled" }), "{id}: {body}");
+            assert!(body.get("prompt_expansion_mode").is_none(), "{id}: {body}");
+        }
+    }
+
+    /// The v1 pages document each model's default resolution ("`768P`
+    /// (default)", and "Other models | `720P` (default)"): a request that
+    /// names none sends the row's, so the clip is the one it was priced as.
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-t2v.md> (2026-12-23)
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-i2v.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_v1_clip_with_no_resolution_named_goes_at_the_rows_default() {
+        for (id, role, want) in [
+            ("minimax/MiniMax-Hailuo-02", None, "768P"),
+            ("minimax/MiniMax-Hailuo-2.3", None, "768P"),
+            ("minimax/MiniMax-Hailuo-2.3-Fast", Some("first_frame"), "768P"),
+            ("minimax/T2V-01", None, "720P"),
+            ("minimax/T2V-01-Director", None, "720P"),
+            ("minimax/I2V-01", Some("first_frame"), "720P"),
+        ] {
+            let server = MockServer::start().await;
+            accept(&server).await;
+            let mut extras = default_extras();
+            extras.duration_seconds = 6.0;
+            let refs = MaterializedRequest { refs: role.map(|r| url_ref(r, "https://img.test/a.png")).into_iter().collect(), cleanup: Cleanup::empty() };
+            make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &extras, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            let body = submitted(&server).await;
+            assert_eq!((body["resolution"].as_str(), body["duration"].as_i64()), (Some(want), Some(6)), "{id}: {body}");
+        }
+    }
+
+    /// The 01 series on the v1 endpoint, each by its own id: image-to-video
+    /// requires only "- model - first_frame_image", so a request without a
+    /// prompt sends none.
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-i2v.md> (2026-12-23)
+    #[tokio::test]
+    async fn the_01_series_goes_to_the_v1_api_with_only_what_each_takes() {
+        for id in ["minimax/I2V-01", "minimax/I2V-01-live", "minimax/I2V-01-Director"] {
+            let server = MockServer::start().await;
+            accept(&server).await;
+            let mut extras = default_extras();
+            extras.duration_seconds = 6.0;
+            extras.extra = Some(json!({ "prompt_optimizer": false }));
+            let refs = MaterializedRequest { refs: vec![url_ref("first_frame", "https://img.test/a.png")], cleanup: Cleanup::empty() };
+            make_provider(&server.uri()).generate(&ref_schema(id), &make_base("", id), &extras, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            assert_eq!(server.received_requests().await.unwrap()[0].url.path(), "/video_generation", "{id}");
+            assert_eq!(
+                submitted(&server).await,
+                json!({ "model": id.trim_start_matches("minimax/"), "first_frame_image": "https://img.test/a.png", "duration": 6, "resolution": "720P", "prompt_optimizer": false }),
+                "{id}"
+            );
+        }
     }
 }

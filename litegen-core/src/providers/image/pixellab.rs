@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
+use crate::proxy::materializer::{strip_data_prefix, MaterializedRef, MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::{
     ApiKeyPool, BaseGenerationRequest, GenerationOutput, HealthCheckResult, ImageExtras, ImageProvider, ProviderError,
@@ -13,14 +13,68 @@ use crate::providers::{
 };
 use crate::types::*;
 
-/// PixelLab v2: native pixel art (PixelGenie L16). `create-image-pixflux`
+/// The PixelLab operation a catalog id runs: each is its own endpoint, and
+/// answers in the same call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    /// `POST /create-image-pixflux`: 16–400 px a side.
+    Pixflux,
+    /// `POST /create-image-pixen`: sides divisible by 4, to 512x512 in area.
+    Pixen,
+    /// `POST /create-image-bitforge`: 16–200 px a side, in a reference's style.
+    Bitforge,
+    /// `POST /inpaint`: redraws the white of a mask, at the image's own size.
+    Inpaint,
+    /// `POST /remove-background`: a transparent PNG at the image's own size.
+    RemoveBackground,
+    /// `POST /image-to-pixelart`: redraws a picture as pixel art.
+    ImageToPixelart,
+}
+
+impl Operation {
+    fn of(model_id: &str) -> Option<Self> {
+        Some(match model_id {
+            "pixellab/pixflux" => Self::Pixflux,
+            "pixellab/pixen" => Self::Pixen,
+            "pixellab/bitforge" => Self::Bitforge,
+            "pixellab/inpaint" => Self::Inpaint,
+            "pixellab/remove-background" => Self::RemoveBackground,
+            "pixellab/image-to-pixelart" => Self::ImageToPixelart,
+            _ => return None,
+        })
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Pixflux => "create-image-pixflux",
+            Self::Pixen => "create-image-pixen",
+            Self::Bitforge => "create-image-bitforge",
+            Self::Inpaint => "inpaint",
+            Self::RemoveBackground => "remove-background",
+            Self::ImageToPixelart => "image-to-pixelart",
+        }
+    }
+}
+
+/// What litegen itself sends to PixelLab; `extra` cannot replace it.
+const OWNED_FIELDS: &[&str] = &[
+    "description", "negative_description", "image_size", "output_size", "image", "init_image", "style_image", "inpainting_image", "mask_image",
+    "color_image", "no_background", "seed", "text_guidance_scale",
+];
+
+/// The size a request asks for, `None` when it names none.
+fn asked_size(extras: &ImageExtras) -> Option<(u32, u32)> {
+    let (w, h) = extras.size.as_deref()?.split_once(['x', 'X'])?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// PixelLab v2: native pixel art (PixelGenie L16). Every operation carried
 /// answers at once with the image at native size; a forced palette goes as
 /// `color_image`, an image of the colours.
 ///
 /// @see <https://api.pixellab.ai/v2/llms.txt> — base URL, `Authorization: Bearer`, the endpoint list
-/// @see <https://api.pixellab.ai/v2/openapi.json> — `create-image-pixflux`: `description`, `image_size`
-///   (16–400 a side), `color_image` ("Forced color palette, image containing colors used for palette"),
-///   `no_background`, `seed`, `text_guidance_scale`; answers `{usage, image: {type, base64, format}}`
+/// @see <https://api.pixellab.ai/v2/openapi.json> (2026-12-23) — each endpoint's request; all answer
+///   `{usage, image: {type, base64, format}}`
 pub struct PixelLabProvider {
     config: Option<ProviderInstanceConfig>,
     key_pool: Option<ApiKeyPool>,
@@ -74,6 +128,88 @@ impl PixelLabProvider {
             .map_err(|e| ProviderError::InvalidRequest(format!("the palette could not be drawn: {e}")))?;
         Ok(json!({ "type": "base64", "base64": B64.encode(png), "format": "png" }))
     }
+
+    /// An image as PixelLab's `Base64Image`, and its size in pixels, which the
+    /// operations on an image ask for beside it.
+    fn image(r: &MaterializedRef) -> Result<(Value, (u32, u32)), ProviderError> {
+        let bytes = match &r.form {
+            MaterializedRefForm::Base64(b64) => B64.decode(strip_data_prefix(b64)).ok(),
+            MaterializedRefForm::MultipartField { bytes, .. } => Some(bytes.to_vec()),
+            MaterializedRefForm::Url(_) => None,
+        };
+        let unreadable = || ProviderError::InvalidRequest(format!("the {} image could not be read", r.role));
+        let bytes = bytes.ok_or_else(unreadable)?;
+        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|_| unreadable())?;
+        let format = reader.format().map_or("png", |f| f.extensions_str().first().copied().unwrap_or("png"));
+        let size = reader.into_dimensions().map_err(|_| unreadable())?;
+        let format = if format == "jpg" { "jpeg" } else { format };
+        Ok((json!({ "type": "base64", "base64": B64.encode(&bytes), "format": format }), size))
+    }
+
+    /// The request body of `operation`, over `extra`'s style hints: litegen's
+    /// own fields replace any `extra` names.
+    fn body(operation: Operation, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
+        let size = |(width, height): (u32, u32)| json!({ "width": width, "height": height });
+        let find = |role: &str| materialized.refs.iter().find(|r| r.role == role).map(Self::image).transpose();
+        let mut body = Value::Object(crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)).map(|(k, v)| (k.clone(), v.clone())).collect());
+        let init = find("init")?;
+        match operation {
+            Operation::Pixflux | Operation::Pixen | Operation::Bitforge => {
+                body["description"] = json!(base.prompt);
+                body["image_size"] = size(asked_size(extras).unwrap_or((64, 64)));
+                if let Some((image, _)) = init {
+                    body["init_image"] = image;
+                }
+                if let Some((image, _)) = find("style")? {
+                    body["style_image"] = image;
+                }
+            }
+            Operation::Inpaint => {
+                body["description"] = json!(base.prompt);
+                if let Some((image, own)) = init {
+                    body["inpainting_image"] = image;
+                    body["image_size"] = size(own);
+                }
+                if let Some((mask, _)) = find("mask")? {
+                    body["mask_image"] = mask;
+                }
+            }
+            Operation::RemoveBackground => {
+                if let Some((image, own)) = init {
+                    body["image"] = image;
+                    body["image_size"] = size(own);
+                }
+            }
+            Operation::ImageToPixelart => {
+                if let Some((image, (w, h))) = init {
+                    body["image"] = image;
+                    body["image_size"] = size((w, h));
+                    // "Recommended output sizes is 1/4 of the input size", "Keep
+                    // the same aspect ratio as the input image": that, within
+                    // the 16 to 256 px a side the row prices.
+                    let longest = (w.max(h) as f64 / 4.0).clamp(16.0, 256.0);
+                    let side = |px: u32| ((px as f64 / w.max(h) as f64 * longest).round() as u32).max(16);
+                    body["output_size"] = size(asked_size(extras).unwrap_or((side(w), side(h))));
+                }
+            }
+        }
+        if let Some(palette) = extras.palette.as_deref() {
+            body["color_image"] = Self::palette_image(palette)?;
+        }
+        if extras.background.as_deref() == Some("transparent") {
+            body["no_background"] = json!(true);
+        }
+        if let Some(np) = base.negative_prompt.as_deref() {
+            body["negative_description"] = json!(np);
+        }
+        if let Some(seed) = base.seed {
+            body["seed"] = json!(seed);
+        }
+        if let Some(g) = extras.guidance_scale {
+            body["text_guidance_scale"] = json!(g);
+        }
+        Ok(body)
+    }
 }
 
 impl Default for PixelLabProvider {
@@ -100,42 +236,45 @@ impl ImageProvider for PixelLabProvider {
         self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
     }
 
-    /// `POST /create-image-pixflux`: `extra`'s style hints first, then the
-    /// fields litegen owns, so `extra` cannot replace them.
+    /// What PixelLab can't make, refused before anything is quoted, reserved
+    /// or sent; `generate` asks it first. Pixen: "Must be square when either
+    /// side is below 32", and `no_background` "Up to 65,536 px of area …;
+    /// larger canvases are refused with it on." Inpaint redraws inside a mask.
+    /// @see <https://api.pixellab.ai/v2/openapi.json> (/create-image-pixen, /inpaint, 2026-12-23)
+    fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &ImageExtras, roles: &[&str]) -> Result<(), ProviderError> {
+        let refuse = |why: &str| Err(ProviderError::InvalidRequest(format!("'{}': {why}", model.id)));
+        match Operation::of(&model.id) {
+            Some(Operation::Pixen) => {
+                let (w, h) = asked_size(extras).unwrap_or((64, 64));
+                if w.min(h) < 32 && w != h {
+                    return refuse("an image with a side under 32 px must be square");
+                }
+                if extras.background.as_deref() == Some("transparent") && w as u64 * h as u64 > 65_536 {
+                    return refuse("a transparent image has at most 65536 pixels");
+                }
+            }
+            Some(Operation::Inpaint) if !roles.contains(&"mask") => return refuse("send a mask, or a region to edit"),
+            _ => {}
+        }
+        Ok(())
+    }
+
     async fn generate(
         &self,
         model: &ModelSchema,
         base: &BaseGenerationRequest,
         extras: &ImageExtras,
-        _materialized: &MaterializedRequest,
+        materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        if model.id != "pixellab/pixflux" {
+        let Some(operation) = Operation::of(&model.id) else {
             return Err(ProviderError::ModelNotSupported { model: model.id.clone(), provider: "pixellab".into() });
-        }
+        };
+        // The quote asked the same before anything was reserved.
+        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        self.preflight(model, base, extras, &roles)?;
         let creds = self.creds()?;
-        let (width, height) = extras
-            .size
-            .as_deref()
-            .and_then(|s| s.split_once('x'))
-            .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
-            .unwrap_or((64, 64));
-        // `extra` first; every field litegen sets below replaces it (rule 11).
-        let mut body = Value::Object(crate::providers::extra_fields(extras.extra.as_ref(), |_| false).map(|(k, v)| (k.clone(), v.clone())).collect());
-        body["description"] = json!(base.prompt);
-        body["image_size"] = json!({ "width": width, "height": height });
-        if let Some(palette) = extras.palette.as_deref() {
-            body["color_image"] = Self::palette_image(palette)?;
-        }
-        if extras.background.as_deref() == Some("transparent") {
-            body["no_background"] = json!(true);
-        }
-        if let Some(seed) = base.seed {
-            body["seed"] = json!(seed);
-        }
-        if let Some(g) = extras.guidance_scale {
-            body["text_guidance_scale"] = json!(g);
-        }
-        let url = format!("{}/create-image-pixflux", self.api_base());
+        let body = Self::body(operation, base, extras, materialized)?;
+        let url = format!("{}/{}", self.api_base(), operation.path());
         let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).json(&body))?;
         let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
             message: format!("PixelLab request failed: {e}"),
@@ -176,7 +315,8 @@ impl ImageProvider for PixelLabProvider {
             provider_error: Some(answer.clone()),
             retryable: false,
         })?;
-        let data = B64.decode(b64).map_err(|e| ProviderError::RequestFailed {
+        // The docs' own example answers a data URL ("data:image/png;base64,…").
+        let data = B64.decode(strip_data_prefix(b64)).map_err(|e| ProviderError::RequestFailed {
             message: format!("PixelLab image is not base64: {e}"),
             status_code: None,
             provider_error: None,
@@ -289,5 +429,139 @@ mod tests {
             .unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { status_code: Some(422), retryable: false, .. }), "{err:?}");
         assert!(err.to_string().contains("at most 400"), "{err}");
+    }
+
+    // ─── Pixen, Bitforge and the operations on an image, 2026-12-23 ─────────
+    // @see <https://api.pixellab.ai/v2/openapi.json> (2026-12-23)
+
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::RgbaImage::new(w, h).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+        out
+    }
+
+    /// An image of each role, `w` by `h`, as the base64 rows hand it over.
+    fn images(roles: &[&str], w: u32, h: u32) -> MaterializedRequest {
+        MaterializedRequest {
+            refs: roles.iter().map(|role| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Base64(B64.encode(png(w, h))), time_s: None }).collect(),
+            cleanup: Cleanup::empty(),
+        }
+    }
+
+    fn plain() -> ImageExtras {
+        ImageExtras { palette: None, size: None, guidance_scale: None, extra: None, background: None, ..extras() }
+    }
+
+    fn request(id: &str, prompt: &str) -> BaseGenerationRequest {
+        serde_json::from_value(json!({ "model": id, "prompt": prompt })).unwrap()
+    }
+
+    /// A PixelLab that answers every call with one image, as its docs show it:
+    /// a data URL.
+    async fn answering() -> MockServer {
+        let server = MockServer::start().await;
+        let data_url = format!("data:image/png;base64,{}", B64.encode(b"PIXELS"));
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "usage": { "type": "usd", "usd": 0.007 }, "image": { "type": "base64", "base64": data_url } })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// Every operation is its own endpoint and sends its own fields: the size
+    /// asked for (64x64 when none is), or the image's own for the operations
+    /// on one, and each image as a `Base64Image`. The answer's `base64` is
+    /// read with or without a data URL's prefix.
+    #[tokio::test]
+    async fn each_operation_sends_its_own_fields_to_its_own_endpoint() {
+        let server = answering().await;
+        let p = provider(&server.uri());
+        let sized = |size: &str| ImageExtras { size: Some(size.into()), ..plain() };
+        let b64 = |w, h| json!({ "type": "base64", "base64": B64.encode(png(w, h)), "format": "png" });
+        let wh = |w: u32, h: u32| json!({ "width": w, "height": h });
+        let cases: Vec<(&str, ImageExtras, MaterializedRequest, Value)> = vec![
+            (
+                "pixen",
+                ImageExtras { background: Some("transparent".into()), extra: Some(json!({ "detail": "low detail", "description": "other" })), ..sized("256x128") },
+                images(&[], 1, 1),
+                json!({ "description": "a knight", "image_size": wh(256, 128), "no_background": true, "detail": "low detail" }),
+            ),
+            (
+                "bitforge",
+                ImageExtras { extra: Some(json!({ "style_strength": 50 })), ..plain() },
+                images(&["init", "style"], 32, 32),
+                json!({ "description": "a knight", "image_size": wh(64, 64), "init_image": b64(32, 32), "style_image": b64(32, 32), "style_strength": 50 }),
+            ),
+            ("pixflux", sized("32x64"), images(&["init"], 32, 64), json!({ "description": "a knight", "image_size": wh(32, 64), "init_image": b64(32, 64) })),
+            (
+                "inpaint",
+                ImageExtras { guidance_scale: Some(4.0), ..plain() },
+                images(&["mask", "init"], 48, 40),
+                json!({ "description": "a knight", "image_size": wh(48, 40), "inpainting_image": b64(48, 40), "mask_image": b64(48, 40), "text_guidance_scale": 4.0 }),
+            ),
+            (
+                "remove-background",
+                ImageExtras { extra: Some(json!({ "text": "the knight" })), ..plain() },
+                images(&["init"], 48, 40),
+                json!({ "text": "the knight", "image": b64(48, 40), "image_size": wh(48, 40) }),
+            ),
+            ("image-to-pixelart", sized("64x64"), images(&["init"], 256, 256), json!({ "image": b64(256, 256), "image_size": wh(256, 256), "output_size": wh(64, 64) })),
+            // "Recommended output sizes is 1/4 of the input size", same shape.
+            (
+                "image-to-pixelart",
+                ImageExtras { extra: Some(json!({ "fixer": true, "init_image_strength": 200 })), ..plain() },
+                images(&["init"], 512, 256),
+                json!({ "image": b64(512, 256), "image_size": wh(512, 256), "output_size": wh(128, 64), "fixer": true, "init_image_strength": 200 }),
+            ),
+        ];
+        for (op, extras, refs, want) in cases {
+            let id = format!("pixellab/{op}");
+            let out = p.generate(&ref_schema(&id), &request(&id, "a knight"), &extras, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            assert_eq!((out.data.as_slice(), out.metadata.get("vendor_usd")), (&b"PIXELS"[..], Some(&json!(0.007))), "{id}");
+            let sent = server.received_requests().await.unwrap().pop().unwrap();
+            let path = match op {
+                "pixen" | "bitforge" | "pixflux" => format!("/create-image-{op}"),
+                op => format!("/{op}"),
+            };
+            assert_eq!(sent.url.path(), path, "{id}");
+            assert_eq!(serde_json::from_slice::<Value>(&sent.body).unwrap(), want, "{id}");
+        }
+    }
+
+    /// Pixen "Must be square when either side is below 32", and with
+    /// `no_background` "larger canvases [than 65,536 px] are refused"; an
+    /// inpaint needs its mask: each refused before any call.
+    #[tokio::test]
+    async fn what_pixellab_cannot_make_is_refused_before_any_call() {
+        let server = answering().await;
+        let p = provider(&server.uri());
+        let transparent = |size: &str| ImageExtras { size: Some(size.into()), background: Some("transparent".into()), ..plain() };
+        for (id, extras, refs) in [
+            ("pixellab/pixen", ImageExtras { size: Some("16x32".into()), ..plain() }, images(&[], 1, 1)),
+            ("pixellab/pixen", transparent("512x256"), images(&[], 1, 1)),
+            ("pixellab/inpaint", plain(), images(&["init"], 32, 32)),
+        ] {
+            let err = p.generate(&ref_schema(id), &request(id, "x"), &extras, &refs).await.unwrap_err();
+            assert!(matches!(err, ProviderError::InvalidRequest(_)), "{id}: {err:?}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing sent");
+        for size in ["256x256", "512x128"] {
+            let id = "pixellab/pixen";
+            p.generate(&ref_schema(id), &request(id, "x"), &transparent(size), &images(&[], 1, 1)).await.unwrap_or_else(|e| panic!("{size}: {e:?}"));
+        }
+    }
+
+    /// An id with no endpoint is refused, and every catalog row has one.
+    #[test]
+    fn every_catalog_row_has_its_own_endpoint() {
+        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        dir.pop();
+        dir.push("models");
+        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let mut ids: Vec<&str> = catalog.for_provider("pixellab").map(|m| m.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["pixellab/bitforge", "pixellab/image-to-pixelart", "pixellab/inpaint", "pixellab/pixen", "pixellab/pixflux", "pixellab/remove-background"]);
     }
 }

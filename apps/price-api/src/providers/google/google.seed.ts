@@ -34,4 +34,16 @@ export const seed: SeedModel[] = [
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0336 }],
   },
+  {
+    id: "google/gemini-nano-banana-3",
+    displayName: "Gemini Nano Banana 3",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0336 }],
+  },
+  {
+    id: "google/gemini-nano-banana-3-upscale",
+    displayName: "Gemini Nano Banana 3 Upscale",
+    mediaType: MediaType.IMAGE,
+    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.05208 }],
+  },
 ];

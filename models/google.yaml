@@ -1,37 +1,152 @@
 models:
   # Imagen 3 (imagen-3.0-generate-002) was shut down 2025-11-10 and Imagen 4
   # (imagen-4.0-*-001) on 2026-08-17; the deprecations table names
-  # gemini-nano-banana-2.1 as every Imagen model's replacement, and the image
-  # guide says "Imagen is shut down and no longer available through the
-  # Gemini API." (2026-11-09)
+  # gemini-nano-banana-3 as every Imagen model's replacement, and the image
+  # guide says "Imagen models are shut down." (2026-12-23)
   # @see https://aistudio.google.com/docs/deprecations
-  # @see https://aistudio.google.com/docs/image-generation
+  # @see https://aistudio.google.com/docs/image-generation?generate-content=true
   #
-  # Nano Banana (generateContent) typings, re-verified 2026-11-09 on the
+  # Nano Banana (generateContent) typings, re-verified 2026-12-23 on the
   # generateContent variant of Google's image guide (`?generate-content=true`;
-  # the plain page now documents the Interactions API):
+  # the plain page documents the Interactions API):
   # - aspect ratios: the per-model tables under "Aspect ratios and image size"
   #   @see https://aistudio.google.com/docs/image-generation?generate-content=true#aspect-ratios-and-image-size
   # - reference images: "Nano Banana models allow you to mix up to 14 reference images"
   #   @see https://aistudio.google.com/docs/image-generation?generate-content=true#use-14-images
   # - personGeneration is not allowlisted: the Developer API's ImageConfig has
-  #   only aspectRatio + imageSize, and python-genai rejects person_generation
-  #   "in Gemini Developer API mode" (it is a Gemini Enterprise/Vertex field).
-  #   @see https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta (schemas.ImageConfig)
+  #   aspectRatio, imageSize and, for Nano Banana 3 alone, background and task;
+  #   python-genai rejects person_generation "in Gemini Developer API mode" (it
+  #   is a Gemini Enterprise/Vertex field).
+  #   @see https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta (schemas.ImageConfig, 2026-12-23)
+  #   @see https://raw.githubusercontent.com/googleapis/python-genai/main/google/genai/models.py (2026-12-23)
+
+  # Gemini Nano Banana 3 (GA 2026-12-08, paid tier only): the generateContent
+  # body its siblings take, plus three fields "Available only on Gemini Nano
+  # Banana 3", all on the v1beta API this adapter calls:
+  # - `imageConfig.background`: this row's `background`.
+  # - `imageMetadata.referenceType` on an image part: a mask, which "restricts
+  #   edits to the white region of a binary PNG mask while keeping unmasked black
+  #   pixels preserved".
+  # - `imageConfig.task`: `UPSCALE` is a row of its own, below; `SVG_LAYERING`
+  #   (an SVG beside its PNG, its text tokens billed as used) is not carried.
+  # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
+  # @see https://aistudio.google.com/docs/changelog (2026-12-23)
+  - id: google/gemini-nano-banana-3
+    provider: google
+    media_type: image
+    display_name: Gemini Nano Banana 3
+    docs_url: https://aistudio.google.com/docs/image-generation?generate-content=true
+    description: Google's image generation and editing model. Text-to-image and editing with up
+      to 14 images, transparent backgrounds, and edits kept inside a mask.
+    # Standard tier: "$30.00 (images)" per 1M output tokens, "Equivalent to
+    # $0.0336 per 1K image, $0.0504 per 2K image, $0.113 per 4K image, and
+    # $0.3402 per 8K image": the default request is 1K. Thinking (default
+    # medium) and input tokens are billed apart and not modelled.
+    # @see https://aistudio.google.com/docs/pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.0336
+      variable_pricing:
+        - { when: { resolution: "2K" }, usd: 0.0504 }
+        - { when: { resolution: "4K" }, usd: 0.113 }
+    capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
+    # No character limit: Google limits a request's tokens ("Input token limit",
+    # 131,072), images included.
+    # @see https://aistudio.google.com/docs/models/gemini-nano-banana-3 (2026-12-23)
+    prompt: { required: true }
+    # "Constrain edits to white regions of a binary PNG mask while keeping
+    # unmasked pixels unchanged", but an opaque image comes back a JPEG, so
+    # similar rather than exact.
+    # @see https://aistudio.google.com/docs/changelog (2026-12-23)
+    preserves_unmasked: similar
+    params:
+      aspect_ratio:
+        kind: aspect_ratio
+        # "Nano Banana 3" table: the 14 ratios of 2.1 and 3.1 Flash Image.
+        allowed: ["1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9","21:9","1:4","4:1","1:8","8:1"]
+      # Sent as imageConfig.imageSize. 8K is left out: such outputs "require
+      # additional upsampling time, configure a client timeout of 300 seconds or
+      # higher", and litegen gives a vendor call 120 s by default. No 0.5K:
+      # "(not supported on Gemini Nano Banana 3 or Gemini Nano Banana 2.1)".
+      # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
+      resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
+      # Sent as `TRANSPARENT` or `OPAQUE`. Asked for neither, Google "Chooses
+      # transparent or opaque from the prompt and input alpha channel". The
+      # output type follows it, PNG or JPEG: no generateContent sample names one,
+      # so this row offers no output_format.
+      # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
+      background: { kind: string, enum_values: [transparent, opaque] }
+      # 3D doc §4: "A mask-only vendor receives the box drawn as a mask".
+      region: { kind: region, input: mask, label: Region, description: "The rectangle to edit, sent drawn as the mask." }
+    # "Up to 14 reference images". With a mask, the first `init` is the image it
+    # edits (sent as `BASE_IMAGE`) and the others are references. "White pixels
+    # (> 127) are editable; black pixels (<= 127) remain preserved." Google also
+    # refuses a base image outside "512x512 and the 2K patch budget, with at most
+    # an 8:1 aspect ratio", which only its bytes show, so that stays Google's 400.
+    # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
+    ref_inputs:
+      max_total: 14
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: false, min_count: 0, max_count: 14 }
+        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
+    extra_allowlist: []
+    tags: [text-to-image, image-to-image, inpainting]
+
+  # Nano Banana 3's direct upsampling: the same model with `imageConfig.task:
+  # UPSCALE`, which "Upscales the input images to `image_size` without changing
+  # their content". "Image-only input (1 to 14 images, no text prompt)", one image
+  # back for each, so this row takes one; a prompt or an aspect ratio "returns a
+  # `400 INVALID_ARGUMENT` error". Google also refuses, by the image's bytes, a
+  # side outside "16 px to 16,384 px" and a ratio past "`1:8` and `8:1`".
+  # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
+  # @see https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta (ImageConfig.task, 2026-12-23)
+  - id: google/gemini-nano-banana-3-upscale
+    provider: google
+    media_type: image
+    display_name: Gemini Nano Banana 3 Upscale
+    docs_url: https://aistudio.google.com/docs/image-generation?generate-content=true#direct-upsampling
+    description: "Upscales an image to 2K with Gemini Nano Banana 3, keeping its composition and shape."
+    # "$0.0504 per 2K image", plus "Each upsampled input image consumes `1,120`
+    # input image tokens" at "$1.50 (text/image/video)" per 1M = $0.00168. An
+    # image too small to reach 2K costs less at Google, whose "Output billing uses
+    # the actual decoded output resolution tier, capped at the requested tier".
+    # @see https://aistudio.google.com/docs/pricing (2026-12-23)
+    # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
+    pricing: { base_cost_usd: 0.05208 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params:
+      # Google's tiers are `2K`, `4K` and `8K`; "When you omit `imageSize`, the API
+      # defaults to" `2K`. 4K and 8K are left out: "Configure a client timeout of
+      # 300 seconds or higher for `4K` and `8K` upsampling", and litegen gives a
+      # vendor call 120 s by default.
+      # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
+      resolution: { kind: string, enum_values: ["2K"], default: "2K" }
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: base64 }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+    extra_allowlist: []
+    tags: [image-to-image, upscale]
+
   - id: google/gemini-3.1-flash-image
     provider: google
     media_type: image
     display_name: Gemini 3.1 Flash Image (Nano Banana 2)
     docs_url: https://aistudio.google.com/docs/image-generation?generate-content=true
-    # Deprecated 2026-10-06 with no shutdown date; Google's successor is
-    # gemini-nano-banana-2.1. @see https://aistudio.google.com/docs/deprecations (2026-11-09)
     description: "Nano Banana 2 (GA 2026-05-28). Deprecated 2026-10-06, no shutdown date announced;
-      Google's successor is gemini-nano-banana-2.1."
+      Google's successor is gemini-nano-banana-3."
     # "The `gemini-3.1-flash-image` model is deprecated (no shutdown date
-    # announced). Migrate to `gemini-nano-banana-2.1`." (changelog, Oct 6)
-    # @see https://aistudio.google.com/docs/changelog (2026-11-09)
+    # announced)." (changelog, Oct 6). Its replacement was 2.1 then; the
+    # deprecations table now reads "| `gemini-3.1-flash-image` | May 28, 2026 |
+    # No shutdown date announced | `gemini-nano-banana-3` |".
+    # @see https://aistudio.google.com/docs/changelog (2026-12-23)
+    # @see https://aistudio.google.com/docs/deprecations (2026-12-23)
     deprecated_at: 2026-10-06
-    replaced_by: google/gemini-nano-banana-2.1
+    replaced_by: google/gemini-nano-banana-3
     # Standard tier: $60 per 1M image output tokens, "Equivalent to $0.045 per
     # 0.5K image … $0.067 per 1K image, $0.101 per 2K image, and $0.151 per 4K
     # image" (747, 1120, 1680 and 2520 tokens); the default request is 1K.
@@ -54,7 +169,7 @@ models:
       # imageConfig.imageSize (litegen's 0.5K is Google's 512).
       # @see https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta (ImageConfig, 2026-11-03)
       # 3.1 Flash Image "adds the smaller 512px (0.5K) resolution".
-      # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-11-09)
+      # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
       resolution: { kind: string, enum_values: ["0.5K", "1K", "2K", "4K"], default: "1K" }
     ref_inputs:
       max_total: 14   # up to 10 object + 4 character references
@@ -65,18 +180,20 @@ models:
     extra_allowlist: []
     tags: [text-to-image, image-to-image]
 
-  # Google's successor to gemini-3.1-flash-image (GA 2026-10-06): the same
+  # An update to gemini-3.1-flash-image (GA 2026-10-06): the same
   # generateContent body, imageConfig.{aspectRatio, imageSize}; 14 aspect
-  # ratios; imageSize 1K (default), 2K or 4K — "512 (0.5K) … not supported
-  # on Gemini Nano Banana 2.1"; "character consistency for up to 4
-  # characters and object fidelity for up to 10 objects".
-  # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-11-09)
-  # @see https://aistudio.google.com/docs/models/gemini-nano-banana-2.1 (2026-11-09)
+  # ratios; imageSize 1K (default), 2K or 4K — "512px (0.5K) resolution (not
+  # supported on Gemini Nano Banana 3 or Gemini Nano Banana 2.1)"; "character
+  # consistency for up to 4 characters and object fidelity for up to 10 objects".
+  # It "remains available with no announced shutdown date" beside Nano Banana 3.
+  # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
+  # @see https://aistudio.google.com/docs/models/gemini-nano-banana-2.1 (2026-12-23)
+  # @see https://aistudio.google.com/docs/changelog (2026-12-23)
   - id: google/gemini-nano-banana-2.1
     provider: google
     media_type: image
     display_name: Gemini Nano Banana 2.1
-    description: Google's successor to Nano Banana 2 (gemini-3.1-flash-image), GA 2026-10-06.
+    description: Google's update to Nano Banana 2 (gemini-3.1-flash-image), GA 2026-10-06.
     docs_url: https://aistudio.google.com/docs/image-generation?generate-content=true
     # "Equivalent to $0.0336 per 1K image, $0.0504 per 2K image, and $0.113
     # per 4K image": the default request is 1K. Thinking (default medium) is
@@ -97,7 +214,7 @@ models:
       # specified, the model will use default value `1K`", sent as
       # imageConfig.imageSize (litegen's 0.5K is Google's 512).
       # @see https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta (ImageConfig, 2026-11-03)
-      # Not 512: "(not supported on Gemini Nano Banana 2.1)".
+      # Not 512 (see above).
       resolution: { kind: string, enum_values: ["1K", "2K", "4K"], default: "1K" }
     ref_inputs:
       max_total: 14   # up to 10 object + 4 character references
@@ -125,18 +242,16 @@ models:
     params:
       aspect_ratio:
         kind: aspect_ratio
-        # The same 14 ratios as 3.1 Flash. The guide's "Aspect ratios and
-        # image size" tabs no longer include a Flash Lite table (2026-11-09:
-        # Nano Banana 2.1, 3.1 Flash Image, 3.1 Pro Image, Gemini 2.5 Flash
-        # Image); the model card says "Supports a discrete set of 14 aspect
-        # ratios" and lists ten of them, and the discovery doc's
+        # The same 14 ratios as 3.1 Flash. The image guide's ratio tables have
+        # none for Flash Lite; the model card says "Supports a discrete set of 14
+        # aspect ratios" and lists ten of them, and the discovery doc's
         # ImageConfig.aspectRatio lists all 14 without a per-model scope.
-        # @see https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image (2026-11-09)
+        # @see https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image (2026-12-23)
         allowed: ["1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9","21:9","1:4","4:1","1:8","8:1"]
     # "Nano Banana models allow you to mix up to 14 reference images" (Flash
-    # Lite is Nano Banana 2 Lite); the per-model breakdown beside it no longer
-    # lists Flash Lite (it had said "up to 14 objects").
-    # @see https://aistudio.google.com/docs/image-generation?generate-content=true#use-14-images (2026-11-09)
+    # Lite is Nano Banana 2 Lite); the per-model breakdown beside it doesn't list
+    # Flash Lite, "Not optimized for multiple reference inputs".
+    # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
     ref_inputs:
       max_total: 14
       default_role: init
@@ -179,6 +294,7 @@ models:
     # "Maximum images per prompt: 3" (Google's model page); "works best with
     # up to 3 images as input" (the Gemini API image page).
     # @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/2-5-flash-image (2026-11-03)
+    # @see https://aistudio.google.com/docs/image-generation?generate-content=true (2026-12-23)
     ref_inputs:
       max_total: 3
       default_role: init
@@ -232,4 +348,9 @@ models:
   # gemini-omni-1.2-flash (Interactions API) as their replacement; the GA
   # veo-3.1-generate-001 / -fast-generate-001 live on Agent Platform, which
   # this adapter does not call. Veo 2.0 and 3.0 were shut down 2026-06-30.
-  # @see https://aistudio.google.com/docs/deprecations (2026-11-09)
+  # Omni is not carried: its guide documents one call that answers when the video
+  # is done, past litegen's 120 s vendor timeout, and background execution, which
+  # would make it a submit and a poll, is not documented for it.
+  # @see https://aistudio.google.com/docs/deprecations (2026-12-23)
+  # @see https://aistudio.google.com/docs/omni (2026-12-23)
+  # @see https://aistudio.google.com/docs/background-execution (2026-12-23)

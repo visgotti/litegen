@@ -13,6 +13,7 @@ black-forest-labs/flux-2-max
 black-forest-labs/flux-2-pro
 black-forest-labs/flux-3
 black-forest-labs/flux-3-image
+black-forest-labs/flux-3.1-image
 black-forest-labs/flux-canny-dev
 black-forest-labs/flux-canny-pro
 black-forest-labs/flux-depth-dev
@@ -32,3 +33,4 @@ black-forest-labs/flux-redux-schnell
 black-forest-labs/flux-schnell
 black-forest-labs/flux-schnell-lora
 black-forest-labs/flux-video-upscale
+black-forest-labs/flux-video-upscale-v2

@@ -16,8 +16,8 @@
 
 # field notes
 - `prompt`: Maximum length: 2500 characters.
-- `settings.resolution`: 720p: Output video with a resolution of 720P.
-- `settings.resolution`: 1080p: Output video with a resolution of 1080P.
+- `settings.resolution`: 720p: Output video with a resolution of 720p.
+- `settings.resolution`: 1080p: Output video with a resolution of 1080p.
 - `options.callback_url`: See [Callback Protocol](https://kling.ai/document-api/api/get-started/callbacks) for the message schema.
 - `options.external_task_id`: Users can provide a Custom task ID, which does not overwrite the system-generated task ID. It can be used to query task status.
 - `options.external_task_id`: Please note that the Custom task ID must be unique within a single user account.

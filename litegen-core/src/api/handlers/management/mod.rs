@@ -270,6 +270,7 @@ pub fn routes(state: Arc<AppState>) -> axum::Router<Arc<AppState>> {
             get(admin::get_model).put(admin::replace_model).patch(admin::patch_model).delete(admin::delete_model),
         )
         .route("/v1/admin/providers", get(admin::list_providers))
+        .route("/v1/admin/providers/import-keys", post(admin::import_provider_keys))
         .route(
             "/v1/admin/providers/{name}",
             get(admin::get_provider).put(admin::put_provider).patch(admin::patch_provider).delete(admin::delete_provider),

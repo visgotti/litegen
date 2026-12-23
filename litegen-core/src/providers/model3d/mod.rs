@@ -23,6 +23,33 @@
 //! | `texture`          | —                               | —             | `textured_mesh`    | accepted        |
 //! | `target_polycount`, `topology`, `symmetry`, `rig` | — | —          | —                  | accepted        |
 //!
+//! The mesh models added on 2026-12-23 (18 more on fal, six on Meshy's API v2,
+//! four on Tripo's v3) are tabled the same way in that document, under "Mesh
+//! models"; the ten texture models under "Texture, remesh, segment".
+//!
+//! Runway's resold mesh models (`runway/…`), one GLB a job each:
+//!
+//! | litegen            | `trellis_2`      | `tripo3d_h3_1`, `tripo3d_h3_5`          | `hunyuan_3d_3_1_pro`                    |
+//! |--------------------|------------------|-----------------------------------------|-----------------------------------------|
+//! | `prompt`           | —                | `promptText` (text-to-mesh)             | `promptText` (text-to-mesh)             |
+//! | `init`, `view-*`   | `imageUri` (one) | `referenceImages[]`, sides in `type` (≤ 4) | `referenceImages[]`, sides in `type` (≤ 8) |
+//! | `texture`, `pbr`   | —                | `texture`, `pbr`                        | `generateType`, `enablePbr`             |
+//! | `target_polycount` | —                | `faceLimit`                             | `faceCount`                             |
+//! | `seed`             | `seed`           | `modelSeed`                             | —                                       |
+//!
+//! Tencent's own on TokenHub (`tokenhub/…`), a GLB from every job:
+//!
+//! | litegen              | `hy-3d-3.6`, `hy-3d-3.6-flash`                        | `hy-3d-polygen-image-3.0`, `hy-3d-polygen-flash-image-3.0` |
+//! |----------------------|-------------------------------------------------------|-------------------------------------------------------------|
+//! | `prompt`             | `prompt` (without images)                             | —                                                           |
+//! | `init`               | `image_url`, or `image_base64` for an upload          | `image_url`                                                 |
+//! | `view-*`             | `multi_view_images[]`, sides in `view_type`; 3.6's front is `image_url` | —                                         |
+//! | `texture`, `pbr`     | `generate_type` = `Normal` \| `Geometry`, `enable_pbr` | —                                                           |
+//! | `texture_resolution` | `tex_res`                                             | —                                                           |
+//! | `target_polycount`   | `face_count`                                          | `num_of_faces`                                              |
+//! | `topology`           | —                                                     | `polygon_type`                                              |
+//! | `output_formats`     | glb, plus one of Tencent's own in `result_format`     | glb, fbx and obj from every job                             |
+//!
 //! Operations take a mesh instead of a prompt (3D doc §3A, §3B):
 //!
 //! | litegen          | `tripo/rig`                            | `fal/meshy-rig`                     | `mock/rig-3d`    |
@@ -36,11 +63,11 @@
 //!
 //! | litegen          | `tripo/animate`                        | `meshy/rig`, `meshy/animate`        | `mock/animate-3d` |
 //! |------------------|----------------------------------------|-------------------------------------|-------------------|
-//! | `source_model`   | `input` = its rig's task id only       | rig: `model_url` (`data:`) or `input_task_id`; animate: `rig_task_id` only | rigged glb |
+//! | `source_model`   | `input` = its rig's task id only       | rig: `input_task_id` or `model_url` (`data:`); animate: `rig_task_id` only | rigged glb |
 //! | `animations`     | `animations` (preset ids, ≤ 5)          | `action_ids` (library ids, ≤ 10, no repeats) | one clip per entry |
 //! | `in_place`       | `animate_in_place` when every clip asks | — (litegen holds the clip)          | natively when every clip asks |
 //! | `fps`            | — (litegen keys the clips)              | `post_process: change_fps` (24/25/30/60, fbx) | keys at `fps` |
-//! | `skeleton`, `height_m` | —                                | rig: `animation_type`, `height_meters` | —           |
+//! | `skeleton`, `height_m` | —                                | rig: `animation_type` (a biped on `skeleton_template: meshyrig`), `height_meters` | — |
 //!
 //! `output_formats` is the one param that is a promise rather than a hint:
 //! adapters ask the vendor for ONE container, and litegen derives the rest
@@ -76,4 +103,34 @@ pub mod glb;
 pub mod humanoid;
 pub mod meshy;
 pub mod mock;
+pub mod runway;
+pub mod tokenhub;
 pub mod tripo;
+
+use crate::capabilities::{ModelSchema, ParamSpec};
+
+/// A bool param as the request sent it, or else the row's declared default:
+/// what a request that leaves it out is quoted at, so what the vendor is asked
+/// for in its place (E10), never a default the vendor picks for itself.
+pub(crate) fn bool_or_default(model: &ModelSchema, param: &str, sent: Option<bool>) -> Option<bool> {
+    sent.or(match model.params.get(param) {
+        Some(ParamSpec::Bool(s)) => s.default,
+        _ => None,
+    })
+}
+
+/// [`bool_or_default`] for a whole-number param.
+pub(crate) fn int_or_default(model: &ModelSchema, param: &str, sent: Option<u32>) -> Option<u32> {
+    sent.or(match model.params.get(param) {
+        Some(ParamSpec::Int(s)) => s.default.and_then(|d| u32::try_from(d).ok()),
+        _ => None,
+    })
+}
+
+/// [`bool_or_default`] for a decimal param.
+pub(crate) fn float_or_default(model: &ModelSchema, param: &str, sent: Option<f64>) -> Option<f64> {
+    sent.or(match model.params.get(param) {
+        Some(ParamSpec::Float(s)) => s.default,
+        _ => None,
+    })
+}

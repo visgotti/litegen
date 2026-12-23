@@ -1,26 +1,40 @@
-# Models
-| Model | Input | Generation Range | Resolution |
-| --- | --- | --- | --- |
-| Kling 4.0 | Text, Image, Video | 3~30s | 720P, 1080P, 4K |
-| Kling 4.0 Flash | Text, Image, Video | 3~20s | 720P |
-| Kling 3.0 Turbo | Text, Image | 3~15s | 720P, 1080P |
-| Kling 3.0 | Text, Image, Video | 3~15s | 720P, 1080P, 4K |
-| Kling 3.0 Omni | Text, Image, Video | 3~15s | 720P, 1080P, 4K |
-| Kling O1 | Text, Image, Video | 3~10s | 720P, 1080P |
-| Kling 2.6 | Text, Image, Video | 5s, 10s | 720P, 1080P |
-| Kling 2.5 Turbo | Text, Image | 5s, 10s | 720P, 1080P |
+# Model Information
+| Model | Model ID | Input Type | Duration | Resolution | Dynamic Range | Aspect Ratio |
+| --- | --- | --- | --- | --- | --- | --- |
+| Kling 4.5 Preview | kling-4.5-preview | Text, Image | 3~45s | 480p, 1080p (480p draft videos can be used to generate final videos.) | SDR | 21:9, 16:9, 1:1, 9:16, 4:3, 3:4, adaptive |
+| Kling 4.0 | kling-4.0 | Text, Image, Video | 3~30s | 720p, 1080p, 4K | SDR, 10-bit HDR (HDR Only at 1080p & 4K) | 21:9, 16:9, 1:1, 9:16, 4:3, 3:4, adaptive |
+| Kling 4.0 Flash | kling-4.0-flash | Text, Image, Video | 3~20s | 720p | SDR | 21:9, 16:9, 1:1, 9:16, 4:3, 3:4, adaptive |
+| Kling 3.0 Turbo | kling-3.0-turbo | Text, Image | 3~15s | 720p, 1080p | SDR | 16:9, 1:1, 9:16 |
+| Kling 3.0 | kling-v3 | Text, Image, Video | 3~15s | 720p, 1080p, 4K | SDR | 16:9, 1:1, 9:16 |
+| Kling 3.0 Omni | kling-v3-omni | Text, Image, Video | 3~15s | 720p, 1080p, 4K | SDR | 16:9, 1:1, 9:16 |
+| Kling O1 | kling-video-o1 | Text, Image, Video | 3~10s | 720p, 1080p | SDR | 16:9, 1:1, 9:16 |
+| Kling 2.6 | kling-v2-6 | Text, Image, Video | 5s, 10s | 720p, 1080p (720p supports silent video only; 1080p supports both audio-enabled and silent video) | SDR | 16:9, 1:1, 9:16 |
+| Kling 2.5 Turbo | kling-v2-5-turbo | Text, Image | 5s, 10s | 720p, 1080p | SDR | 16:9, 1:1, 9:16 |
 
 # Text to Video
-| Capability | Kling 4.0 | Kling 4.0 Flash | Kling 3.0 Turbo | Kling 3.0 | Kling 3.0 Omni | Kling O1 | Kling 2.6 | Kling 2.5 Turbo |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Single/Multi-shot Video Generation | Supported | Supported | Supported | Supported | Not Supported | Not Supported | Supported: Single-shot only | Supported: Single-shot only |
-| Native Audio | Supported | Supported | Supported | Supported | Not Supported | Not Supported | Not Supported | Not Supported |
+| Capability | Kling 4.5 Preview | Kling 4.0 | Kling 4.0 Flash | Kling 3.0 Turbo | Kling 3.0 | Kling 3.0 Omni | Kling O1 | Kling 2.6 | Kling 2.5 Turbo |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Single/Multi-shot Video Generation | Supported | Supported | Supported | Supported | Supported | Not Supported | Not Supported | Supported: Single-shot only | Supported: Single-shot only |
+| Native Audio | Supported | Supported | Supported | Supported | Supported | Not Supported | Not Supported | Not Supported | Not Supported |
 
 # Image to Video
-| Capability | Kling 4.0 | Kling 4.0 Flash | Kling 3.0 Turbo | Kling 3.0 | Kling 3.0 Omni | Kling O1 | Kling 2.6 | Kling 2.5 Turbo |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| First/Last Frame | Supported | Supported: First frame only | Supported: First frame only | Supported | Not Supported | Not Supported | Supported: Only supports 1080P silent videos | Supported: Only supports 1080P |
-| Multi-Keyframes | Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported |
-| Voice Reference | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Supported: Audio-enabled video only supports 1080P | Not Supported |
-| Single/Multi-shot Video Generation | Supported | Supported | Supported | Supported | Not Supported | Not Supported | Supported: Single-shot only | Supported: Single-shot only |
-| Native Audio | Supported | Supported | Supported | Supported | Not Supported | Not Supported | Not Supported | Not Supported |
+| Capability | Kling 4.5 Preview | Kling 4.0 | Kling 4.0 Flash | Kling 3.0 Turbo | Kling 3.0 | Kling 3.0 Omni | Kling O1 | Kling 2.6 | Kling 2.5 Turbo |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| First/Last Frame | Supported | Supported | Supported: First frame only | Supported: First frame only | Supported | Not Supported | Not Supported | Supported: Only supports 1080p silent videos | Supported: Only supports 1080p |
+| Multi-Keyframes | Not Supported | Supported | Not Supported | Not Supported | - | Not Supported | - | Not Supported | - |
+| Voice Reference | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Supported: Audio-enabled video only supports 1080p | - |
+| Single/Multi-shot Video Generation | Supported | Supported | Supported | Supported | Supported | Not Supported | Not Supported | Supported: Single-shot only | Supported: Single-shot only |
+| Native Audio | Supported | Supported | Supported | Supported | Supported | Not Supported | Not Supported | Not Supported | Not Supported |
+
+# Omni Reference
+| Capability | Kling 4.5 Preview | Kling 4.0 | Kling 4.0 Flash | Kling 3.0 Turbo | Kling 3.0 | Kling 3.0 Omni | Kling O1 | Kling 2.6 | Kling 2.5 Turbo |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Video Reference | Not Supported | Supported: Up to 5 videos, with a combined duration of up to 30 seconds | Supported: Up to 5 videos, with a combined duration of up to 20 seconds | - | - | Supported: Up to 1 reference video, 3–15.5 seconds in duration | Supported: Up to 1 reference video, 3–10 seconds in duration | - | - |
+| Image Reference | Not Supported | Supported: Up to 10 images | Supported: Up to 10 images | - | - | Supported: Image limits vary depending on other reference inputs; [See the API documentation](https://kling.ai/document-api/api/video/3-0-omni/video-omni) | Supported: Image limits vary depending on other reference inputs; [See the API documentation](https://kling.ai/document-api/api/video/o1/video-omni) | - | - |
+| First/Last Frame | Not Supported | Supported | Supported: First frame only | - | - | Supported | Supported: Only supports the first frame with a duration of 5s or 10s | - | - |
+| Multi-Keyframes | Not Supported | Supported | Not Supported | - | - | Not Supported | Not Supported | - | - |
+| Element Management | Not Supported | Supported: Up to 7 elements in total, including up to 3 video-based elements | Supported: Up to 7 elements in total, including up to 3 video-based elements | - | - | Supported: Element limits depend on element type, reference image count, and whether reference videos are included; [See the API documentation](https://kling.ai/document-api/api/video/3-0-omni/video-omni) | Supported: Multi-image elements only | - | - |
+| Voice Reference | Not Supported | Supported: Supports binding a voice to an element or directly referencing a created voice | Not Supported | - | - | Supported: Only supports binding a voice to an element | - | - | - |
+| Single/Multi-shot Video Generation | Not Supported | Supported | Supported | - | - | Supported | Supported | Not Supported | Not Supported |
+| Native Audio | Not Supported | Supported | Supported | - | - | Supported | - | - | - |
+| Reference Combination Limit | Not Supported | Supported: Up to 15 items across images, videos, elements, and voices | Supported: Up to 15 items across images, videos, and elements | - | - | Supported: For limits on reference materials and their allowed combinations, [See the API documentation](https://kling.ai/document-api/api/video/3-0-omni/video-omni) | Supported: For limits on reference materials and their allowed combinations, [See the API documentation](https://kling.ai/document-api/api/video/o1/video-omni) | Not Supported | Not Supported |

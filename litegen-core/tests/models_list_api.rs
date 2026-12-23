@@ -121,6 +121,110 @@ async fn all_lists_the_models_outside_the_org_pool_and_generations_still_refuse_
     assert_eq!(refused.body["error"]["code"], "model_not_allowed", "{:?}", refused.body);
 }
 
+/// A key made with the master key; its id and secret.
+async fn made_key(app: &Router, name: &str) -> (String, String) {
+    let master = format!("Bearer {MASTER_KEY}");
+    let r = send(app, "POST", "/v1/keys", Some(json!({ "name": name, "scopes": "generate" })), &[("authorization", &master)]).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    (r.body["id"].as_str().unwrap().to_string(), r.body["key"].as_str().unwrap().to_string())
+}
+
+/// Set `path`'s model allowlist with the master key.
+async fn allow_only(app: &Router, path: &str, models: Value) {
+    let master = format!("Bearer {MASTER_KEY}");
+    let r = send(app, "PUT", path, Some(json!({ "allowed_models": models })), &[("authorization", &master)]).await;
+    assert_eq!(r.status, StatusCode::OK, "{path}: {:?}", r.body);
+}
+
+async fn listed(app: &Router, key: &str, query: &str) -> Vec<String> {
+    ids(&send(app, "GET", &format!("/v1/models{query}"), None, &[("authorization", &format!("Bearer {key}"))]).await)
+}
+
+/// A generation refuses a model outside any allowlist the caller's limits
+/// set, so the listing leaves it out: the key's own, its org's and its app's
+/// all narrow it, and `all=true` still lists the rest.
+#[tokio::test]
+async fn the_listing_keeps_to_every_allowlist_the_callers_limits_set() {
+    let (app, _owner, _dir) = app_and_owner().await;
+    let (id, key) = made_key(&app, "limited").await;
+    let (_, other) = made_key(&app, "unlimited").await;
+    let org = litegen::api::middleware::DEFAULT_ORG_ID;
+    let app_id = litegen::api::middleware::DEFAULT_APP_ID;
+
+    allow_only(&app, &format!("/v1/keys/{id}/limits"), json!(["mock/image-gen", "mock/video-gen", "mock/mesh-3d"])).await;
+    assert_eq!(listed(&app, &key, "").await, ["mock/image-gen", "mock/mesh-3d", "mock/video-gen"], "the key's allowlist");
+    assert!(listed(&app, &other, "").await.len() > 3, "another key's listing is its own");
+
+    allow_only(&app, &format!("/v1/orgs/{org}/limits"), json!(["mock/image-gen", "mock/mesh-3d", "mock/svg-image"])).await;
+    assert_eq!(listed(&app, &key, "").await, ["mock/image-gen", "mock/mesh-3d"], "and the org's");
+    assert_eq!(listed(&app, &other, "").await, ["mock/image-gen", "mock/mesh-3d", "mock/svg-image"], "which narrows every key of the org");
+
+    allow_only(&app, &format!("/v1/apps/{app_id}/limits"), json!(["mock/image-gen"])).await;
+    assert_eq!(listed(&app, &key, "").await, ["mock/image-gen"], "and the app's");
+    assert!(listed(&app, &key, "?all=true").await.contains(&"mock/video-gen".to_string()), "all=true lists every model");
+
+    // What the listing left out is what a generation refuses.
+    let refused = send(
+        &app,
+        "POST",
+        "/v1/images/generations",
+        Some(json!({ "model": "mock/svg-image", "prompt": "a lighthouse" })),
+        &[("authorization", &format!("Bearer {key}"))],
+    )
+    .await;
+    assert_eq!((refused.status, refused.body["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("model_not_allowed")), "{:?}", refused.body);
+}
+
+/// The limits of the person behind a call count too: a session's own, and
+/// those of the person who made a key.
+#[tokio::test]
+async fn the_listing_keeps_to_the_members_allowlist() {
+    let (app, owner, _dir) = app_and_owner().await;
+    let me = owner.call(&app, "GET", "/v1/auth/me", None).await;
+    let user = me.body["user"]["id"].as_str().or(me.body["id"].as_str()).unwrap_or_else(|| panic!("my id: {:?}", me.body)).to_string();
+    let org = litegen::api::middleware::DEFAULT_ORG_ID;
+    let key = owner.call(&app, "POST", "/v1/keys", Some(json!({ "name": "mine", "scopes": "generate" }))).await;
+    let key = key.body["key"].as_str().unwrap_or_else(|| panic!("a key: {:?}", key.body)).to_string();
+
+    allow_only(&app, &format!("/v1/orgs/{org}/members/{user}/limits"), json!(["mock/image-gen"])).await;
+    assert_eq!(ids(&owner.call(&app, "GET", "/v1/models", None).await), ["mock/image-gen"], "their session");
+    assert_eq!(listed(&app, &key, "").await, ["mock/image-gen"], "a key they made");
+}
+
+/// `available=true` keeps the models a generation would reach a vendor for:
+/// here only the mock provider is set up.
+#[tokio::test]
+async fn available_lists_only_models_whose_provider_is_set_up() {
+    let (app, _owner, _dir) = app_and_owner().await;
+    let (_, key) = made_key(&app, "agent").await;
+
+    let everything = listed(&app, &key, "").await;
+    assert!(everything.iter().any(|m| m.starts_with("openai/")), "the default lists models with no provider too: {everything:?}");
+    let usable = listed(&app, &key, "?available=true").await;
+    assert!(usable.contains(&"mock/image-gen".to_string()), "{usable:?}");
+    assert!(usable.iter().all(|m| m.starts_with("mock/")), "{usable:?}");
+    assert_eq!(listed(&app, &key, "?available=false").await, everything, "false filters nothing");
+
+    let images = listed(&app, &key, "?available=true&media_type=image").await;
+    assert!(images.contains(&"mock/image-gen".to_string()) && !images.contains(&"mock/video-gen".to_string()), "{images:?}");
+    assert_eq!(listed(&app, &key, "?all=true&available=true").await, usable, "all=true widens access, not availability");
+}
+
+/// A medium litegen doesn't know is refused, not answered with an empty list
+/// that reads as "no such models".
+#[tokio::test]
+async fn an_unknown_media_type_is_refused() {
+    let (app, _owner, _dir) = app_and_owner().await;
+    let (_, key) = made_key(&app, "agent").await;
+    let bearer = format!("Bearer {key}");
+    for wrong in ["images", "3d", "Image"] {
+        let r = send(&app, "GET", &format!("/v1/models?media_type={wrong}"), None, &[("authorization", &bearer)]).await;
+        assert_eq!((r.status, r.body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_media_type")), "{wrong}: {:?}", r.body);
+        assert!(r.body["error"]["message"].as_str().unwrap().contains("model3d"), "{:?}", r.body);
+    }
+    assert_eq!(listed(&app, &key, "?media_type=").await, listed(&app, &key, "").await, "blank filters nothing");
+}
+
 #[tokio::test]
 async fn a_retired_model_answers_410_naming_its_replacement() {
     let (app, _owner, _dir) = app_and_owner().await;

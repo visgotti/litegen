@@ -1,10 +1,29 @@
 # models the page documents (the tables below are headed by their names)
+gemini-nano-banana-3 — Nano Banana 3 / Gemini Nano Banana 3
 gemini-nano-banana-2.1 — Nano Banana 2.1 / Gemini Nano Banana 2.1
 gemini-3.1-flash-lite-image — Nano Banana 2 Lite / Gemini 3.1 Flash Lite Image
 gemini-3.1-flash-image — Nano Banana 2 / Gemini 3.1 Flash Image
 gemini-3-pro-image — Nano Banana Pro / Gemini 3 Pro Image
 gemini-2.5-flash-image — Nano Banana / Gemini 2.5 Flash Image
 # aspect ratio x size tables
+#### Nano Banana 3
+| Aspect ratio | 1K resolution | 1K tokens | 2K resolution | 2K tokens | 4K resolution | 4K tokens | 8K resolution | 8K tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **1:1** | 1024x1024 | 1120 | 2048x2048 | 1680 | 4096x4096 | 3780 | 8192x8192 | 11340 |
+| **1:4** | 512x2048 | 1120 | 1024x4096 | 1680 | 2048x8192 | 3780 | 4096x16384 | 11340 |
+| **1:8** | 352x2816 | 1120 | 704x5632 | 1680 | 1408x11264 | 3780 | 2816x22528 | 11340 |
+| **2:3** | 832x1248 | 1120 | 1664x2496 | 1680 | 3328x4992 | 3780 | 6656x9984 | 11340 |
+| **3:2** | 1248x832 | 1120 | 2496x1664 | 1680 | 4992x3328 | 3780 | 9984x6656 | 11340 |
+| **3:4** | 864x1152 | 1120 | 1752x2336 | 1680 | 3504x4672 | 3780 | 7008x9344 | 11340 |
+| **4:1** | 2048x512 | 1120 | 4096x1024 | 1680 | 8192x2048 | 3780 | 16384x4096 | 11340 |
+| **4:3** | 1152x864 | 1120 | 2336x1752 | 1680 | 4672x3504 | 3780 | 9344x7008 | 11340 |
+| **4:5** | 895x1120 | 1120 | 1817x2272 | 1680 | 3634x4544 | 3780 | 7268x9088 | 11340 |
+| **5:4** | 1120x895 | 1120 | 2272x1817 | 1680 | 4544x3634 | 3780 | 9088x7268 | 11340 |
+| **8:1** | 2816x352 | 1120 | 5632x704 | 1680 | 11264x1408 | 3780 | 22528x2816 | 11340 |
+| **9:16** | 756x1344 | 1120 | 1530x2720 | 1680 | 3060x5440 | 3780 | 6120x10880 | 11340 |
+| **16:9** | 1344x756 | 1120 | 2720x1530 | 1680 | 5440x3060 | 3780 | 10880x6120 | 11340 |
+| **21:9** | 1493x640 | 1120 | 3061x1312 | 1680 | 6122x2624 | 3780 | 12244x5248 | 11340 |
+
 #### Nano Banana 2.1
 | Aspect ratio | 1K resolution | 1K tokens | 2K resolution | 2K tokens | 4K resolution | 4K tokens |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -70,14 +89,36 @@ gemini-2.5-flash-image — Nano Banana / Gemini 2.5 Flash Image
 | 21:9 | 1536x672 | 1290 |
 
 # reference image limits
-| Gemini Nano Banana 2.1 & Gemini 3.1 Flash Image | Gemini 3 Pro Image |
-| :--- | :--- |
+| Gemini Nano Banana 3, Gemini Nano Banana 2.1, and Gemini 3.1 Flash Image | Gemini 3 Pro Image |
+| --- | --- |
 | Up to 10 images of objects with high-fidelity to include in the final image | Up to 6 images of objects with high-fidelity to include in the final image |
 | Up to 4 images of characters to maintain character consistency | Up to 5 images of characters to maintain character consistency |
-| N/A | Up to 3 images to be used as style references |
+| Not applicable | Up to 3 images to be used as style references |
+
+# background values
+| `imageConfig.background` | Behavior | Default MIME type (when unset) | Notes |
+| --- | --- | --- | --- |
+| `"AUTO"` (default) | Chooses transparent or opaque from the prompt and input alpha channel | `image/png` (transparent) or `image/jpeg` (opaque) | Supports `image/png`, `image/jpeg`, or unset |
+| `"TRANSPARENT"` | Forces a transparent RGBA PNG background | `image/png` | Pairing with `image/jpeg` returns a `400 INVALID_ARGUMENT` error |
+| `"OPAQUE"` | Forces an opaque background, even when editing an RGBA input | `image/jpeg` | Supports `image/png`, `image/jpeg`, or unset |
+
+# upscale rules
+* **Image-only input (1 to 14 images, no text prompt):** Pass 1 to 14 images in `contents` with no text prompt, or upscale images from the previous turn in a multi-turn chat. Including user text returns a `400 INVALID_ARGUMENT` error. The upsampler writes its own detail-enrichment prompt or reuses the previous turn's generation prompt in multi-turn sessions.
+* **Omit `aspectRatio` (`aspect_ratio`):** Direct upsampling preserves each input image's aspect ratio. Setting `aspectRatio` (`aspect_ratio` in Python) returns a `400 INVALID_ARGUMENT` error.
+* **Input dimension limits:** Each side must be 16 px to 16,384 px, total pixels must be at most `8192x8192` (~67.1 MP), and the aspect ratio must be between `1:8` and `8:1`.
+* **`8K` minimum input size:** `8K` direct upsampling requires at least a `2K`-tier input (more than 2,048 patches of 32x32 px or a long side of at least 4,096 px). A standard square `2K` input is `2048x2048` (about 4 MP). Smaller inputs (such as `1K`) return a `400 INVALID_ARGUMENT` error because there is no `1K` to `8K` upsampler. To reach `8K` from a smaller image, upscale to `2K` first and then upscale the `2K` output to `8K`.
+* **`2K` and `4K` sub-1K passthrough and scaling:** `2K` and `4K` accept inputs smaller than `1K` down to 16 px without pre-enlargement. Requesting `"4K"` applies 4x scaling for inputs up to 2,048 patches of 32x32 px (for example, `512x512` outputs `2048x2048`) and 2x scaling for inputs above 2,048 patches (for example, `2048x2048` outputs `4096x4096`).
+* **Token billing:** Each upsampled input image consumes `1,120` input image tokens. Output billing uses the actual decoded output resolution tier, capped at the requested tier (`1K`: `1,120` tokens, `2K`: `1,680` tokens, `4K`: `3,780` tokens, and `8K`: `11,340` tokens). For example, upscaling a `512x512` image with `"4K"` produces a `2048x2048` image and bills at the `2K` output tier (`1,680` tokens), not `4K`.
+* **Tools, thinking, and timeouts:** Tools (such as Google Search grounding) are not supported during direct upsampling, and `thinkingLevel` (`thinking_level` in Python) has no effect. Configure a client timeout of 300 seconds or higher for `4K` and `8K` upsampling.
+
+# hard mask requirements
+* **Lossless PNG mask with exact dimensions:** The `MASK` image must be `image/png` (`image/jpeg` returns a `400 INVALID_ARGUMENT` error) and match the EXIF-oriented pixel width and height of `BASE_IMAGE`. Apply EXIF transposition before generating the mask if your base image is a camera JPEG.
+* **Mask polarity:** White pixels (`> 127`) are editable; black pixels (`<= 127`) remain preserved. At least one white pixel is required.
+* **Base image resolution limits:** `BASE_IMAGE` must fall between `512x512` and the `2K` patch budget, with at most an `8:1` aspect ratio.
 
 # request keys in the REST samples
 aspectRatio
+background
 contents
 data
 file_data
@@ -86,15 +127,20 @@ fps
 generationConfig
 google_search
 imageConfig
+imageMetadata
 imageSearch
 imageSize
 includeThoughts
+inlineData
 inline_data
+mimeType
 mime_type
 parts
+referenceType
 responseModalities
 role
 searchTypes
+task
 text
 thinkingConfig
 thinkingLevel

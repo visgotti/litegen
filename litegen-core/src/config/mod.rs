@@ -109,6 +109,12 @@ pub struct AppConfig {
     /// credentials at rest. Required in hosted mode (enforced by a later task).
     #[serde(default)]
     pub secrets_key: Option<String>,
+
+    /// Files the gateway's admin may copy provider keys from into the
+    /// database (`POST /v1/admin/providers/import-keys`), and directories
+    /// whose files they may. Empty, the default: none.
+    #[serde(default)]
+    pub provider_key_files: Vec<String>,
     /// Development-only feature flags.
     #[serde(default)]
     pub dev: DevFlags,
@@ -250,6 +256,7 @@ impl Default for AppConfig {
             backpressure: BackpressureConfig::default(),
             mode: Mode::default(),
             secrets_key: None,
+            provider_key_files: Vec::new(),
             dev: DevFlags::default(),
             owner_email: None,
             auth: AuthConfig::default(),
@@ -1440,69 +1447,71 @@ pub fn load_config() -> Result<AppConfig, config::ConfigError> {
 /// names for one setting, the later in the table wins (`ARK_API_KEY` over
 /// `BYTEDANCE_API_KEY`), and a startup warning names the other. A new
 /// vendor's variables go in this table.
+pub(crate) const VENDOR_VARIABLES: &[(&str, &str)] = &[
+    ("OPENAI_API_KEY", "providers.openai.api_key"),
+    ("OPENAI_API_KEYS", "providers.openai.api_keys"),
+    ("OPENAI_API_BASE", "providers.openai.api_base"),
+    ("STABILITY_API_KEY", "providers.stability.api_key"),
+    ("STABILITY_API_KEYS", "providers.stability.api_keys"),
+    ("REPLICATE_API_TOKEN", "providers.replicate.api_key"),
+    ("REPLICATE_API_TOKENS", "providers.replicate.api_keys"),
+    ("GOOGLE_API_KEY", "providers.google.api_key"),
+    ("GOOGLE_API_KEYS", "providers.google.api_keys"),
+    ("FAL_KEY", "providers.fal.api_key"),
+    ("FAL_KEYS", "providers.fal.api_keys"),
+    ("RUNWAY_API_KEY", "providers.runway.api_key"),
+    ("LUMA_API_KEY", "providers.luma.api_key"),
+    // ── Expansion vendors (simple API keys) ──
+    ("BFL_API_KEY", "providers.bfl.api_key"),
+    ("IDEOGRAM_API_KEY", "providers.ideogram.api_key"),
+    ("RECRAFT_API_TOKEN", "providers.recraft.api_key"),
+    ("PIXELLAB_API_KEY", "providers.pixellab.api_key"),
+    ("MINIMAX_API_KEY", "providers.minimax.api_key"),
+    ("MINIMAX_API_BASE", "providers.minimax.api_base"),
+    ("BYTEDANCE_API_KEY", "providers.bytedance.api_key"),
+    ("BYTEDANCE_API_BASE", "providers.bytedance.api_base"),
+    ("ARK_API_KEY", "providers.bytedance.api_key"),
+    ("VIDU_API_KEY", "providers.vidu.api_key"),
+    ("PIXVERSE_API_KEY", "providers.pixverse.api_key"),
+    ("LEONARDO_API_KEY", "providers.leonardo.api_key"),
+    // Tripo's own SDKs read TRIPO_API_KEY; a China-mainland key sets the
+    // base to https://openapi.tripo3d.com/v3.
+    ("TRIPO_API_KEY", "providers.tripo.api_key"),
+    ("TRIPO_API_BASE", "providers.tripo.api_base"),
+    ("MESHY_API_KEY", "providers.meshy.api_key"),
+    // Tencent TokenHub: one Bearer API key for every model ("鉴权方式为请求头
+    // Authorization: Bearer YOUR_API_KEY"); the TC3 pair below is the old
+    // Tencent Cloud API's (`hunyuan`).
+    ("TOKENHUB_API_KEY", "providers.tokenhub.api_key"),
+    ("TOKENHUB_API_KEYS", "providers.tokenhub.api_keys"),
+    ("TOKENHUB_API_BASE", "providers.tokenhub.api_base"),
+    // Kling: an API key since 2026-11-03 ("API Key authentication must be
+    // used to call Kling AI API"). The old pair still loads, only so that
+    // `provider_credential_warnings` can name it at startup.
+    ("KLING_API_KEY", "providers.kling.api_key"),
+    ("KLING_ACCESS_KEY", "providers.kling.key_id"),
+    ("KLING_SECRET_KEY", "providers.kling.key_secret"),
+    // ── Signing-scheme vendors (key_id/key_secret/region) ──
+    ("BEDROCK_ACCESS_KEY_ID", "providers.bedrock.key_id"),
+    ("BEDROCK_SECRET_ACCESS_KEY", "providers.bedrock.key_secret"),
+    ("BEDROCK_REGION", "providers.bedrock.region"),
+    ("TENCENT_SECRET_ID", "providers.hunyuan.key_id"),
+    ("TENCENT_SECRET_KEY", "providers.hunyuan.key_secret"),
+    ("TENCENT_REGION", "providers.hunyuan.region"),
+    // NOTE: openai/fal/replicate each serve both image AND video under the
+    // single vendor name (registered as image+video in the provider
+    // registry), so their video impls reuse the vendor key above — no
+    // separate "*-video" provider entries are needed.
+    // Not AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY: ambient credentials
+    // that hosts set for every AWS tool. The S3 backend reads them itself,
+    // with AWS_SESSION_TOKEN, through the AWS credential chain when no key
+    // is configured. litegen's own LITEGEN_S3_* and LITEGEN_ASSET_* rank
+    // higher: `load::LITEGEN_ALIASES`.
+];
+
+/// The [`VENDOR_VARIABLES`] that `env` sets.
 fn load_provider_env_overrides(env: &HashMap<String, String>) -> Vec<load::Setting> {
-    let env_mappings = [
-        ("OPENAI_API_KEY", "providers.openai.api_key"),
-        ("OPENAI_API_KEYS", "providers.openai.api_keys"),
-        ("OPENAI_API_BASE", "providers.openai.api_base"),
-        ("STABILITY_API_KEY", "providers.stability.api_key"),
-        ("STABILITY_API_KEYS", "providers.stability.api_keys"),
-        ("REPLICATE_API_TOKEN", "providers.replicate.api_key"),
-        ("REPLICATE_API_TOKENS", "providers.replicate.api_keys"),
-        ("GOOGLE_API_KEY", "providers.google.api_key"),
-        ("GOOGLE_API_KEYS", "providers.google.api_keys"),
-        ("FAL_KEY", "providers.fal.api_key"),
-        ("FAL_KEYS", "providers.fal.api_keys"),
-        ("RUNWAY_API_KEY", "providers.runway.api_key"),
-        ("LUMA_API_KEY", "providers.luma.api_key"),
-        // ── Expansion vendors (simple API keys) ──
-        ("BFL_API_KEY", "providers.bfl.api_key"),
-        ("IDEOGRAM_API_KEY", "providers.ideogram.api_key"),
-        ("RECRAFT_API_TOKEN", "providers.recraft.api_key"),
-        ("PIXELLAB_API_KEY", "providers.pixellab.api_key"),
-        ("MINIMAX_API_KEY", "providers.minimax.api_key"),
-        ("MINIMAX_API_BASE", "providers.minimax.api_base"),
-        ("BYTEDANCE_API_KEY", "providers.bytedance.api_key"),
-        ("BYTEDANCE_API_BASE", "providers.bytedance.api_base"),
-        ("ARK_API_KEY", "providers.bytedance.api_key"),
-        ("VIDU_API_KEY", "providers.vidu.api_key"),
-        ("PIXVERSE_API_KEY", "providers.pixverse.api_key"),
-        ("LEONARDO_API_KEY", "providers.leonardo.api_key"),
-        // Tripo's own SDKs read TRIPO_API_KEY; a China-mainland key sets the
-        // base to https://openapi.tripo3d.com/v3.
-        ("TRIPO_API_KEY", "providers.tripo.api_key"),
-        ("TRIPO_API_BASE", "providers.tripo.api_base"),
-        ("MESHY_API_KEY", "providers.meshy.api_key"),
-        // Tencent TokenHub: one Bearer API key for every model ("鉴权方式为请求头
-        // Authorization: Bearer YOUR_API_KEY"); the TC3 pair below is the old
-        // Tencent Cloud API's (`hunyuan`).
-        ("TOKENHUB_API_KEY", "providers.tokenhub.api_key"),
-        ("TOKENHUB_API_KEYS", "providers.tokenhub.api_keys"),
-        ("TOKENHUB_API_BASE", "providers.tokenhub.api_base"),
-        // Kling: an API key since 2026-11-03 ("API Key authentication must be
-        // used to call Kling AI API"). The old pair still loads, only so that
-        // `provider_credential_warnings` can name it at startup.
-        ("KLING_API_KEY", "providers.kling.api_key"),
-        ("KLING_ACCESS_KEY", "providers.kling.key_id"),
-        ("KLING_SECRET_KEY", "providers.kling.key_secret"),
-        // ── Signing-scheme vendors (key_id/key_secret/region) ──
-        ("BEDROCK_ACCESS_KEY_ID", "providers.bedrock.key_id"),
-        ("BEDROCK_SECRET_ACCESS_KEY", "providers.bedrock.key_secret"),
-        ("BEDROCK_REGION", "providers.bedrock.region"),
-        ("TENCENT_SECRET_ID", "providers.hunyuan.key_id"),
-        ("TENCENT_SECRET_KEY", "providers.hunyuan.key_secret"),
-        ("TENCENT_REGION", "providers.hunyuan.region"),
-        // NOTE: openai/fal/replicate each serve both image AND video under the
-        // single vendor name (registered as image+video in the provider
-        // registry), so their video impls reuse the vendor key above — no
-        // separate "*-video" provider entries are needed.
-        // Not AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY: ambient credentials
-        // that hosts set for every AWS tool. The S3 backend reads them itself,
-        // with AWS_SESSION_TOKEN, through the AWS credential chain when no key
-        // is configured. litegen's own LITEGEN_S3_* and LITEGEN_ASSET_* rank
-        // higher: `load::LITEGEN_ALIASES`.
-    ];
-    load::named_settings(env, &env_mappings)
+    load::named_settings(env, VENDOR_VARIABLES)
 }
 
 impl serde::Serialize for AppConfig {

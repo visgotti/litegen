@@ -1,5 +1,28 @@
-1 credit = $0.01 USD
-Rig Check: Free
-Auto Rig: 25
-Animation Retarget: 10 / animation
-Image to Multiview: 10
+| Text to 3D | H3.1 | $0.10 | $0.20 |
+| Text to 3D | H3.5 | $0.30 | $0.40 |
+| Image to 3D | H3.1 | $0.20 | $0.30 |
+| Image to 3D | H3.5 | $0.30 | $0.40 |
+| Multiview to 3D | H3.1 | $0.20 | $0.30 |
+| Multiview to 3D | H3.5 | $0.30 | $0.40 |
+| Text to 3D | P1 | $0.30 | $0.40 |
+| Text to 3D | P2 | $1.00 | $1.10 |
+| Image to 3D | P1 | $0.40 | $0.50 |
+| Image to 3D | P2 | $1.00 | $1.10 |
+| Multiview to 3D | P1 | $0.40 | $0.50 |
+| Multiview to 3D | P2 | $1.00 | $1.10 |
+| Texture (Fast) | $0.10 |
+| Texture (Standard) | $0.10 |
+| Texture (HD) | $0.20 |
+| Texture (8K Ultra) | $0.30 |
+| Rig Check | Free |
+| Auto Rig | $0.25 |
+| Animation Retarget | $0.10 / animation |
+| Image to Multiview | $0.10 |
++ HD Texture +$0.10
++ 8K Ultra Texture +$0.20
++ HD Geometry Quality +$0.20
++ Quad Mesh +$0.05
++ Smart Low-poly +$0.10
++ Generate Parts +$0.20
+The add-ons below apply to both H3.1 and H3.5 (v3.5-20261108), except that on H3.5 detailed geometry adds $0.15, generate in parts adds $0.30, and quad mesh and smart low-poly are not available.
+P1 does not support quad, smart\_low\_poly, generate\_parts, or geometry\_quality. P2 base price is $1.00; texture add-ons match P1, with standard texture +$0.10. P2 face\_limit: triangle 48–50,000; quad 48–25,000. P2 supports quad.

@@ -6,8 +6,8 @@
 // only v2, so the v1 references come from the versioned docs
 // (docs.leonardo.ai/v1.0/…): `.md` twins of ReadMe pages, each embedding its
 // endpoint's OpenAPI definition as a ```json block. The versioned docs are
-// frozen (no retirement notices), so a guide the current docs still keep in
-// v1 shape is read from the current docs.
+// frozen (no retirement notices), so the current copy of each guide we read
+// there is watched too, for its warning callouts.
 //  • image-to-video: the v1 reference's `model` enum.
 //  • model-ids: "Refer to Commonly Used API Values" — image-model UUIDs (the
 //    snapshot keeps the names beside them, so a new UUID in the report can be
@@ -15,14 +15,18 @@
 //    lags on (VEO3_1 and VEO3_1FAST, which the v1 Veo 3.1 guide sends to
 //    image-to-video). An id → name list, so `typings: false`: a model named
 //    here is listed, not typed.
-//  • veo31-guide, kling25-guide: the per-model guides for the
+//  • veo31-guide, kling25-guide: the v1 per-model guides for the
 //    image-to-video models we carry — the only place each model's v1 `model`
 //    value, duration set and resolution presets are documented ("Set to `4`,
 //    `6`, or `8`"). Ids from the Body Parameters table's `model` row; the
-//    snapshot is the documented endpoint, any warning callout (Leonardo
-//    announced the Kling 2.1 Pro retirement only there), and that table's
-//    names, types and backticked values. Motion 2.0 has no v1 guide (only
-//    recipes), so the reference schema covers it.
+//    snapshot is the documented endpoint, any warning callout, and that
+//    table's names, types and backticked values. Motion 2.0 has no v1 guide
+//    (only recipes), so the reference schema covers it.
+//  • veo31-current, kling25-current (index): the current copies of those
+//    guides, which document the v2 request (Kling 2.5's since 2026-12-09, as
+//    `kling-2.5`). Only their endpoint, `model` values and warning callouts:
+//    Leonardo announced the Kling 2.1 Pro retirement only in its guide's
+//    callout. Index sources, so a v2 name of a model we carry is not a new id.
 //  • generations: the v1 image reference; its only model id is the `modelId`
 //    default, the snapshot is the request schema. It is the typings of
 //    leonardo/diffusion-xl, pinned in `typingsFrom`: `modelId` is free-form,
@@ -84,15 +88,35 @@ function guideEndpoint(md, slug) {
   return m[1];
 }
 
+/** The `model` values a guide's Body Parameters table names. */
+function guideModels(md, slug) {
+  const row = guideParams(md, slug).find((r) => r.Parameter === 'model');
+  if (!row) throw new Error(`${slug}: Body Parameters table has no \`model\` row`);
+  return ticks(row.Definition);
+}
+
+/** The current copy of a guide read from the v1 docs: which API it documents, and any retirement callout. */
+const currentGuide = (key, slug) => ({
+  key,
+  index: true,
+  url: `${CURRENT}/docs/${slug}.md`,
+  expect: 'text',
+  extract: (_md, body) => guideModels(body, slug),
+  snapshot: (_md, body) => {
+    const callouts = notices(body);
+    return [
+      `endpoint: ${guideEndpoint(body, slug)}`,
+      `model: ${guideModels(body, slug).join(' ')}`,
+      ...(callouts.length ? callouts.map((n) => `notice: ${n}`) : ['(no warning callout)']),
+    ].join('\n');
+  },
+});
+
 const guide = (key, base, slug) => ({
   key,
   url: `${base}/docs/${slug}.md`,
   expect: 'text',
-  extract: (_md, body) => {
-    const row = guideParams(body, slug).find((r) => r.Parameter === 'model');
-    if (!row) throw new Error(`${slug}: Body Parameters table has no \`model\` row`);
-    return ticks(row.Definition);
-  },
+  extract: (_md, body) => guideModels(body, slug),
   // The Definition column is prose; its backticked values are the accepted ones.
   snapshot: (_md, body) =>
     [
@@ -168,11 +192,12 @@ export default {
           ...videoModels(body).map((r) => `${r.Model}  ${r['Video Model']}`),
         ].join('\n'),
     },
-    // The current docs' Kling guides still document the v1 request (and carry
-    // retirement callouts); the current Veo 3.1 guide documents v2, so its
-    // v1 copy is read.
+    // Both current guides document v2, so the v1 copies are read, and the
+    // current ones watched for a retirement.
     guide('veo31-guide', V1, 'veo-31'),
-    guide('kling25-guide', CURRENT, 'kling-2-5-turbo'),
+    guide('kling25-guide', V1, 'kling-2-5-turbo'),
+    currentGuide('veo31-current', 'veo-31'),
+    currentGuide('kling25-current', 'kling-2-5-turbo'),
     v1Endpoint('generations', 'creategeneration', '/generations', (spec) => {
       const modelId = spec.paths?.['/generations']?.post?.requestBody?.content?.['application/json']?.schema?.properties?.modelId;
       if (!modelId) throw new Error('POST /generations has no `modelId` request property');

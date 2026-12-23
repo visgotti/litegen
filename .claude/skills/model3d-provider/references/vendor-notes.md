@@ -73,7 +73,10 @@ Meshy and Rodin return separate PBR maps, which become `Texture` files.
   another option is non-default. Settle it from the live pricing page.
 - Documents freeze-then-refund on failure.
 
-**Stability 3D** (extend `stability`; platform.stability.ai)
+**Stability 3D: retired, don't add it.** "As of December 10, 2026 … we've
+retired our image, 3D and legacy APIs"
+(docs.stability.ai/release-notes.md, read 2026-12-23). Its notes stay as an
+example of a synchronous vendor:
 - Uses the same account key litegen already has, with the same Bearer auth.
 - **Synchronous**: `POST /v2beta/3d/stable-fast-3d` or
   `/v2beta/3d/stable-point-aware-3d` returns the GLB in the response body.
@@ -104,7 +107,9 @@ Meshy and Rodin return separate PBR maps, which become `Texture` files.
 - Rodin **via fal** is already integrated as `fal/hyper3d-rodin`, a different
   schema. Don't mix up the two.
 
-**Tencent Hunyuan3D** (extend `hunyuan`)
+**Tencent Hunyuan3D** (integrated through TokenHub: `model3d/tokenhub.rs`,
+Hy3D 3.6, 3.6 Flash and PolyGen, 2026-12-23; what follows is the older direct
+API, on `hunyuan`)
 - Auth: TC3 signing (`providers/auth/tc3.rs`), not Bearer.
 - Text, image and multiview. Outputs GLB by default, plus OBJ, FBX, STL and
   USDZ through an export option.
@@ -141,6 +146,5 @@ This is the landscape doc's order, as of 2026-09-12:
 1. fal (done).
 2. **Meshy**, the only natural bundle vendor. Rig and animate are wired;
    its two-stage text-to-3D can use `next_stage` / `start_stage`.
-3. **Stability**: the key is already in hand, but it needs the sync shim.
-4. Tripo direct, only if billing for per-format conversion is acceptable.
-5. Rodin direct last, because of the $1,152-a-year floor.
+3. Tripo direct, only if billing for per-format conversion is acceptable.
+4. Rodin direct last, because of the $1,152-a-year floor.

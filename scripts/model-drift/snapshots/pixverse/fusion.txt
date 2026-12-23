@@ -1,0 +1,242 @@
+# model values
+v7
+v4.5
+v5
+v5.5
+v5.6
+v6
+c1
+
+# request property descriptions
+model: Video generation model: v7, v4.5, v5, v5.5, v5.6, v6, c1. Use the exact lowercase value.
+prompt: Optional or an empty string for V7 audio-only requests. Required otherwise. V7 visual references require nonblank text. Reference images, videos, or audio with @ref_name followed by a space.
+duration: V7: specify an integer from 3 to 60 seconds. Only audio-only requests may omit duration (default: 5 seconds). C1/V6 image references: 1–15. V5.5/V5.6: 5, 8, or 10 (10 seconds unavailable at 1080p). V4.5/V5: 5 or 8 (V4.5 does not support 8 seconds at 1080p). V6 video references require 0; output follows the longest reference.
+quality: V7 resolutions: 480p, 720p, 1080p, 2k (lowercase). Earlier models: 360p, 540p, 720p, 1080p, subject to their duration restrictions.
+seed: Random seed; 0 selects a random seed.
+webhook_id: Webhook configuration ID in the same account, not a callback URL. Omit when polling task status.
+aspect_ratio: V7: use a fixed ratio for audio-only requests. With images or videos, including multiple clips, auto is also valid. V7 fixed ratios: 16:9, 9:16, 4:3, 3:4, 1:1, 2:3, 3:2, 21:9. C1/V6 image references: 16:9, 9:16, 4:3, 3:4, 1:1, 2:3, 3:2, 21:9; V6 Omni also supports auto. V4.5/V5/V5.5/V5.6: 16:9, 9:16, 4:3, 3:4, 1:1.
+image_references: V7: up to 30 images. V6 Omni: up to 10 images; other image-reference modes: 1–7. V7: The longer side of each image must be no more than 4 times the shorter side (4:1 maximum). Maximum file size: 20 MB per image.
+video_references: V7: up to 5 reference videos. Each clip must be 3–30 seconds long (inclusive), and all video references together must not exceed 30 seconds. Both limits must be met. Video and audio each have their own independent 30-second total limit. V6 Omni: up to 2 videos, at most 15 seconds combined, reference_mode=omni and duration=0. V7: The longer side of each video must be no more than 4 times the shorter side (4:1 maximum). Maximum file size: 50 MB per video clip.
+reference_mode: Required as omni for V6 video-reference requests. Not required for V7.
+generate_audio_switch: Controls output audio, not reference audio input. V7: optional; true generates a video with audio. C1, V6 (standard image mode and Omni), V5.6: true enables audio, false disables it, default false. V5.5: cannot enable audio; true is normalized to false. V5/V4.5: omit or use false; true is rejected. This field does not control separate sound-effect features.
+audio_references: V7 accepts audio alone or alongside images or videos. Up to 5 reference audio clips. Each clip must be 3–30 seconds long (inclusive), and all audio references together must not exceed 30 seconds. Both limits must be met. Audio and video each have their own independent 30-second total limit. Each item uses audio_media_id returned by Upload Media. Maximum file size: 15 MB per audio clip.
+
+{
+  "POST /openapi/v2/video/fusion/generate (application/json)": {
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      },
+      {
+        "type": "string"
+      }
+    ],
+    "properties": {
+      "aspect_ratio": {
+        "enum": [
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "1:1",
+          "2:3",
+          "3:2",
+          "21:9",
+          "auto"
+        ],
+        "type": "string"
+      },
+      "audio_references": {
+        "items": {
+          "oneOf": [
+            {
+              "required": [
+                "audio_media_id"
+              ]
+            },
+            {
+              "required": [
+                "audio_url"
+              ]
+            }
+          ],
+          "properties": {
+            "audio_media_id": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "audio_url": {
+              "format": "uri",
+              "pattern": "^https?://",
+              "type": "string"
+            },
+            "ref_name": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "maxItems": 5,
+        "type": "array"
+      },
+      "duration": {
+        "type": "integer"
+      },
+      "generate_audio_switch": {
+        "type": "boolean"
+      },
+      "image_references": {
+        "items": {
+          "oneOf": [
+            {
+              "required": [
+                "img_id"
+              ]
+            },
+            {
+              "required": [
+                "img_url"
+              ]
+            }
+          ],
+          "properties": {
+            "img_id": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "img_url": {
+              "format": "uri",
+              "pattern": "^https?://",
+              "type": "string"
+            },
+            "ref_name": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "subject",
+                "background"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "model": {
+        "enum": [
+          "v7",
+          "v4.5",
+          "v5",
+          "v5.5",
+          "v5.6",
+          "v6",
+          "c1"
+        ],
+        "type": "string"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "quality": {
+        "type": "string"
+      },
+      "reference_mode": {
+        "enum": [
+          "omni"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "maximum": 2147483647,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "video_references": {
+        "items": {
+          "oneOf": [
+            {
+              "required": [
+                "video_media_id"
+              ]
+            },
+            {
+              "required": [
+                "video_url"
+              ]
+            },
+            {
+              "required": [
+                "source_video_id"
+              ]
+            }
+          ],
+          "properties": {
+            "ref_name": {
+              "type": "string"
+            },
+            "source_video_id": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "video_media_id": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "video_url": {
+              "format": "uri",
+              "pattern": "^https?://",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "webhook_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "model",
+      "quality",
+      "aspect_ratio"
+    ],
+    "type": "object"
+  }
+}

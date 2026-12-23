@@ -14,7 +14,7 @@
 //!   for available views, such as front_view_url, left_view_url,
 //!   back_view_url and right_view_url.":
 //!   <https://developers.tripo3d.ai/en/docs/generation-image-to-multiview>
-//! - Price — "Image to Multiview / 10" credits; "1 credit = $0.01 USD":
+//! - Price (read 2026-12-23) — "| Image to Multiview | $0.10 |":
 //!   <https://developers.tripo3d.ai/en/pricing>
 
 use async_trait::async_trait;
@@ -40,12 +40,12 @@ pub const MODELS: &[&str] = &["tripo/multiview"];
 /// attempt, since an image call answers with the images themselves.
 const TASK_BUDGET: Duration = Duration::from_secs(100);
 
-/// Tripo's result field for each view it makes.
 /// A multiview request without its init image (the preflight's words).
 fn needs_init(model: &ModelSchema) -> ProviderError {
     ProviderError::InvalidRequest(format!("'{}' turns an init image into views; send one", model.id))
 }
 
+/// Tripo's result field for each view it makes.
 const VIEW_FIELDS: [(&str, &str); 4] = [
     ("front", "front_view_url"),
     ("left", "left_view_url"),
@@ -55,7 +55,7 @@ const VIEW_FIELDS: [(&str, &str); 4] = [
 
 /// The extension Tripo's upload names for an image: "Formats: `PNG`, `JPEG`,
 /// `WebP`". Anything else is refused before any call.
-fn upload_ext(bytes: &[u8]) -> Result<&'static str, ProviderError> {
+pub(crate) fn upload_ext(bytes: &[u8]) -> Result<&'static str, ProviderError> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Ok("png")
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -63,7 +63,7 @@ fn upload_ext(bytes: &[u8]) -> Result<&'static str, ProviderError> {
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Ok("webp")
     } else {
-        Err(ProviderError::InvalidRequest("Tripo takes a PNG, JPEG or WebP init image".into()))
+        Err(ProviderError::InvalidRequest("Tripo takes PNG, JPEG or WebP images".into()))
     }
 }
 

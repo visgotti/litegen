@@ -9,10 +9,6 @@ import { config as falConfig } from './fal/fal.config';
 import { seed as falSeed } from './fal/fal.seed';
 import { FalScraper } from './fal/fal.scraper';
 
-import { config as stabilityConfig } from './stability/stability.config';
-import { seed as stabilitySeed } from './stability/stability.seed';
-import { scraper as stabilityScraper } from './stability/stability.scraper';
-
 import { config as replicateConfig } from './replicate/replicate.config';
 import { seed as replicateSeed } from './replicate/replicate.seed';
 import { scraper as replicateScraper } from './replicate/replicate.scraper';
@@ -118,7 +114,6 @@ function define(config: ProviderConfig, seed: SeedModel[], scraper: ProviderScra
 export const PROVIDER_REGISTRY: ProviderDefinition[] = [
   define(openaiConfig, openaiSeed, openaiScraper),
   define(falConfig, falSeed, new FalScraper()),
-  define(stabilityConfig, stabilitySeed, stabilityScraper),
   define(replicateConfig, replicateSeed, replicateScraper),
   define(googleConfig, googleSeed, googleScraper),
   define(lumaConfig, lumaSeed, lumaScraper),

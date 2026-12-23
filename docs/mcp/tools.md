@@ -58,7 +58,7 @@ Generated from LiteGen's tool registry by `cargo run --example mcp_tools_doc` (r
 | [`get_current_user`](#get_current_user) | Get current user | `GET /v1/auth/me` | a signed-in user | yes | no |
 | [`get_my_limits`](#get_my_limits) | Get my limits | `GET /v1/limits/me` | any credential | yes | no |
 
-## `/admin/mcp`: the management API (102 tools)
+## `/admin/mcp`: the management API (103 tools)
 
 ### Toolset `keys`
 
@@ -201,6 +201,7 @@ Generated from LiteGen's tool registry by `cargo run --example mcp_tools_doc` (r
 | [`get_gateway_provider`](#get_gateway_provider) | Get gateway provider | `GET /v1/admin/providers/{name}` | the platform admin (single-tenant: owners, admins and `admin` keys) | yes | no |
 | [`get_gateway_routes`](#get_gateway_routes) | Get gateway routes | `GET /v1/admin/routes` | the platform admin (single-tenant: owners, admins and `admin` keys) | yes | no |
 | [`get_gateway_settings`](#get_gateway_settings) | Get gateway settings | `GET /v1/admin/settings` | the platform admin (single-tenant: owners, admins and `admin` keys) | yes | no |
+| [`import_provider_keys`](#import_provider_keys) | Import provider keys from a file | `POST /v1/admin/providers/import-keys` | the platform admin (single-tenant: owners, admins and `admin` keys) | no | no |
 | [`list_gateway_models`](#list_gateway_models) | List gateway models | `GET /v1/admin/models` | the platform admin (single-tenant: owners, admins and `admin` keys) | yes | no |
 | [`list_gateway_providers`](#list_gateway_providers) | List gateway providers | `GET /v1/admin/providers` | the platform admin (single-tenant: owners, admins and `admin` keys) | yes | no |
 | [`replace_gateway_model`](#replace_gateway_model) | Replace gateway model | `PUT /v1/admin/models/{id}` | the platform admin (single-tenant: owners, admins and `admin` keys) | no | no |
@@ -246,14 +247,15 @@ One model's full schema: every parameter it takes (types, ranges, defaults), its
 
 ### `list_models`
 
-The models you may use, with provider, media type, status and pricing. Filter with media_type (image, video, model3d); all=true lists every model the gateway serves, including ones your org's pool leaves out.
+The models you can use right now, with provider, media type, status and pricing: your key or account allows them, and their provider is set up here. Filter with media_type (image, video, model3d). all: true lists every model the gateway knows; is_available then says whether its provider is set up.
 
 `GET /v1/models` · on `/mcp` · needs the `generate` or `read` scope
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `all` | boolean | no | true: every model the gateway serves, including those outside the caller's org pool and app access, which generations still enforce. |
-| `media_type` | string | no | Filter by media type |
+| `all` | boolean | no | true: every model the gateway serves, including those the caller's org pool, app access or limits leave out, which generations still enforce. |
+| `available` | boolean | no | true: only the models whose provider is set up for the caller (`is_available`), so a generation would reach a vendor. |
+| `media_type` | string | no | Only this medium: `image`, `video` or `model3d`. |
 
 ### `list_providers`
 
@@ -378,7 +380,7 @@ Quote what generate_image would cost with the same arguments. Generates nothing 
 
 ### `generate_image`
 
-Generate or edit images with any image model LiteGen serves. Returns the finished images as URLs plus small previews. Find a model with list_models (media_type image) and its parameters with get_model; quote first with estimate_image_cost. Spends your budget.
+Generate or edit images with any image model LiteGen serves. Returns a link to each finished image (or the image itself, embedded, when no copy is kept), plus small previews. Find a model with list_models (media_type image) and its parameters with get_model; quote first with estimate_image_cost. Spends your budget.
 
 `POST /v1/images/generations` · on `/mcp` · needs the `generate` scope (a signed-in person also needs `generation:create`)
 
@@ -422,17 +424,19 @@ Generate or edit images with any image model LiteGen serves. Returns the finishe
 
 ### `segment_image`
 
-Cut an image into masks, or remove its background, with a segmentation model. Spends your budget.
+Cut an image into masks with a segmentation model, from point, box or text prompts. Name the image with image_generation_id or image_url. Returns each mask as an embedded PNG, white where selected. Spends your budget.
 
 `POST /v1/images/segmentations` · on `/mcp` · needs the `generate` scope (a signed-in person also needs `generation:create`)
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `image` | string | yes | The image: base64, or a `data:` URI. |
 | `model` | string | yes | A model whose `task` is `segment`. |
 | `prompts` | array | yes | What to select. |
 | `end_user` | string | no | Your own customer's id, so spend and budgets can be tracked per customer (sent as x-litegen-end-user). |
 | `idempotency_key` | string | no | 1–255 visible ASCII characters. |
+| `image` | string | no | The image: base64, or a `data:` URI. |
+| `image_generation_id` | string | no | The image to segment, by the id of the LiteGen generation that made it. |
+| `image_url` | string | no | The image to segment, by its public http(s) URL. |
 | `metadata` | object | no | Your own labels for the call, as on a generation. |
 | `strict` | boolean | no | `true` (the default) refuses a field the request has no such name for (`prompt` for `prompts`, say) with `param_unsupported`; `false` drops it and names it in `X-Litegen-Dropped-Params`. |
 | `tags` | array of string | no | Spend tags for reporting (sent as x-litegen-tags). |
@@ -1263,6 +1267,20 @@ Get gateway settings
 `GET /v1/admin/settings` · on `/admin/mcp` · needs the platform admin (single-tenant: owners, admins and `admin` keys)
 
 No arguments.
+
+### `import_provider_keys`
+
+Set providers up with the API keys in a file on LiteGen's server, without the keys passing through this conversation: LiteGen reads the file, encrypts the keys into its database, and answers with provider names, variable names and each key's last four characters. Prefer it to pasting a key into set_gateway_provider. Only files the operator listed in provider_key_files can be read; leave file out when only one is listed. Start with dry_run: true, show the user what would change, then import. A key already stored is kept unless overwrite is true. If a variable's name doesn't say whose key it is, map it with variables.
+
+`POST /v1/admin/providers/import-keys` · on `/admin/mcp` · needs the platform admin (single-tenant: owners, admins and `admin` keys)
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `dry_run` | boolean | no | Say what an import would do, and store nothing. |
+| `file` | string | no | The file to read, on the server's own disk: one the operator listed in `provider_key_files`, or one in a directory listed there. |
+| `overwrite` | boolean | no | Replace a different key that is already stored. |
+| `providers` | array of string | no | Import only these providers' keys. |
+| `variables` | object | no | Whose key a variable of the file holds, when its name doesn't say: `{"MY_IMAGE_KEY": "fal"}`, or `"bedrock.key_id"` and `"bedrock.key_secret"` for a key pair. |
 
 ### `list_gateway_models`
 

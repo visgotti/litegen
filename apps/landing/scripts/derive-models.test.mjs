@@ -515,28 +515,56 @@ test('every not_with and returned_together in the catalog reaches the page', () 
     }
   }
   assert.deepEqual(missing, []);
-  // The shipped rows whose reference image is never sent with a frame (vidu-mix's seven, frames-refs' 22): nothing
+  // The shipped rows whose reference image is never sent with a frame (Vidu's, and every other vendor that takes frames or references): nothing
   // lifts their frame rule (false), or a frame sets no shape there (null).
   const lifts = Object.fromEntries(readCatalog().map(deriveModel).filter((m) => m.refRoles.some((r) => r.notWith)).map((m) => [m.id, m.aspectRatioFrames?.unlessReference ?? null]));
   assert.deepEqual(lifts, {
+    'bfl/flux-3.1-video': null,
+    'bytedance/dreamina-seedance-2-0-260128': null,
+    'bytedance/dreamina-seedance-2-0-fast-260128': null,
+    'bytedance/dreamina-seedance-2-0-mini-260615': null,
+    'bytedance/dreamina-seedance-2-5-260628': false,
+    'bytedance/dreamina-seedance-2-5-flash-261115': false,
+    'bytedance/dreamina-seedance-2-6-261215': false,
+    'bytedance/dreamina-seedance-2-6-flash-261215': false,
+    'fal/flux-3.1-video': null,
+    'fal/flux-3.1-video-fast': null,
     'ideogram/minimax-h3': false,
     'ideogram/seedance-2': null,
     'ideogram/seedance-2-5': false,
     'minimax/MiniMax-H3': false,
     'minimax/MiniMax-H3-Highspeed': false,
     'minimax/MiniMax-H3-Lite': false,
+    'minimax/MiniMax-H3-MG': false,
     'minimax/MiniMax-H3-Max': false,
+    'minimax/MiniMax-H3-Max-Turbo': false,
+    'minimax/MiniMax-H3-NC': false,
+    'pixverse/c1': false,
+    'pixverse/v5.5': false,
+    'pixverse/v5.6': false,
+    'pixverse/v6': false,
+    'pixverse/v7': false,
+    'replicate/flux-3-video': null,
     'runway/gemini_omni_flash_1.1': null,
     'runway/gemini_omni_flash_1.2': null,
     'runway/grok_imagine_1_5': false,
     'runway/hailuo3': null,
-    'runway/seedance2': null,
-    'runway/seedance2_5': null,
-    'runway/seedance2_fast': null,
-    'runway/seedance2_mini': null,
-    'runway/wan3': null,
-    'runway/wan3_prime': null,
+    'runway/happywan': null,
+    'runway/happywan_prime': null,
+    'runway/pixverse_v7': false,
+    'runway/seedance2': false,
+    'runway/seedance2_5': false,
+    'runway/seedance2_5_flash': false,
+    'runway/seedance2_6': false,
+    'runway/seedance2_fast': false,
+    'runway/seedance2_mini': false,
+    'runway/wan3': false,
+    'runway/wan3_prime': false,
+    'tokenhub/kling-image-v4-long': null,
     'tokenhub/minimax-video-h3': false,
+    'tokenhub/minimax-video-h3-highspeed': false,
+    'tokenhub/minimax-video-h3-lite': false,
+    'tokenhub/minimax-video-h3-max': false,
     'tokenhub/pixverse-video-c1': false,
     'tokenhub/pixverse-video-v5.6': false,
     'tokenhub/pixverse-video-v6.0': false,
@@ -753,15 +781,29 @@ test('a model that takes no prompt says what it works on', () => {
   assert.equal(on({ media_type: 'model3d', params: { mesh: { kind: 'source_model' } } }), undefined);
   assert.equal(on({ media_type: 'image', task: 'generate', params: { prompts: { kind: 'segmentation_prompts' } } }), undefined);
   assert.equal(on({ media_type: 'model3d', capabilities: { image_to_3d: true } }), undefined);
-  // The shipped rows: the five mesh operations and the two segmenters.
+  // The shipped rows: the mesh operations, the clip extenders and the two segmenters.
   const shipped = Object.fromEntries(readCatalog().map(deriveModel).filter((m) => m.worksOn).map((m) => [m.id, m.worksOn]));
   assert.deepEqual(shipped, {
+    'bfl/flux-3-extend-video': 'sourceVideo',
+    'fal/flux-3-extend-video': 'sourceVideo',
+    'fal/flux-3-extend-video-draft': 'sourceVideo',
+    'fal/hyper3d-rig': 'sourceModel',
+    'fal/meshy-n1-retexture': 'sourceModel',
     'fal/meshy-rig': 'sourceModel',
+    'fal/meshy-v6-lite-retexture': 'sourceModel',
+    'fal/meshy-v7-retexture': 'sourceModel',
     'fal/sam-3': 'segmentation',
     'fal/sam-3.1': 'segmentation',
+    'fal/seed3d-v3-texture': 'sourceModel',
+    'fal/trellis-2-retexture': 'sourceModel',
     'meshy/animate': 'sourceModel',
+    'meshy/meshy-6-lite-retexture': 'sourceModel',
+    'meshy/meshy-7-retexture': 'sourceModel',
+    'meshy/meshy-n1-retexture': 'sourceModel',
     'meshy/rig': 'sourceModel',
     'tripo/animate': 'sourceModel',
     'tripo/rig': 'sourceModel',
+    'tripo/texture': 'sourceModel',
+    'tripo/texture-s1': 'sourceModel',
   });
 });

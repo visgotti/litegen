@@ -46,7 +46,7 @@ fn every_openapi_operation_is_a_tool_or_excluded() {
     let mut stale: Vec<_> = listed.difference(&ops).collect();
     stale.sort();
     assert!(stale.is_empty(), "catalog rows naming operations the API does not have: {stale:?}");
-    assert_eq!(TOOLS.len(), 123);
+    assert_eq!(TOOLS.len(), 124);
     assert_eq!(EXCLUDED.len(), 26);
 }
 
@@ -614,13 +614,29 @@ fn fit_halves_the_largest_list_and_says_so() {
 }
 
 #[test]
-fn fit_compacts_list_models_first() {
-    let model = json!({ "id": "a/b", "name": "B", "provider": "a", "media_type": "image", "status": "active", "is_available": true, "tags": ["t"], "description": "d".repeat(2000), "pricing": { "x": 1 } });
-    let fitted = fit("list_models", json!({ "object": "list", "data": vec![model; 100] }), 100_000);
+fn a_model_is_listed_by_what_an_agent_chooses_by() {
+    let model = json!({
+        "id": "a/b", "name": "B", "provider": "a", "media_type": "image", "status": "active", "is_available": true, "tags": ["t"], "description": "d".repeat(2000),
+        "capabilities": { "task": "generate", "max_images": 4 }, "pricing": { "base_cost_usd": 0.04, "variable_pricing": [] }
+    });
+    let mut list = json!({ "object": "list", "data": vec![model; 100] });
+    crate::mcp::content::summarize_models(&mut list);
+    let first = &list["data"][0];
+    assert_eq!((first["id"].as_str(), first["task"].as_str(), first["base_cost_usd"].as_f64()), (Some("a/b"), Some("generate"), Some(0.04)), "{first}");
+    assert!(first.get("capabilities").is_none() && first.get("pricing").is_none(), "{first}");
+    assert!(list["_compact"].as_str().unwrap().contains("get_model"));
+
+    // Too long still: the descriptions go before any model does, and in a
+    // catalog of many hundreds the rest of what `get_model` can say.
+    let fitted = fit("list_models", list.clone(), 100_000);
+    assert_eq!(fitted["data"].as_array().unwrap().len(), 100);
+    assert!(fitted["data"][0].get("description").is_none() && fitted["data"][0]["tags"].is_array() && fitted.get("_truncated").is_none());
+    let long = json!({ "id": "a-long-provider/a-model-with-a-long-name-2.6", "name": "A Model With a Long Name 2.6", "provider": "a-long-provider", "media_type": "image",
+        "status": "active", "is_available": false, "tags": ["image", "text-to-image", "image-to-image"], "task": "generate", "base_cost_usd": 0.0435 });
+    let fitted = fit("list_models", json!({ "object": "list", "data": vec![long; 600] }), 100_000);
+    assert_eq!(fitted["data"].as_array().unwrap().len(), 600, "every model is still listed");
     let first = &fitted["data"][0];
-    assert_eq!(first["id"], "a/b");
-    assert!(first.get("description").is_none() && first.get("pricing").is_none());
-    assert!(fitted["_compact"].as_str().unwrap().contains("get_model"));
+    assert!(first["id"].is_string() && first["is_available"].is_boolean() && first["base_cost_usd"].is_number() && first["media_type"].is_string(), "{first}");
 }
 
 /// `fetch_image` checks a preview URL with `validate_public_url` and then

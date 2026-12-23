@@ -125,7 +125,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "catalog",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "List models",
-        description: Some("The models you may use, with provider, media type, status and pricing. Filter with media_type (image, video, model3d); all=true lists every model the gateway serves, including ones your org's pool leaves out."),
+        description: Some("The models you can use right now, with provider, media type, status and pricing: your key or account allows them, and their provider is set up here. Filter with media_type (image, video, model3d). all: true lists every model the gateway knows; is_available then says whether its provider is set up."),
         catch_all: None,
     },
     ToolDef {
@@ -235,7 +235,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "images",
         gate: Gate::Scope(Scope::Generate),
         title: "Generate image",
-        description: Some("Generate or edit images with any image model LiteGen serves. Returns the finished images as URLs plus small previews. Find a model with list_models (media_type image) and its parameters with get_model; quote first with estimate_image_cost. Spends your budget."),
+        description: Some("Generate or edit images with any image model LiteGen serves. Returns a link to each finished image (or the image itself, embedded, when no copy is kept), plus small previews. Find a model with list_models (media_type image) and its parameters with get_model; quote first with estimate_image_cost. Spends your budget."),
         catch_all: None,
     },
     ToolDef {
@@ -246,7 +246,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "images",
         gate: Gate::Scope(Scope::Generate),
         title: "Segment image",
-        description: Some("Cut an image into masks, or remove its background, with a segmentation model. Spends your budget."),
+        description: Some("Cut an image into masks with a segmentation model, from point, box or text prompts. Name the image with image_generation_id or image_url. Returns each mask as an embedded PNG, white where selected. Spends your budget."),
         catch_all: None,
     },
     ToolDef {
@@ -907,6 +907,17 @@ pub static TOOLS: &[ToolDef] = &[
         gate: Gate::GatewayAdmin,
         title: "Get gateway settings",
         description: None,
+        catch_all: None,
+    },
+    ToolDef {
+        name: "import_provider_keys",
+        method: Http::Post,
+        path: "/v1/admin/providers/import-keys",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "Import provider keys from a file",
+        description: Some("Set providers up with the API keys in a file on LiteGen's server, without the keys passing through this conversation: LiteGen reads the file, encrypts the keys into its database, and answers with provider names, variable names and each key's last four characters. Prefer it to pasting a key into set_gateway_provider. Only files the operator listed in provider_key_files can be read; leave file out when only one is listed. Start with dry_run: true, show the user what would change, then import. A key already stored is kept unless overwrite is true. If a variable's name doesn't say whose key it is, map it with variables."),
         catch_all: None,
     },
     ToolDef {

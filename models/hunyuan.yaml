@@ -1,64 +1,16 @@
 models:
   # Tencent Hunyuan on the Tencent Cloud API. TC3-HMAC-SHA256 (SecretId=key_id,
   # SecretKey=key_secret, region=ap-guangzhou). RPC-style POST / with
-  # X-TC-Action header. Tencent is moving Hunyuan to TokenHub: "迁移后，原平台将不再
-  # 新增模型能力，并停止支持新购模型服务。用户已购买的模型服务可继续使用，暂不受影响" — these
-  # rows stay for the buyers who still use them; new Hunyuan models and new
-  # customers are the `tokenhub` provider (models/tokenhub.yaml).
-  # @see https://cloud.tencent.com/document/product/1729/105925 (2026-11-04)
-  # Image product: hunyuan.tencentcloudapi.com (v2023-09-01, async submit/query).
-  - id: hunyuan/hunyuan-image
-    provider: hunyuan
-    media_type: image
-    display_name: Hunyuan Image
-    description: Tencent Hunyuan text-to-image (async SubmitHunyuanImageJob).
-    docs_url: https://cloud.tencent.com/document/product/1729/105969
-    # Pay-as-you-go (后付费) 0.5 CNY per image at every monthly volume, converted
-    # at the ECB reference rate for 2026-09-11 (1 CNY = 0.14907 USD, via
-    # https://api.frankfurter.dev/v1/latest?base=CNY&symbols=USD): $0.0745.
-    # @see https://cloud.tencent.com/document/product/1729/105925 (2026-09-11)
-    pricing: { base_cost_usd: 0.0745 }
-    capabilities: { text_to_image: true, image_to_image: true }
-    prompt: { required: true, max_length: 1024 }
-    params:
-      negative_prompt: { kind: string, max_length: 1024 }
-      # Seed: "不传：随机种子生成。 正数：固定种子生成。 扩写开启时固定种子不生效，将保持随机。"
-      # (unset is random, a positive seed is fixed, and a fixed seed has no effect
-      # while Revise is on, which is the default). Revise: "如果上传了参考图，扩写关闭
-      # 不生效，将保持开启。" (with a reference image Revise stays on). So a seed goes
-      # with Revise 0 (prompt expansion off), and one beside a reference image
-      # or an explicit Revise 1 is refused (2026-11-03).
-      # @see https://raw.githubusercontent.com/TencentCloud/tencentcloud-sdk-go/master/tencentcloud/hunyuan/v20230901/models.go (2026-10-30)
-      seed: { kind: seed, min: 1, max: 2147483647 }
-      # Resolution is an enum of eight W:H values (default 1024:1024); the
-      # adapter sends WxH as W:H. With a ContentImage only the first four apply,
-      # and the adapter refuses the other four (2026-11-03).
-      # @see https://cloud.tencent.com/document/product/1729/105969 (2026-09-11)
-      size:
-        kind: size
-        mode: enum
-        values: [[768,768],[768,1024],[1024,768],[1024,1024],[720,1280],[1280,720],[768,1280],[1280,768]]
-    ref_inputs:
-      max_total: 1
-      default_role: init
-      provider_format: { form: base64 }
-      roles:
-        init: { required: false, min_count: 0, max_count: 1 }
-    # Only SubmitHunyuanImageJob parameters: Tencent fails a request carrying an
-    # undefined parameter (UnknownParameter). RspImgType belongs to the sync
-    # TextToImageLite action, not this one.
-    # @see https://cloud.tencent.com/document/api/1729/101847 (UnknownParameter)
-    extra_allowlist: [Style, LogoAdd, Revise]
-    extra_params:
-      # From Tencent Cloud's SDK models (drift snapshot hunyuan/hunyuan-models.txt: *int64); Revise 0 or 1 (the comment above); Style stays untyped.
-      LogoAdd: { kind: int }
-      Revise: { kind: int, values: [0, 1] }
-    tags: [text-to-image, image-to-image]
-
-  # Hunyuan Image 3.0 (混元生图 3.0) ran on aiart's SubmitTextToImageJob and
-  # QueryTextToImageJob until aiart release 31 deleted both (2026-09-22); its
-  # row was retired 2026-10-30. Its successor on TokenHub, hy-image-v3, retires
-  # there on 2026-11-12; tokenhub/hy-image-v3.5-preview is carried instead.
+  # X-TC-Action header. Its video product (混元生视频, vclm) is all that is left:
+  # Tencent moved Hunyuan to TokenHub and closed the old model platform on
+  # 2026-09-30 ("2026 年 9 月 30 日 00:00 全面停服下线 旧平台控制台、API 接口同步关停"), so
+  # hunyuan/hunyuan-image (SubmitHunyuanImageJob) was retired here on 2026-12-23;
+  # tokenhub/hy-image-v3.5 succeeds it. Hunyuan Image 3.0 (hunyuan-image-3) went on
+  # 2026-10-30, after aiart release 31 deleted its two actions.
+  # New Hunyuan models and new customers are the `tokenhub` provider
+  # (models/tokenhub.yaml).
+  # @see https://cloud.tencent.com/announce/detail/2287 (2026-05-12; read 2026-12-23)
+  # @see https://cloud.tencent.com/announce/detail/2405 (2026-08-28; read 2026-12-23)
   # @see https://cloud.tencent.com/document/product/1668/88078 (aiart release notes; 2026-10-30)
 
   # Video product (混元生视频 / vclm): vclm.tencentcloudapi.com (v2024-05-23).
@@ -81,6 +33,11 @@ models:
     display_name: Hunyuan Video
     description: Tencent Hunyuan text/image-to-video (async SubmitHunyuanToVideoJob on vclm).
     docs_url: https://cloud.tencent.com/document/api/1616/126160
+    # Closed to new buyers, and still served: "原平台将不再新增模型能力，并停止支持新购模型服务。用户已购买的
+    # 模型服务可继续使用，暂不受影响". The page is dated 2026-06-10 and names no end date.
+    # @see https://cloud.tencent.com/document/product/1616/118994 (2026-12-23)
+    deprecated_at: 2026-06-10
+    replaced_by: tokenhub/hy-video-v1.5
     # 混元生视频, 5 s 720p from text or an image: 1.5 credits (积分) per job;
     # pay-as-you-go credits are 1.2 CNY each, so 1.8 CNY, converted at the ECB
     # reference rate for 2026-09-11 (1 CNY = 0.14907 USD, via
@@ -133,6 +90,11 @@ models:
     display_name: Hunyuan Video I2V
     description: Tencent Hunyuan image-to-video at 480p/720p/1080p (async SubmitImageToVideoGeneralJob on vclm).
     docs_url: https://cloud.tencent.com/document/api/1616/124465
+    # Closed to new buyers, and still served: "原平台将不再新增模型能力，并停止支持新购模型服务。用户已购买的
+    # 模型服务可继续使用，暂不受影响". The page is dated 2026-06-10 and names no end date.
+    # @see https://cloud.tencent.com/document/product/1616/118994 (2026-12-23)
+    deprecated_at: 2026-06-10
+    replaced_by: tokenhub/hy-video-v1.5
     # 图生视频, 5 s: 2 credits (积分) at 480p, 5 credits at 720p/1080p;
     # pay-as-you-go credits are 1.2 CNY each, so the default 720p job is 6 CNY
     # (480p: 2.4 CNY, $0.358), converted at the ECB reference rate for

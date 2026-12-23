@@ -1,0 +1,45 @@
+# notice
+(no retirement notice)
+
+# POST /image-to-video/kling-4.5-preview request body
+| Field Path | Type | Required | Default | Enum |
+| --- | --- | ---: | --- | --- |
+| `contents` | array | Yes | - | - |
+| `contents[].type` | string | Yes | - | `prompt`, `first_frame`, `last_frame` |
+| `settings` | object | No | - | - |
+| `settings.resolution` | string | No | `1080p` | `480p`, `1080p` |
+| `settings.duration` | int | No | `30` | `3`, `4`, `5`, `6`, `7`, `8`, `9`, `10`, `11`, `12`, `13`, `14`, `15`, `16`, `17`, `18`, `19`, `20`, `21`, `22`, `23`, `24`, `25`, `26`, `27`, `28`, `29`, `30`, `31`, `32`, `33`, `34`, `35`, `36`, `37`, `38`, `39`, `40`, `41`, `42`, `43`, `44`, `45` |
+| `settings.prompt_mode` | string | No | `director` | `director`, `precision` |
+| `options` | object | No | - | - |
+| `options.callback_url` | string | No | - | - |
+| `options.external_task_id` | string | No | - | - |
+| `options.watermark_info` | object | No | - | - |
+| `options.watermark_info.enabled` | boolean | No | `false` | - |
+
+# field notes
+- `contents`: The reference format is as follows, with detailed parameter descriptions provided below:
+- `contents[].type.prompt`: The prompt can include positive and negative descriptions
+- `contents[].type.prompt`: The prompt length limit depends on the character type. English-only input supports up to 52,000 characters, and non-English-only input supports up to 22,000 characters. Mixed input must satisfy E / 52000 + N / 22000 <= 1, where E is the number of English characters and N is the number of non-English characters.
+- `contents[].type.prompt`: Defined in JSON format, as follows:
+- `contents[].type.first_frame / last_frame`: Image reference input, including first frame and last frame images. First frame required, last frame optional. A last frame alone is not supported.
+- `contents[].type.first_frame / last_frame`: Defined in JSON format, as follows:
+- `contents[].type.first_frame / last_frame`: Supported image formats: .jpg / .jpeg / .png.
+- `contents[].type.first_frame / last_frame`: The size of the image file cannot exceed 30MB.
+- `contents[].type.first_frame / last_frame`: The width and height of the image must be no less than 300px, and the aspect ratio of the image should fall within the range of 2:5 to 5:2.
+- `contents[].type.first_frame / last_frame`: Exactly one first frame is required. You may optionally provide one last frame, for a maximum of two images in total. Providing only a last frame is not supported.
+- `contents[].type.first_frame / last_frame`: If both first_frame and last_frame are provided, list the images in contents in the order of first frame, then last frame. It is recommended to reference each image in the prompt via @id and describe its role.
+- `settings.resolution`: 480p: Output video with a resolution of 480p. Setting 480p enables Draft Mode: generate a low-resolution draft for quick validation, then convert it to a 1080p final cut within 14 days of success. See [Draft to Video](https://kling.ai/document-api/api/video/4-5-preview/draft-to-video).
+- `settings.resolution`: 1080p: Output video with a resolution of 1080p.
+- `settings.resolution`: Output resolution is controlled by this parameter. Mentioning a resolution only in the prompt does not enable the corresponding output settings.
+- `settings.duration`: When this parameter is set, its value takes precedence over any duration requested in the prompt.
+- `settings.duration`: When this parameter is omitted, the model uses an explicit duration identified in the prompt. For example, "Generate a 15-second video" sets the target duration to 15 seconds.
+- `settings.duration`: When this parameter is omitted and no explicit duration is identified in the prompt, the default is 30 seconds.
+- `settings.duration`: The final target duration is used for output video billing and is returned as usage.output_duration in the Query Task response.
+- `settings.prompt_mode`: Defaults to director. Enterprise users with strong prompt-engineering capability can set it to precision to control the prompt themselves.
+- `settings.prompt_mode`: Access is restricted to allowlisted enterprise users. Contact your sales representative to request access. An error will be returned if a user without the required access sets this parameter to precision.
+- `options.callback_url`: If configured, the server will actively notify when the task status changes
+- `options.callback_url`: For specific message schema, see [Callback Protocol](https://kling.ai/document-api/api/get-started/callbacks)
+- `options.external_task_id`: Will not overwrite the system-generated task ID, but can be used for task queries
+- `options.external_task_id`: Must be unique within a single user account
+- `options.watermark_info`: Defined through the enabled parameter:
+- `options.watermark_info`: Custom watermarks are not currently supported
