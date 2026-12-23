@@ -191,12 +191,15 @@ class PriceRule(TypedDict):
     Rules apply in order to a running price that starts at ``base_cost_usd``.
     When every ``when`` entry matches the request — a param as sent or its
     default, an ``extra.<field>``, or a derived fact (``views``,
-    ``keyframes``, ``animations``, ``duration_seconds``, ``megapixels``), with
-    ``"*"`` meaning any value present — the rule's one effect applies: a price
-    (``usd``), a rate (``per_second_usd``, ``per_megapixel_usd``,
-    ``per_item_usd`` × the ``per_item`` count) or an adjustment
-    (``multiply``, ``add_usd``, or ``multiply_per_megapixel_above``: the
-    price × megapixels ÷ that anchor, for an image larger than it).
+    ``keyframes``, ``animations``, ``references``, ``duration_seconds``,
+    ``megapixels``, and for a video operation its source clip's
+    ``source_seconds``, ``source_seconds_started`` and ``source_megapixels``),
+    with ``"*"`` meaning any value present — the rule's one effect applies: a
+    price (``usd``), a rate (``per_second_usd``, ``per_megapixel_usd``,
+    ``per_item_usd`` × the ``per_item`` fact) or an adjustment
+    (``multiply``, ``add_usd``, ``add_per_item_usd`` × the ``per_item`` fact,
+    or ``multiply_per_megapixel_above``: the price × megapixels ÷ that anchor,
+    for an image larger than it).
     ``/cost``, the quota reservation and the charge all use them.
     """
 
@@ -205,6 +208,7 @@ class PriceRule(TypedDict):
     per_second_usd: NotRequired[float | None]
     per_megapixel_usd: NotRequired[float | None]
     per_item_usd: NotRequired[float | None]
+    add_per_item_usd: NotRequired[float | None]
     per_item: NotRequired[str | None]
     multiply: NotRequired[float | None]
     multiply_per_megapixel_above: NotRequired[float | None]

@@ -13,10 +13,16 @@ use crate::types::BaseGenerationRequest;
 /// Derived facts a rule may name besides the model's params.
 pub const DERIVED_FACTS: &[&str] = &["views", "added_views", "keyframes", "animations", "duration_seconds", "megapixels", "references"];
 
+/// The facts of the clip a video operation works on, as its bytes measure it:
+/// its seconds, those rounded up, and its frame's megapixels. Only a model
+/// that takes a `source_video` has them.
+pub const SOURCE_FACTS: &[&str] = &["source_seconds", "source_seconds_started", "source_megapixels"];
+
 /// What a price reads about one request: every param it sent, else the
 /// model's default for it; `extra.<field>` for each vendor field; and the
 /// derived facts — the `views`, `keyframes` and `animations` counts, the
-/// clip's `duration_seconds` and the image's `megapixels`.
+/// clip's `duration_seconds`, the image's `megapixels`, and an operation's
+/// [`SOURCE_FACTS`].
 #[derive(Debug, Clone, Default)]
 pub struct PriceFacts(Map<String, Value>);
 
@@ -88,6 +94,16 @@ impl PriceFacts {
             .and_then(|(w, h)| Some(w.trim().parse::<f64>().ok()? * h.trim().parse::<f64>().ok()? / 1_000_000.0))
             .unwrap_or(1.0);
         facts.insert("megapixels".into(), Value::from(megapixels));
+        // The source clip an operation was given (`VideoExtras::source`).
+        if let Some(source) = facts.remove("source") {
+            if let Some(seconds) = source["duration_s"].as_f64() {
+                facts.insert("source_seconds".into(), Value::from(seconds));
+                facts.insert("source_seconds_started".into(), Value::from(seconds.ceil()));
+            }
+            if let (Some(width), Some(height)) = (source["width"].as_f64(), source["height"].as_f64()) {
+                facts.insert("source_megapixels".into(), Value::from(width * height / 1_000_000.0));
+            }
+        }
         Self(facts)
     }
 
@@ -153,6 +169,8 @@ impl PriceRule {
             rate * facts.number("megapixels")
         } else if let (Some(rate), Some(list)) = (self.per_item_usd, self.per_item.as_deref()) {
             rate * facts.number(list)
+        } else if let (Some(rate), Some(list)) = (self.add_per_item_usd, self.per_item.as_deref()) {
+            price + rate * facts.number(list)
         } else if let Some(k) = self.multiply {
             price * k
         } else if let Some(anchor) = self.multiply_per_megapixel_above {
@@ -166,10 +184,19 @@ impl PriceRule {
 
     /// How many effects the rule names: exactly one is valid.
     pub fn effects(&self) -> usize {
-        [self.usd, self.per_second_usd, self.per_megapixel_usd, self.per_item_usd, self.multiply, self.multiply_per_megapixel_above, self.add_usd]
-            .iter()
-            .filter(|e| e.is_some())
-            .count()
+        [
+            self.usd,
+            self.per_second_usd,
+            self.per_megapixel_usd,
+            self.per_item_usd,
+            self.add_per_item_usd,
+            self.multiply,
+            self.multiply_per_megapixel_above,
+            self.add_usd,
+        ]
+        .iter()
+        .filter(|e| e.is_some())
+        .count()
     }
 }
 
@@ -192,6 +219,24 @@ pub fn row_price_usd(schema: &ModelSchema) -> f64 {
         Ok(base) => unit_price_usd(schema, &PriceFacts::new(schema, &base, &Value::Null)),
         Err(_) => schema.pricing.base_cost_usd,
     }
+}
+
+/// Whether the price follows the clip a video operation is given, so a quote
+/// reads and measures the clip as the generation does: a rule reads one of its
+/// facts, or the seconds of a model with no length of its own to ask for,
+/// which makes a clip as long as its source.
+pub fn priced_by_source(schema: &ModelSchema) -> bool {
+    let keeps_its_length = !schema.params.contains_key("duration_seconds");
+    schema.params.contains_key("source_video")
+        && schema.pricing.variable_pricing.iter().any(|rule| {
+            let seconds = rule.per_second_usd.map(|_| "duration_seconds");
+            rule.when
+                .keys()
+                .map(String::as_str)
+                .chain(rule.per_item.as_deref())
+                .chain(seconds)
+                .any(|fact| SOURCE_FACTS.contains(&fact) || (keeps_its_length && fact == "duration_seconds"))
+        })
 }
 
 /// The vendor's price for one output of this request.
@@ -355,6 +400,93 @@ models:
         assert!((at("2048x2048") - 4.0 * at("1024x1024")).abs() < 1e-9, "{} vs {}", at("2048x2048"), at("1024x1024"));
         assert!((at("512x512") - at("1024x1024")).abs() < 1e-9, "never below the anchor");
         assert!((price(&m, json!({})) - at("1024x1024")).abs() < 1e-9, "no size is the anchor");
+    }
+
+    /// A video operation: `row`, but working on a source clip.
+    fn operation(params: &str, rules: &str) -> ModelSchema {
+        let yaml = format!(
+            r#"
+models:
+  - id: x/m
+    provider: x
+    media_type: video
+    task: video_edit
+    display_name: M
+    pricing:
+      base_cost_usd: 0.5
+      variable_pricing:
+{rules}
+    capabilities: {{}}
+    prompt: {{ required: true }}
+    params:
+      source_video: {{ kind: source_video, formats: [mp4] }}
+{params}
+"#
+        );
+        crate::capabilities::CapabilityRegistry::from_yaml_strs(&[("t.yaml", &yaml)]).unwrap().get("x/m").unwrap().clone()
+    }
+
+    const EXTENDS: &str = "      duration_seconds: { kind: int, min: 2, max: 10, default: 6 }\n      resolution: { kind: string, enum_values: [480p, 720p], default: 480p }";
+
+    /// A vendor that bills the clip it is given beside the one it makes. fal's
+    /// own example for Grok Imagine: "a 6-second 480p video from a 6-second
+    /// input costs $0.36".
+    #[test]
+    fn a_rule_adds_a_rate_over_the_source_clips_seconds() {
+        let m = operation(EXTENDS, "        - { per_second_usd: 0.05 }\n        - { when: { resolution: 720p }, per_second_usd: 0.07 }\n        - { add_per_item_usd: 0.01, per_item: source_seconds }");
+        let of = |source: f64, seconds: f64, resolution: &str| {
+            price(&m, json!({ "duration_seconds": seconds, "resolution": resolution, "source": { "duration_s": source } }))
+        };
+        assert!((of(6.0, 6.0, "480p") - 0.36).abs() < 1e-9);
+        assert!((of(12.5, 10.0, "720p") - 0.825).abs() < 1e-9, "10 × $0.07 + 12.5 × $0.01, the source's fraction included");
+    }
+
+    /// Luma bills "per started source second".
+    #[test]
+    fn a_started_second_of_the_source_counts_whole() {
+        let m = operation("", "        - { per_item_usd: 0.06, per_item: source_seconds_started }");
+        let of = |source: f64| price(&m, json!({ "source": { "duration_s": source } }));
+        assert!((of(5.0) - 0.30).abs() < 1e-9, "{}", of(5.0));
+        assert!((of(5.001) - 0.36).abs() < 1e-9, "{}", of(5.001));
+    }
+
+    /// xAI's edit keeps its source's size, and bills by it.
+    #[test]
+    fn a_rule_can_name_the_sources_size() {
+        let m = operation("", "        - { usd: 0.05 }\n        - { when: { source_megapixels: { gt: 0.42 } }, usd: 0.07 }");
+        let of = |w: u32, h: u32| price(&m, json!({ "source": { "duration_s": 1.0, "width": w, "height": h } }));
+        assert_eq!((of(854, 480), of(480, 854), of(640, 640)), (0.05, 0.05, 0.05), "480p, whatever its shape");
+        assert_eq!((of(1280, 720), of(1920, 1080)), (0.07, 0.07));
+    }
+
+    #[test]
+    fn an_added_rate_counts_any_fact_and_adds_nothing_for_none() {
+        let m = row_of("image", "      quality: { kind: string, enum_values: [hd] }", "        - { add_per_item_usd: 0.01, per_item: references }");
+        let of = |n: usize| {
+            let refs: Vec<Value> = (0..n).map(|_| json!({ "type": "url", "value": "a" })).collect();
+            unit_price_usd(&m, &PriceFacts::new(&m, &base(Value::Null, Value::from(refs)), &json!({})))
+        };
+        assert!((of(0) - 0.5).abs() < 1e-9 && (of(3) - 0.53).abs() < 1e-9, "{} {}", of(0), of(3));
+    }
+
+    /// A quote reads the source clip only where the price needs it.
+    #[test]
+    fn a_row_says_whether_its_price_follows_the_source() {
+        let fixed = "      duration_seconds: { kind: int, min: 2, max: 10, default: 6 }";
+        for (params, rules, follows) in [
+            (fixed, "        - { per_second_usd: 0.1 }\n        - { add_per_item_usd: 0.01, per_item: source_seconds }", true),
+            (fixed, "        - { when: { source_megapixels: { gt: 1 } }, usd: 1 }", true),
+            // The request names the length, as on Veo's extend.
+            (fixed, "        - { per_second_usd: 0.1 }", false),
+            (fixed, "        - { when: { duration_seconds: { gt: 5 } }, usd: 1 }", false),
+            // The clip's own length is the price's.
+            ("", "        - { per_second_usd: 0.1 }", true),
+            ("", "        - { when: { duration_seconds: { gt: 5 } }, usd: 1 }", true),
+            ("", "        - { usd: 0.1 }", false),
+        ] {
+            assert_eq!(priced_by_source(&operation(params, rules)), follows, "{params} {rules}");
+        }
+        assert!(!priced_by_source(&row(VIDEO_PARAMS, "        - { per_second_usd: 0.1 }")), "no source to follow");
     }
 
     #[test]

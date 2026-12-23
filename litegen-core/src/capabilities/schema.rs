@@ -147,14 +147,17 @@ pub struct ModelPricing {
 /// One pricing rule. When every `when` entry matches the request, its one
 /// effect applies: a price (`usd`), a rate (`per_second_usd` × the clip's
 /// seconds, `per_megapixel_usd` × the image's megapixels, `per_item_usd` × the
-/// count of the `per_item` list) or an adjustment (`multiply`, `add_usd`).
+/// `per_item` fact) or an adjustment (`multiply`, `add_usd`, or
+/// `add_per_item_usd` × the `per_item` fact, on top of the price so far).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PriceRule {
     /// Request facts the rule needs: a param (as sent, else its default), an
     /// `extra.<field>`, or a derived fact (the `views`, `added_views`,
     /// `keyframes`, `animations` and `references` counts, `duration_seconds`,
-    /// `megapixels`), each mapped to the value it must have, `"*"` for any
+    /// `megapixels`, and for a video operation its source clip's
+    /// `source_seconds`, `source_seconds_started` (rounded up) and
+    /// `source_megapixels`), each mapped to the value it must have, `"*"` for any
     /// value present, or a range a number must fall in, such as
     /// `{"gt": 1.048576, "lte": 4.194304}` (`gt`, `gte`, `lt`, `lte`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -168,7 +171,12 @@ pub struct PriceRule {
     pub per_megapixel_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_item_usd: Option<f64>,
-    /// The list `per_item_usd` counts (`animations`, `views`, `keyframes`).
+    /// Added to the price so far, for a vendor that bills an input beside the
+    /// output: each second of the clip an edit is given, each reference image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_per_item_usd: Option<f64>,
+    /// The derived fact `per_item_usd` and `add_per_item_usd` count
+    /// (`animations`, `references`, `source_seconds`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_item: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -485,7 +493,11 @@ pub struct ParamSpecSourceVideo {
     /// Containers the vendor accepts: `mp4`, `mov`, `webm`, `gif`.
     #[serde(default)]
     pub formats: Vec<String>,
-    /// The longest source it takes, in seconds.
+    /// The shortest source it takes, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_duration_s: Option<f64>,
+    /// The longest source it takes, in seconds. One that runs a frame over
+    /// (0.05 s) passes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_duration_s: Option<f64>,
     /// Only the vendor's own earlier generations, on the same account (Luma,

@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use reqwest::multipart::{Form, Part};
 use reqwest::Client;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -11,7 +12,7 @@ use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::key_check::{KeyCheck, KeyVerdict, Question};
 use crate::providers::{
     build_cost_estimate, ApiKeyPool, BaseGenerationRequest, CancelOutcome, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider,
-    ProviderError, ProviderInstanceConfig,
+    ProviderError, ProviderInstanceConfig, VideoSource,
 };
 use crate::types::*;
 
@@ -30,17 +31,21 @@ struct Region {
     /// Virginia's "Not supported", the base URL page lists it, and it answers.)
     /// @see <https://www.alibabacloud.com/help/en/model-studio/base-url> (2026-12-23)
     shared: Option<&'static str>,
+    /// It keeps a file for a request, on that host: "This feature is available
+    /// in the Singapore and China (Beijing) regions."
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/get-temporary-file-url> (2026-12-23)
+    keeps_files: bool,
 }
 
 /// Singapore first: the international region is the default, and the one the
 /// catalog's prices are from.
 const REGIONS: [Region; 6] = [
-    Region { id: "ap-southeast-1", shared: Some("https://dashscope-intl.aliyuncs.com") },
-    Region { id: "cn-beijing", shared: Some("https://dashscope.aliyuncs.com") },
-    Region { id: "cn-hongkong", shared: Some("https://cn-hongkong.dashscope.aliyuncs.com") },
-    Region { id: "us-east-1", shared: Some("https://dashscope-us.aliyuncs.com") },
-    Region { id: "eu-central-1", shared: None },
-    Region { id: "ap-northeast-1", shared: None },
+    Region { id: "ap-southeast-1", shared: Some("https://dashscope-intl.aliyuncs.com"), keeps_files: true },
+    Region { id: "cn-beijing", shared: Some("https://dashscope.aliyuncs.com"), keeps_files: true },
+    Region { id: "cn-hongkong", shared: Some("https://cn-hongkong.dashscope.aliyuncs.com"), keeps_files: false },
+    Region { id: "us-east-1", shared: Some("https://dashscope-us.aliyuncs.com"), keeps_files: false },
+    Region { id: "eu-central-1", shared: None, keeps_files: false },
+    Region { id: "ap-northeast-1", shared: None, keeps_files: false },
 ];
 
 /// The credential field naming the workspace a key belongs to
@@ -68,7 +73,20 @@ pub(crate) struct ModelStudio {
     auth: AuthSpec,
     client: Client,
     timeout: Duration,
+    /// Sends a file to the storage address Alibaba's answer names. It connects
+    /// only to public addresses, follows no redirect, and carries no key and
+    /// none of the operator's headers.
+    pub(crate) uploads: Client,
+    /// Whether that address must be a public one before anything is sent (an
+    /// IP literal never reaches the client's resolver). Tests turn it off.
+    pub(crate) public_uploads_only: bool,
 }
+
+/// `X-DashScope-Async: enable`: queue the call as a task.
+const QUEUED: (&str, &str) = ("X-DashScope-Async", "enable");
+/// "you must explicitly add the parameter `X-DashScope-OssResourceResolve:
+/// enable`" to a call that names a stored file.
+const READS_FILES: (&str, &str) = ("X-DashScope-OssResourceResolve", "enable");
 
 impl ModelStudio {
     pub(crate) fn new(timeout: Duration) -> Self {
@@ -78,6 +96,8 @@ impl ModelStudio {
             auth: AuthSpec::bearer(),
             client: crate::providers::api_client(timeout, &Default::default()),
             timeout,
+            uploads: crate::util::ssrf::public_only_upload_client(Duration::from_secs(300)),
+            public_uploads_only: true,
         }
     }
 
@@ -163,20 +183,107 @@ impl ModelStudio {
     /// `POST {path}`: Model Studio's answer, or with `background` the task it
     /// queued for it (`X-DashScope-Async: enable`).
     pub(crate) async fn post(&self, path: &str, body: &Value, background: bool) -> Result<Value, ProviderError> {
-        let creds = self.creds()?;
-        let mut request = self.client.post(format!("{}{path}", self.api_base(&creds)?)).json(body);
-        if background {
-            request = request.header("X-DashScope-Async", "enable");
+        self.post_as(&self.creds()?, path, body, if background { &[QUEUED] } else { &[] }).await
+    }
+
+    async fn post_as(&self, creds: &ProviderCredentials, path: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value, ProviderError> {
+        let mut request = self.client.post(format!("{}{path}", self.api_base(creds)?)).json(body);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
-        crate::providers::read_vendor_json(self.send(request, &creds, true).await?, "Alibaba").await
+        crate::providers::read_vendor_json(self.send(request, creds, true).await?, "Alibaba").await
     }
 
     /// Queue `body` as a task: its id.
     pub(crate) async fn submit(&self, path: &str, body: &Value) -> Result<String, ProviderError> {
-        let answer = self.post(path, body, true).await?;
-        answer["output"]["task_id"].as_str().filter(|id| !id.is_empty()).map(String::from).ok_or_else(|| {
-            failed(format!("Alibaba named no task: {}", words(&answer).unwrap_or_else(|| "its answer has no task_id".into())), Some(answer.clone()))
-        })
+        task_id(self.post(path, body, true).await?)
+    }
+
+    /// Queue a task on a clip, whose body `body` makes from the clip's address:
+    /// a model takes a video by its address alone, and a clip litegen holds has
+    /// none Alibaba can reach in every deployment, so it goes to Model Studio's
+    /// own temporary storage first. One key does both, since "API keys of
+    /// different primary accounts cannot read files across accounts" and a
+    /// pool may hold several.
+    pub(crate) async fn submit_on_clip(&self, path: &str, model: &str, clip: &VideoSource, body: impl FnOnce(&str) -> Value) -> Result<String, ProviderError> {
+        let creds = self.creds()?;
+        let address = self.store(&creds, model, clip).await?;
+        task_id(self.post_as(&creds, path, &body(&address), &[QUEUED, READS_FILES]).await?)
+    }
+
+    /// Put a clip in Model Studio's temporary storage, where `model` alone can
+    /// read it, on this account alone, for 48 hours: `oss://{key}`. `GET
+    /// /uploads?action=getPolicy` answers a form to fill in, and where to POST
+    /// it. Neither call bills, so either may be made again.
+    ///
+    /// The storage address comes from an answer, so it must be public before
+    /// anything is sent there. The form is a credential: it is in no error.
+    ///
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/get-temporary-file-url> (2026-12-23) — Verbatim: "The file
+    ///   URL concatenation logic: `oss://` + `key`"
+    async fn store(&self, creds: &ProviderCredentials, model: &str, clip: &VideoSource) -> Result<String, ProviderError> {
+        let host = match self.own_base() {
+            Some(base) => base.trim_end_matches('/').to_string(),
+            None => match Self::region(creds)? {
+                Region { shared: Some(host), keeps_files: true, .. } => format!("{host}/api/v1"),
+                Region { id, .. } => {
+                    return Err(ProviderError::InvalidRequest(format!(
+                        "alibaba takes a clip by its address, and stores one for a request in ap-southeast-1 and cn-beijing only, not {id}: use a key of one of those"
+                    )));
+                }
+            },
+        };
+        let request = self.client.get(format!("{host}/uploads")).query(&[("action", "getPolicy"), ("model", model)]);
+        let answer = crate::providers::read_vendor_json(self.send(request, creds, false).await?, "Alibaba").await?;
+        let policy = &answer["data"];
+        let given = |name: &str| given(policy[name].as_str()).ok_or_else(|| failed(format!("Alibaba's upload form has no {name}"), None));
+        if let Some(most) = policy["max_file_size_mb"].as_u64().filter(|mb| clip.bytes.len() as u64 > mb.saturating_mul(1_000_000)) {
+            return Err(failed(format!("Alibaba stores a clip of at most {most} MB for a request; this one is {} MB", clip.bytes.len().div_ceil(1_000_000)), None));
+        }
+        let at = given("upload_host")?;
+        if self.public_uploads_only {
+            use crate::util::ssrf::UrlCheckError;
+            crate::util::ssrf::check_public_url(at).await.map_err(|why| {
+                let (message, retryable) = match why {
+                    UrlCheckError::Lookup(e) => (format!("Alibaba's upload address could not be looked up: {e}"), true),
+                    UrlCheckError::Refused(e) => (format!("Alibaba's upload address is not a public one: {e}"), false),
+                };
+                ProviderError::RequestFailed { message, status_code: None, provider_error: None, retryable }
+            })?;
+        }
+        let format = if clip.content_type.starts_with("video/quicktime") { "mov" } else { "mp4" };
+        let key = format!("{}/{}.{format}", given("upload_dir")?.trim_end_matches('/'), uuid::Uuid::new_v4());
+        // The file goes last: storage reads no field after it.
+        let form = [
+            ("OSSAccessKeyId", given("oss_access_key_id")?),
+            ("Signature", given("signature")?),
+            ("policy", given("policy")?),
+            ("x-oss-object-acl", given("x_oss_object_acl")?),
+            ("x-oss-forbid-overwrite", given("x_oss_forbid_overwrite")?),
+            ("key", key.as_str()),
+            ("success_action_status", "200"),
+        ]
+        .into_iter()
+        .fold(Form::new(), |form, (name, value)| form.text(name, value.to_string()));
+        let file = Part::stream_with_length(clip.bytes.clone(), clip.bytes.len() as u64)
+            .file_name(format!("clip.{format}"))
+            .mime_str(if format == "mov" { "video/quicktime" } else { "video/mp4" })
+            .map_err(|e| failed(format!("alibaba clip type: {e}"), None))?;
+        let sent = self.uploads.post(at).multipart(form.part("file", file)).send().await.map_err(|e| ProviderError::RequestFailed {
+            message: format!("Alibaba's storage took no clip: {}", e.without_url()),
+            status_code: None,
+            provider_error: None,
+            retryable: true,
+        })?;
+        if !sent.status().is_success() {
+            return Err(ProviderError::RequestFailed {
+                message: format!("Alibaba's storage refused the clip: HTTP {}", sent.status()),
+                status_code: Some(sent.status().as_u16()),
+                provider_error: None,
+                retryable: sent.status().is_server_error(),
+            });
+        }
+        Ok(format!("oss://{key}"))
     }
 
     /// `GET /tasks/{id}`: a task as it stands.
@@ -241,6 +348,13 @@ fn given(value: Option<&str>) -> Option<&str> {
 /// Whether `s` is one DNS label, which can't end a host name and start another.
 fn is_host_label(s: &str) -> bool {
     s.len() <= 63 && !s.starts_with('-') && !s.ends_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The task an answer names.
+fn task_id(answer: Value) -> Result<String, ProviderError> {
+    answer["output"]["task_id"].as_str().filter(|id| !id.is_empty()).map(String::from).ok_or_else(|| {
+        failed(format!("Alibaba named no task: {}", words(&answer).unwrap_or_else(|| "its answer has no task_id".into())), Some(answer.clone()))
+    })
 }
 
 /// A failure of a call Alibaba took: never sent again.

@@ -1065,6 +1065,33 @@ models:
       resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
     tags: [mock, test, pricing]
 
+  - id: mock/priced-edit-video
+    provider: mock
+    media_type: video
+    task: video_edit
+    display_name: Mock Priced Edit Video
+    description: >-
+      A whole-clip edit priced by the clip it is given, like fal's Grok
+      Imagine: $0.05 per second it makes, as long as the source, and $0.01 per
+      second of the source. A 5 s source is $0.30.
+    pricing:
+      base_cost_usd: 0.30
+      variable_pricing:
+        - { per_second_usd: 0.05 }
+        - { add_per_item_usd: 0.01, per_item: source_seconds }
+    capabilities: {}
+    prompt: { required: true, max_length: 1000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [gif]
+        min_duration_s: 1
+        max_duration_s: 60
+        label: Source clip
+        description: A clip of 1 to 60 s.
+    extra_allowlist: []
+    tags: [mock, test, pricing, video-edit]
+
   - id: mock/priced-3d
     provider: mock
     media_type: model3d

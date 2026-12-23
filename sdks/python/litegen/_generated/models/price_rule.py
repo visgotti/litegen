@@ -16,16 +16,21 @@ class PriceRule:
     """One pricing rule. When every `when` entry matches the request, its one
     effect applies: a price (`usd`), a rate (`per_second_usd` × the clip's
     seconds, `per_megapixel_usd` × the image's megapixels, `per_item_usd` × the
-    count of the `per_item` list) or an adjustment (`multiply`, `add_usd`).
+    `per_item` fact) or an adjustment (`multiply`, `add_usd`, or
+    `add_per_item_usd` × the `per_item` fact, on top of the price so far).
 
         Attributes:
+            add_per_item_usd (Union[None, Unset, float]): Added to the price so far, for a vendor that bills an input beside
+                the
+                output: each second of the clip an edit is given, each reference image.
             add_usd (Union[None, Unset, float]):
             multiply (Union[None, Unset, float]):
             multiply_per_megapixel_above (Union[None, Unset, float]): Scale the price by the image's `megapixels` over this
                 many, for an
                 image larger than this: a vendor that bills by output size (OpenAI's
                 image tokens) past the size its base price is for.
-            per_item (Union[None, Unset, str]): The list `per_item_usd` counts (`animations`, `views`, `keyframes`).
+            per_item (Union[None, Unset, str]): The derived fact `per_item_usd` and `add_per_item_usd` count
+                (`animations`, `references`, `source_seconds`).
             per_item_usd (Union[None, Unset, float]):
             per_megapixel_usd (Union[None, Unset, float]):
             per_second_usd (Union[None, Unset, float]):
@@ -33,11 +38,14 @@ class PriceRule:
             when (Union[Unset, PriceRuleWhen]): Request facts the rule needs: a param (as sent, else its default), an
                 `extra.<field>`, or a derived fact (the `views`, `added_views`,
                 `keyframes`, `animations` and `references` counts, `duration_seconds`,
-                `megapixels`), each mapped to the value it must have, `"*"` for any
+                `megapixels`, and for a video operation its source clip's
+                `source_seconds`, `source_seconds_started` (rounded up) and
+                `source_megapixels`), each mapped to the value it must have, `"*"` for any
                 value present, or a range a number must fall in, such as
                 `{"gt": 1.048576, "lte": 4.194304}` (`gt`, `gte`, `lt`, `lte`).
     """
 
+    add_per_item_usd: Union[None, Unset, float] = UNSET
     add_usd: Union[None, Unset, float] = UNSET
     multiply: Union[None, Unset, float] = UNSET
     multiply_per_megapixel_above: Union[None, Unset, float] = UNSET
@@ -49,6 +57,12 @@ class PriceRule:
     when: Union[Unset, "PriceRuleWhen"] = UNSET
 
     def to_dict(self) -> Dict[str, Any]:
+        add_per_item_usd: Union[None, Unset, float]
+        if isinstance(self.add_per_item_usd, Unset):
+            add_per_item_usd = UNSET
+        else:
+            add_per_item_usd = self.add_per_item_usd
+
         add_usd: Union[None, Unset, float]
         if isinstance(self.add_usd, Unset):
             add_usd = UNSET
@@ -103,6 +117,8 @@ class PriceRule:
 
         field_dict: Dict[str, Any] = {}
         field_dict.update({})
+        if add_per_item_usd is not UNSET:
+            field_dict["add_per_item_usd"] = add_per_item_usd
         if add_usd is not UNSET:
             field_dict["add_usd"] = add_usd
         if multiply is not UNSET:
@@ -129,6 +145,15 @@ class PriceRule:
         from ..models.price_rule_when import PriceRuleWhen
 
         d = src_dict.copy()
+
+        def _parse_add_per_item_usd(data: object) -> Union[None, Unset, float]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, float], data)
+
+        add_per_item_usd = _parse_add_per_item_usd(d.pop("add_per_item_usd", UNSET))
 
         def _parse_add_usd(data: object) -> Union[None, Unset, float]:
             if data is None:
@@ -214,6 +239,7 @@ class PriceRule:
             when = PriceRuleWhen.from_dict(_when)
 
         price_rule = cls(
+            add_per_item_usd=add_per_item_usd,
             add_usd=add_usd,
             multiply=multiply,
             multiply_per_megapixel_above=multiply_per_megapixel_above,

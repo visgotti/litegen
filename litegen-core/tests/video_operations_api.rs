@@ -23,6 +23,11 @@ async fn post(app: &axum::Router, body: Value) -> (StatusCode, Value) {
     (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
+async fn quote(app: &axum::Router, body: Value) -> (StatusCode, Value) {
+    let (s, b) = call(app, Request::post("/v1/videos/cost").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await;
+    (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+}
+
 async fn finished(app: &axum::Router, body: Value) -> Value {
     let (status, resp) = post(app, body).await;
     assert_eq!(status, StatusCode::OK, "{resp}");
@@ -178,6 +183,108 @@ async fn a_model_that_edits_only_its_own_generations_refuses_any_other_source() 
     ] {
         let (s, resp) = post(&app, json!({ "model": "mock/edit-video", "prompt": "x", "source_video": source_video })).await;
         assert_eq!((s.as_u16(), resp["error"]["code"].as_str()), (400, Some("source_not_chainable")), "{resp}");
+    }
+    assert_eq!(db.get_request_logs(1, 100).await.unwrap().0.len(), logged, "nothing billed");
+}
+
+/// A vendor that bills by the clip it is given is quoted by that clip
+/// (docs/superpowers/specs/2026-12-23-source-priced-clips-design.md): the
+/// quote reads and measures it as the generation does, however it is sent, so
+/// what was quoted is what is charged. The job's record says what was measured.
+#[tokio::test]
+async fn an_edit_priced_by_its_source_is_quoted_and_charged_by_the_clip_it_is_given() {
+    use base64::Engine;
+    let (app, _db) = harness::app_with_mock_3d().await;
+    let src = source(&app).await;
+    let (_, gif) = call(&app, Request::get(format!("/v1/generations/{}/assets/0", src["id"].as_str().unwrap())).body(Body::empty()).unwrap()).await;
+    let (_, link) = call(&app, Request::post("/v1/uploads").body(Body::empty()).unwrap()).await;
+    let link: Value = serde_json::from_slice(&link).unwrap();
+    let at = link["upload_url"].as_str().unwrap().split_once("/v1/").map(|(_, rest)| format!("/v1/{rest}")).unwrap();
+    let (s, sent) = call(&app, Request::put(at).body(Body::from(gif.clone())).unwrap()).await;
+    assert!(s.is_success(), "{}", String::from_utf8_lossy(&sent));
+    for source_video in [
+        on(&src),
+        json!({ "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(&gif), "format": "gif" }),
+        json!({ "type": "upload", "value": link["id"], "format": "gif" }),
+    ] {
+        let body = json!({ "model": "mock/priced-edit-video", "prompt": "make it night", "source_video": source_video });
+        let (s, quote) = quote(&app, body.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{quote}");
+        assert!(close(&quote["total_cost_usd"], 0.12), "2 s made × $0.05 + 2 s given × $0.01: {quote}");
+        let done = finished(&app, body).await;
+        assert!(close(&done["usage"]["cost_usd"], 0.12), "{done}");
+        let (_, row) = call(&app, Request::get(format!("/v1/generations/{}", done["id"].as_str().unwrap())).body(Body::empty()).unwrap()).await;
+        let row: Value = serde_json::from_slice(&row).unwrap();
+        let params = &row["metadata"]["request"]["params"];
+        assert!(close(&params["duration_seconds"], 2.0) && close(&params["source"]["duration_s"], 2.0), "what the price was read from: {row}");
+        assert!(params["source"].get("bytes").is_none(), "never the clip itself: {params}");
+    }
+}
+
+/// What the generation would refuse of the clip, the quote refuses too, before
+/// anything is reserved. A model whose price doesn't follow its clip is quoted
+/// without reading it.
+#[tokio::test]
+async fn a_clip_an_edit_cant_be_priced_by_is_refused_at_the_quote_as_at_the_generation() {
+    use base64::Engine;
+    let (app, db) = harness::app_with_mock_3d().await;
+    let lasting = |ms: u32| {
+        let mut gif = Vec::new();
+        let frame = image::Frame::from_parts(image::RgbaImage::new(8, 8), 0, 0, image::Delay::from_numer_denom_ms(ms, 1));
+        image::codecs::gif::GifEncoder::new(&mut gif).encode_frame(frame).unwrap();
+        base64::engine::general_purpose::STANDARD.encode(gif)
+    };
+    let logged = db.get_request_logs(1, 100).await.unwrap().0.len();
+    let gone = json!({ "type": "generation", "value": "litegen-vid-nope" });
+    for (source_video, status, code, words) in [
+        (gone.clone(), 404, "source_not_found", "litegen-vid-nope"),
+        (json!({ "type": "base64", "value": lasting(500), "format": "gif" }), 422, "source_format_unsupported", "the source is 0.5 s; this model takes at least 1 s"),
+        (json!({ "type": "base64", "value": lasting(60_100), "format": "gif" }), 422, "source_format_unsupported", "the source is 60.1 s; this model takes at most 60 s"),
+        (json!({ "type": "base64", "value": "bm90IGEgY2xpcA==", "format": "gif" }), 422, "source_format_unsupported", "length"),
+        (Value::Null, 400, "source_video_required", "needs source_video"),
+    ] {
+        let mut body = json!({ "model": "mock/priced-edit-video", "prompt": "make it night" });
+        if !source_video.is_null() {
+            body["source_video"] = source_video;
+        }
+        for (at, (s, resp)) in [("cost", quote(&app, body.clone()).await), ("generations", post(&app, body.clone()).await)] {
+            assert_eq!((s.as_u16(), resp["error"]["code"].as_str()), (status, Some(code)), "{at} {body}: {resp}");
+            assert!(resp["error"]["message"].as_str().unwrap().contains(words), "{at}: {resp}");
+        }
+    }
+    assert_eq!(db.get_request_logs(1, 100).await.unwrap().0.len(), logged, "nothing billed");
+
+    // A clip made to last 60 s runs a frame over it.
+    let over = json!({ "type": "base64", "value": lasting(60_040), "format": "gif" });
+    let (s, resp) = quote(&app, json!({ "model": "mock/priced-edit-video", "prompt": "x", "source_video": over })).await;
+    assert_eq!(s, StatusCode::OK, "{resp}");
+    assert!(close(&resp["total_cost_usd"], 60.04 * 0.06), "{resp}");
+
+    let (s, resp) = quote(&app, json!({ "model": "mock/extend-video", "prompt": "x", "source_video": gone, "direction": "forward", "duration_seconds": 1 })).await;
+    assert_eq!(s, StatusCode::OK, "its price is the request's alone: {resp}");
+}
+
+/// A generation names no container, so only the stored clip says what it is:
+/// one the model doesn't take is refused before anything is reserved, at the
+/// quote where the price follows it, not by the adapter once it is.
+#[tokio::test]
+async fn a_generation_in_a_container_the_model_doesnt_take_is_refused_before_billing() {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let (app, db) = harness::app_with(&dir, |cfg| {
+        cfg.providers.insert("fal".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": "http://127.0.0.1:9" })).unwrap());
+    })
+    .await;
+    let src = source(&app).await;
+    let logged = db.get_request_logs(1, 100).await.unwrap().0.len();
+    let edit = |model: &str, fields: Value| {
+        let mut body = json!({ "model": model, "prompt": "make it night", "source_video": on(&src) });
+        body.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        body
+    };
+    let (by_clip, by_request) = (edit("fal/kling-o3-pro-edit-video", json!({})), edit("fal/veo-3.1-extend-video", json!({})));
+    for (at, (s, resp)) in [("cost", quote(&app, by_clip.clone()).await), ("generations", post(&app, by_clip).await), ("generations", post(&app, by_request).await)] {
+        assert_eq!((s.as_u16(), resp["error"]["code"].as_str()), (422, Some("source_format_unsupported")), "{at}: {resp}");
+        assert!(resp["error"]["message"].as_str().unwrap().contains("is a gif; this model takes mp4"), "{at}: {resp}");
     }
     assert_eq!(db.get_request_logs(1, 100).await.unwrap().0.len(), logged, "nothing billed");
 }

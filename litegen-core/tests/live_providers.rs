@@ -589,6 +589,77 @@ async fn live_alibaba_videos() {
     }
 }
 
+/// The edits and extensions billed by the clip they are given: each vendor's
+/// cheapest, for every vendor whose key is set, on the clip `LITEGEN_LIVE_CLIP`
+/// names. For a 3 s clip at 480p, as `ffmpeg -f lavfi -i
+/// testsrc2=size=854x480:rate=24 -t 3 -pix_fmt yuv420p clip.mp4` makes: xAI
+/// $0.18 and $0.13, fal $0.09, BFL $0.09, Alibaba $0.30 and $0.25. xAI says what
+/// it charged, which also answers what its pages don't: whether an extension
+/// bills the source's own seconds as video made.
+#[tokio::test]
+#[ignore = "live: set LITEGEN_LIVE_CLIP, and any of XAI_API_KEY, FAL_KEY, BFL_API_KEY, DASHSCOPE_API_KEY with DASHSCOPE_WORKSPACE"]
+async fn live_clip_edits_and_extensions() {
+    use litegen::api::middleware::validator::{validate_video, video_extras};
+    use litegen::providers::video::{alibaba::AlibabaVideoProvider, bfl::BflVideoProvider, fal::FalVideoProvider, xai::XaiVideoProvider};
+    use serde_json::json;
+    skip_if_missing!("LITEGEN_LIVE_CLIP");
+    let bytes = std::fs::read(env("LITEGEN_LIVE_CLIP").unwrap()).expect("the clip");
+    let media = litegen::proxy::video_probe::measure(&bytes).expect("a clip a price can be read from");
+    let source = litegen::providers::VideoSource {
+        bytes: bytes.into(), content_type: "video/mp4".into(), duration_s: media.duration_s.unwrap(), fps: media.fps, width: media.width, height: media.height, vendor_job_id: None,
+    };
+    let mut asked: Vec<(Box<dyn VideoProvider>, &str, serde_json::Value)> = Vec::new();
+    let configured = |mut p: Box<dyn VideoProvider>, cfg: ProviderInstanceConfig| {
+        p.configure(cfg);
+        p
+    };
+    if let Some(key) = env("XAI_API_KEY") {
+        for (id, fields) in [("xai/grok-imagine-edit-video", json!({})), ("xai/grok-imagine-extend-video", json!({ "duration_seconds": 2 }))] {
+            asked.push((configured(Box::new(XaiVideoProvider::new()), api_key_cfg(&key)), id, fields));
+        }
+    }
+    if let Some(key) = env("FAL_KEY") {
+        asked.push((configured(Box::new(FalVideoProvider::new()), api_key_cfg(&key)), "fal/flux-3-edit-video", json!({})));
+    }
+    if let Some(key) = env("BFL_API_KEY") {
+        asked.push((configured(Box::new(BflVideoProvider::new()), api_key_cfg(&key)), "bfl/flux-3-edit-video", json!({})));
+    }
+    if env("DASHSCOPE_API_KEY").is_some() && env("DASHSCOPE_WORKSPACE").is_some() {
+        for (id, fields) in [
+            ("alibaba/happywan-edit-video", json!({ "resolution": "480P" })),
+            ("alibaba/happywan-extend-video", json!({ "resolution": "480P", "duration_seconds": 2 })),
+        ] {
+            asked.push((configured(Box::new(AlibabaVideoProvider::new()), alibaba_cfg()), id, fields));
+        }
+    }
+    for (p, id, fields) in asked {
+        let m = schema(id);
+        let mut request = json!({ "model": id, "prompt": "make it a rainy night", "source_video": { "type": "url", "value": "https://cdn.example/clip.mp4", "format": "mp4" } });
+        request.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        let request = validate_video(&m, serde_json::from_value(request).unwrap()).unwrap_or_else(|e| panic!("{id}: {e:?}")).request;
+        let extras = video_extras(&m, &request, Some(source.clone()));
+        let quote = litegen::capabilities::pricing::request_price_usd(&m, &request.base, &serde_json::to_value(&extras).unwrap());
+        let handle = p.generate(&m, &request.base, &extras, &empty_mat()).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let mut polls = 0;
+        let done = loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let poll = p.poll_status(&handle).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            polls += 1;
+            assert!(polls < 120, "{id}: still {:?} after ten minutes", poll.status);
+            if poll.status.is_terminal() {
+                break poll;
+            }
+        };
+        assert_eq!(done.status, GenerationStatus::Completed, "{id}: {:?}", done.error);
+        if id.starts_with("xai/") {
+            assert_eq!(done.metadata["xai_usage"]["cost_in_usd_ticks"], json!((quote * 1e10).round() as i64), "{id}: quoted ${quote}");
+        }
+        let made = reqwest::get(done.video_url.expect("a link")).await.expect("the link answers").bytes().await.expect("the clip");
+        let seconds = litegen::proxy::video_probe::probe(&made).duration_s.expect("a clip litegen can read");
+        println!("{id}: quoted ${quote:.4} for {} s given; {seconds} s came back", source.duration_s);
+    }
+}
+
 #[tokio::test]
 #[ignore = "live: set PIXVERSE_API_KEY"]
 async fn live_pixverse_video() {

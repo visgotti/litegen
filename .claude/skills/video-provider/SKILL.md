@@ -327,6 +327,22 @@ specific to video:
   `catalog_conformance.rs`, which lists every such row.
 - **`duration_seconds`** is `float` (most vendors) or `int` (Runway). Declare
   `min`, `max` and a `default`.
+- **An operation on a clip** (`task: extend | retake | video_edit`) takes
+  `source_video` (`formats`, `min_duration_s`, `max_duration_s`, and on an
+  extend `extend_output`). litegen reads and measures the clip before anything
+  is reserved, and hands the adapter `extras.source`:
+  - Send **those bytes** (a data URI, or the vendor's own upload), never the
+    caller's URL. A price that follows the clip is worked out from the copy
+    litegen measured, and a URL could serve a longer one the second time.
+  - A vendor that bills the clip it is given: `add_per_item_usd` ×
+    `source_seconds`. A row with no `duration_seconds` makes a clip as long as
+    its source, so its `per_second_usd` reads the source's length. Either
+    makes the quote read the clip (`pricing::priced_by_source`).
+  - `base_cost_usd` is then the price of a 5 s source at 854×480. Hold the row
+    to the vendor's own worked example in
+    `an_operation_billed_by_its_clip_costs_what_the_vendors_example_says`.
+  - When a vendor doesn't say how long the result is, or bills seconds it
+    doesn't name, it can't be quoted: don't carry it.
 - **Price** is per second × the default duration at the default
   resolution. Show the arithmetic, and list the expensive variants (1080p,
   10 s, audio).

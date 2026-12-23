@@ -38,8 +38,25 @@ const APART_S: f64 = 1.0 / 3.0;
 /// `reference_audios` comes from `extra`, checked ([`XaiVideoProvider::voices`]).
 const OWNED_FIELDS: &[&str] = &[
     "model", "prompt", "duration", "seconds", "resolution", "aspect_ratio", "image", "input_reference", "last_frame", "keyframes",
-    "reference_images", "reference_audios", "generate_audio", "output", "storage_options",
+    "reference_images", "reference_audios", "generate_audio", "output", "storage_options", "video",
 ];
+
+/// The endpoint of a row that works on a clip. One model does both, so the
+/// rows are named for what they do.
+/// @see <https://docs.grok.com/developers/model-capabilities/video/editing.md> (2026-12-23) — Verbatim:
+///   "Output | Same duration, aspect ratio, and resolution as the source, capped at **720p**"
+/// @see <https://docs.grok.com/developers/model-capabilities/video/extension.md> (2026-12-23) — Verbatim:
+///   "The `duration` parameter controls the length of the **extended portion only**"
+fn clip_endpoint(id: &str) -> Option<&'static str> {
+    match id {
+        "xai/grok-imagine-edit-video" => Some("edits"),
+        "xai/grok-imagine-extend-video" => Some("extensions"),
+        _ => None,
+    }
+}
+
+/// The largest clip litegen sends inline. xAI states no limit of its own.
+const CLIP_BYTES: usize = 50_000_000;
 
 /// xAI (Grok Imagine) direct video provider.
 ///
@@ -50,9 +67,9 @@ const OWNED_FIELDS: &[&str] = &[
 /// image-to-video, anything else reference-to-video. Authenticated with a
 /// bearer key.
 ///
-/// xAI has no way to cancel a job. Its edits (`/v1/videos/edits`) and
-/// extensions (`/v1/videos/extensions`) aren't carried: they are billed by the
-/// length of the clip they are given.
+/// A row that works on a clip goes to `/v1/videos/edits` or
+/// `/v1/videos/extensions` instead, which answer and are asked the same way.
+/// xAI has no way to cancel a job.
 ///
 /// @see <https://docs.grok.com/developers/model-capabilities/video/generation.md> (2026-12-23)
 /// @see <https://docs.grok.com/developers/model-capabilities/video/reference-to-video.md> (2026-12-23)
@@ -85,6 +102,24 @@ impl XaiVideoProvider {
             return Ok(base.with_api_key(pool.next().to_string()));
         }
         Ok(base)
+    }
+
+    /// The clip an operation works on, as xAI takes one: `{url}`, here "a
+    /// base64-encoded data URL", since a clip litegen stores isn't reachable from
+    /// xAI in every deployment. What xAI wouldn't take is refused before any
+    /// call: only the clip's bytes say it.
+    /// @see <https://docs.grok.com/openapi.json> (VideoUrl, 2026-12-23)
+    fn clip(model: &ModelSchema, extras: &VideoExtras) -> Result<Value, ProviderError> {
+        use base64::Engine;
+        let refuse = |why: String| Err(ProviderError::InvalidRequest(format!("{}: {why}", model.id)));
+        let Some(source) = extras.source.as_ref() else { return refuse("needs a source_video to work on".into()) };
+        if !source.content_type.starts_with("video/mp4") {
+            return refuse(format!("takes an MP4 source, not {}", source.content_type));
+        }
+        if source.bytes.len() > CLIP_BYTES {
+            return refuse(format!("takes a source of at most 50 MB; this one is {} MB", source.bytes.len().div_ceil(1_000_000)));
+        }
+        Ok(json!({ "url": format!("data:video/mp4;base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes)) }))
     }
 
     /// The clip's resolution: the caller's, or the row's default.
@@ -228,13 +263,18 @@ impl VideoProvider for XaiVideoProvider {
         let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
         let spots = Self::spots(model, &base.prompt, extras, &roles, &times)?;
 
+        let on_a_clip = clip_endpoint(&model.id);
+        let native = if on_a_clip.is_some() { "grok-imagine-video" } else { vendor_model(&model.id) };
+        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native) });
         // The length and the resolution are always named, so the clip is the
         // one that was priced. Whole seconds: every row's duration is
-        // `kind: int`.
-        let mut body = json!({
-            "model": crate::providers::wire_model(self.config.as_ref(), &model.id, vendor_model(&model.id)),
-            "duration": extras.duration_seconds as u64,
-        });
+        // `kind: int`. An edit has none: it is as long as its source.
+        if model.params.contains_key("duration_seconds") {
+            body["duration"] = json!(extras.duration_seconds as u64);
+        }
+        if on_a_clip.is_some() {
+            body["video"] = Self::clip(model, extras)?;
+        }
         if let Some(resolution) = Self::resolution(model, extras) {
             body["resolution"] = json!(resolution);
         }
@@ -277,7 +317,7 @@ impl VideoProvider for XaiVideoProvider {
             }
         }
 
-        let url = format!("{}/videos/generations", self.api_base());
+        let url = format!("{}/videos/{}", self.api_base(), on_a_clip.unwrap_or("generations"));
         let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).json(&body))?;
         let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
             message: format!("xAI video request failed: {e}"),
@@ -514,6 +554,49 @@ mod tests {
             base.prompt = " ".into();
             let body = sent(id, &base, &make_extras(8.0), &images).await;
             assert!(body.get("prompt").is_none(), "{id}: {body}");
+        }
+    }
+
+    /// An edit and an extension each go to their own endpoint, on the one model
+    /// that does both, with the clip inline. An edit names no length, ratio or
+    /// resolution ("Not supported"); an extension names the seconds it adds.
+    /// What only the clip says is refused before xAI is called.
+    /// @see <https://docs.grok.com/developers/model-capabilities/video/editing.md> (2026-12-23)
+    /// @see <https://docs.grok.com/developers/model-capabilities/video/extension.md> (2026-12-23)
+    #[tokio::test]
+    async fn a_clip_is_edited_or_extended_at_its_own_endpoint() {
+        let clip = |bytes: Vec<u8>, content_type: &str| crate::providers::VideoSource {
+            bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.4, fps: Some(24.0), width: Some(854), height: Some(480), vendor_job_id: None,
+        };
+        let on = |seconds: f64, source| VideoExtras { source: Some(source), ..make_extras(seconds) };
+        for (id, at, seconds, extra, body) in [
+            ("xai/grok-imagine-edit-video", "/videos/edits", 6.4, json!({ "user": "end-user-7", "video": "other" }), json!({ "user": "end-user-7" })),
+            ("xai/grok-imagine-extend-video", "/videos/extensions", 10.0, Value::Null, json!({ "duration": 10 })),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path(at))
+                .and(header("authorization", "Bearer xai-key"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "job-1" })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let mut extras = on(seconds, clip(b"MP4".to_vec(), "video/mp4"));
+            extras.extra = Some(extra).filter(|e| !e.is_null());
+            let handle = make_provider(&server.uri()).generate(&ref_schema(id), &make_base(id, &[]), &extras, &materialized(&[])).await.expect(id);
+            assert_eq!((handle.provider_job_id.as_str(), handle.model.as_str()), ("job-1", id));
+            let mut want = json!({ "model": "grok-imagine-video", "prompt": "x", "video": { "url": "data:video/mp4;base64,TVA0" } });
+            want.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+            assert_eq!(serde_json::from_slice::<Value>(&server.received_requests().await.unwrap()[0].body).unwrap(), want, "{id}");
+
+            for (extras, says) in [
+                (make_extras(5.0), "needs a source_video to work on"),
+                (on(5.0, clip(b"MOV".to_vec(), "video/quicktime")), "takes an MP4 source, not video/quicktime"),
+                (on(5.0, clip(vec![0; CLIP_BYTES + 1], "video/mp4")), "takes a source of at most 50 MB; this one is 51 MB"),
+            ] {
+                let err = make_provider("http://127.0.0.1:9").generate(&ref_schema(id), &make_base(id, &[]), &extras, &materialized(&[])).await.expect_err(says);
+                assert!(matches!(&err, ProviderError::InvalidRequest(why) if why == &format!("{id}: {says}")), "{err:?}");
+            }
         }
     }
 

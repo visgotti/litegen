@@ -1,0 +1,7 @@
+| Requirement | Value |
+| Model | `grok-imagine-video` |
+| Source video | `.mp4` with a supported codec such as H.264, H.265, or AV1 |
+| Source length | **2–15 seconds** |
+| Extension length (`duration`) | **2–10 seconds**; default 6 |
+| Output | Same aspect ratio and resolution as the source, capped at **720p** |
+| `aspect_ratio`, `resolution` | Not supported |

@@ -107,9 +107,13 @@ export function conditionText(c, t, locale) {
   throw new Error(`a price condition the page cannot word: ${JSON.stringify(c)}`);
 }
 
+/** The `per_item` facts that count entries; any other is a measure (`source_seconds`). */
+const COUNTS = ['views', 'added_views', 'keyframes', 'animations', 'references'];
+
 /**
- * A rule's one effect: a price (`$0.02`), a rate (`$1.50 per second`), or an
- * adjustment (`× 2`, `+ $0.15`, `− $0.01`).
+ * A rule's one effect: a price (`$0.02`), a rate (`$1.50 per second`,
+ * `$0.06 per entry in animations`, `$0.06 × source_seconds_started`), or an
+ * adjustment (`× 2`, `+ $0.15`, `+ $0.01 × source_seconds`, `− $0.01`).
  * @param {PriceEffect} e
  * @param {Translate} t
  * @param {string} locale
@@ -125,7 +129,9 @@ export function effectText(e, t, locale) {
     case 'perMegapixel':
       return t('effectPerMegapixel', { price: formatUsd(e.value, locale) });
     case 'perItem':
-      return t('effectPerItem', { price: formatUsd(e.value, locale), list: e.list });
+      return t(COUNTS.includes(e.list) ? 'effectPerItem' : 'effectPerUnit', { price, fact: e.list });
+    case 'addPerItem':
+      return t(COUNTS.includes(e.list) ? 'effectAddPerItem' : 'effectAddPerUnit', { price, fact: e.list });
     case 'multiply':
       return t('effectMultiply', { k: formatNumber(e.value, locale) });
     case 'multiplyPerMegapixelAbove':
@@ -166,8 +172,9 @@ export function priceText(pricing, t, locale) {
  * What the head price is for, in the conformance test's own terms
  * (litegen-core tests/catalog_conformance.rs,
  * every_base_price_is_what_the_rules_charge_for_the_default_request): every
- * param at its default, plus one clip on an animate model and keyframes at
- * 0 s and 5 s on a keyframe model.
+ * param at its default, plus one clip on an animate model, keyframes at 0 s
+ * and 5 s on a keyframe model, and a 5 s source at 854×480 on an operation
+ * whose price follows its source (pricing.rs `priced_by_source`).
  * @param {{ pricing?: ModelPricing, params: { name: string }[], refRoles: { name: string }[] }} m
  * @param {Translate} t
  * @param {string} locale
@@ -181,5 +188,12 @@ export function priceDefaultText(m, t, locale) {
   if (clip && keyframes) throw new Error('no wording for a default request with both a clip and keyframes');
   if (clip) return t('priceDefaultOneClip', values);
   if (keyframes) return t('priceDefaultKeyframes', values);
+  const keepsItsLength = !m.params.some((p) => p.name === 'duration_seconds');
+  const bySource = m.params.some((p) => p.name === 'source_video') && m.pricing.rules.some(({ when, effect }) =>
+    [...when.map((c) => c.fact), 'list' in effect ? effect.list : '', effect.kind === 'perSecond' ? 'duration_seconds' : ''].some(
+      (fact) => fact.startsWith('source_') || (keepsItsLength && fact === 'duration_seconds'),
+    ),
+  );
+  if (bySource) return t('priceDefaultSource', values);
   return t('priceDefault', values);
 }

@@ -1,0 +1,803 @@
+## alibaba/happy-wan/edit-video — active video-to-video (spec written for fal-ai/happy-wan/edit-video)
+{
+  "POST /fal-ai/happy-wan/edit-video (application/json)": {
+    "properties": {
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 25000,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "reference_audio_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 50,
+        "type": "array"
+      },
+      "reference_video_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 9,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/kling-video/o3/4k/video-to-video/edit — active video-to-video
+{
+  "POST /fal-ai/kling-video/o3/4k/video-to-video/edit (application/json)": {
+    "properties": {
+      "elements": {
+        "anyOf": [
+          {
+            "items": {
+              "properties": {
+                "frontal_image_url": {
+                  "anyOf": [
+                    {
+                      "limit_description": "Max file size: 50.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                      "type": "string",
+                      "ui": {
+                        "field": "image"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reference_image_urls": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "_fal_ui_field": "image",
+                        "limit_description": "Max file size: 50.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                        "type": "string",
+                        "ui": {
+                          "field": "image"
+                        }
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "image",
+              "limit_description": "Max file size: 50.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+              "type": "string",
+              "ui": {
+                "field": "image"
+              }
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "keep_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 2500,
+        "type": "string"
+      },
+      "shot_type": {
+        "const": "customize",
+        "default": "customize",
+        "type": "string"
+      },
+      "video_url": {
+        "_fal_ui_field": "video",
+        "limit_description": "Max file size: 200.0MB, Min width: 720px, Min height: 720px, Max width: 3840px, Max height: 3840px, Min duration: 3.0s, Max duration: 15.05s, Min FPS: 23.0, Max FPS: 60.0, Timeout: 30.0s",
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/kling-video/o3/pro/video-to-video/edit — active video-to-video
+{
+  "POST /fal-ai/kling-video/o3/pro/video-to-video/edit (application/json)": {
+    "properties": {
+      "elements": {
+        "anyOf": [
+          {
+            "items": {
+              "properties": {
+                "frontal_image_url": {
+                  "anyOf": [
+                    {
+                      "limit_description": "Max file size: 50.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                      "type": "string",
+                      "ui": {
+                        "field": "image"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reference_image_urls": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "_fal_ui_field": "image",
+                        "limit_description": "Max file size: 50.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                        "type": "string",
+                        "ui": {
+                          "field": "image"
+                        }
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "image",
+              "limit_description": "Max file size: 50.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+              "type": "string",
+              "ui": {
+                "field": "image"
+              }
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "keep_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 2500,
+        "type": "string"
+      },
+      "shot_type": {
+        "const": "customize",
+        "default": "customize",
+        "type": "string"
+      },
+      "video_url": {
+        "_fal_ui_field": "video",
+        "limit_description": "Max file size: 200.0MB, Min width: 720px, Min height: 720px, Max width: 3840px, Max height: 3840px, Min duration: 3.0s, Max duration: 15.05s, Min FPS: 23.0, Max FPS: 60.0, Timeout: 30.0s",
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## fal-ai/kling-video/o3/standard/video-to-video/edit — active video-to-video
+{
+  "POST /fal-ai/kling-video/o3/standard/video-to-video/edit (application/json)": {
+    "properties": {
+      "elements": {
+        "anyOf": [
+          {
+            "items": {
+              "properties": {
+                "frontal_image_url": {
+                  "anyOf": [
+                    {
+                      "limit_description": "Max file size: 50.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                      "type": "string",
+                      "ui": {
+                        "field": "image"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reference_image_urls": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "_fal_ui_field": "image",
+                        "limit_description": "Max file size: 50.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                        "type": "string",
+                        "ui": {
+                          "field": "image"
+                        }
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "image",
+              "limit_description": "Max file size: 50.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+              "type": "string",
+              "ui": {
+                "field": "image"
+              }
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "keep_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 2500,
+        "type": "string"
+      },
+      "shot_type": {
+        "const": "customize",
+        "default": "customize",
+        "type": "string"
+      },
+      "video_url": {
+        "_fal_ui_field": "video",
+        "limit_description": "Max file size: 200.0MB, Min width: 720px, Min height: 720px, Max width: 3840px, Max height: 3840px, Min duration: 3.0s, Max duration: 15.05s, Min FPS: 23.0, Max FPS: 60.0, Timeout: 30.0s",
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## google/gemini-omni-flash/v1.1/edit — active video-to-video (spec written for fal-ai/gemini-omni-1.1-flash/edit)
+{
+  "POST /fal-ai/gemini-omni-1.1-flash/edit (application/json)": {
+    "properties": {
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## google/gemini-omni-flash/v1.2/edit — active video-to-video (spec written for fal-ai/gemini-omni-1.2-flash/edit)
+{
+  "POST /fal-ai/gemini-omni-1.2-flash/edit (application/json)": {
+    "properties": {
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## kling/v4/flash/video-to-video — active video-to-video (spec written for fal-ai/kling-video/v4/flash/video-to-video/edit)
+{
+  "POST /fal-ai/kling-video/v4/flash/video-to-video/edit (application/json)": {
+    "properties": {
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 20,
+            "minimum": 3,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "elements": {
+        "anyOf": [
+          {
+            "items": {
+              "properties": {
+                "frontal_image_url": {
+                  "anyOf": [
+                    {
+                      "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                      "type": "string",
+                      "ui": {
+                        "field": "image"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reference_image_urls": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "_fal_ui_field": "image",
+                        "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                        "type": "string",
+                        "ui": {
+                          "field": "image"
+                        }
+                      },
+                      "maxItems": 3,
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "video_url": {
+                  "anyOf": [
+                    {
+                      "limit_description": "Max file size: 300.0MB, Min width: 700px, Min height: 700px, Max width: 4553px, Max height: 4553px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Min duration: 3.0s, Max duration: 8.05s, Min FPS: 23.9, Max FPS: 60.05, Timeout: 30.0s",
+                      "type": "string",
+                      "ui": {
+                        "field": "video"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "maxItems": 7,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "image",
+              "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+              "type": "string",
+              "ui": {
+                "field": "image"
+              }
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "keep_audio": {
+        "default": false,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 26000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      },
+      "video_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "video",
+              "limit_description": "Max file size: 300.0MB, Min width: 700px, Min height: 700px, Max width: 4553px, Max height: 4553px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Min duration: 3.0s, Max duration: 20.05s, Min FPS: 23.9, Max FPS: 60.05, Timeout: 30.0s",
+              "type": "string",
+              "ui": {
+                "field": "video"
+              }
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## kling/v4/video-to-video/edit — active video-to-video (spec written for fal-ai/kling-video/v4/video-to-video/edit)
+{
+  "POST /fal-ai/kling-video/v4/video-to-video/edit (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto",
+              "16:9",
+              "9:16",
+              "1:1",
+              "4:3",
+              "3:4",
+              "21:9"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 30,
+            "minimum": 3,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "elements": {
+        "anyOf": [
+          {
+            "items": {
+              "properties": {
+                "frontal_image_url": {
+                  "anyOf": [
+                    {
+                      "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                      "type": "string",
+                      "ui": {
+                        "field": "image"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reference_image_urls": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "_fal_ui_field": "image",
+                        "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+                        "type": "string",
+                        "ui": {
+                          "field": "image"
+                        }
+                      },
+                      "maxItems": 3,
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "video_url": {
+                  "anyOf": [
+                    {
+                      "limit_description": "Max file size: 300.0MB, Min width: 700px, Min height: 700px, Max width: 4553px, Max height: 4553px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Min duration: 3.0s, Max duration: 8.05s, Min FPS: 23.9, Max FPS: 60.05, Timeout: 30.0s",
+                      "type": "string",
+                      "ui": {
+                        "field": "video"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "voice_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "maxItems": 7,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "hdr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "image",
+              "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+              "type": "string",
+              "ui": {
+                "field": "image"
+              }
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "keep_audio": {
+        "default": false,
+        "type": "boolean"
+      },
+      "middle_image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "image",
+              "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+              "type": "string",
+              "ui": {
+                "field": "image"
+              }
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 26000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "start_image_url": {
+        "anyOf": [
+          {
+            "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "video_url": {
+        "type": "string"
+      },
+      "video_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "video",
+              "limit_description": "Max file size: 300.0MB, Min width: 700px, Min height: 700px, Max width: 4553px, Max height: 4553px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Min duration: 3.0s, Max duration: 30.05s, Min FPS: 23.9, Max FPS: 60.05, Timeout: 30.0s",
+              "type": "string",
+              "ui": {
+                "field": "video"
+              }
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "voice_ids": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}

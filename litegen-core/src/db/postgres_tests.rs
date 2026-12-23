@@ -3365,11 +3365,25 @@ async fn webhook_delivery_claims_against_postgres() {
         ids
     };
 
-    // Two claimants at once, a share of 2 for one org: no delivery goes to both.
+    // Another claimer at work on org a's first two at this instant: they go to
+    // nobody here, nor does org a's third in their place. It waits a look.
+    let mut at_work = db.pool().begin().await.unwrap();
+    sqlx::query("SELECT id FROM webhook_outbox WHERE id = ANY($1) FOR UPDATE").bind(mine[..2].to_vec()).execute(&mut *at_work).await.unwrap();
+    assert_eq!(of_mine(db.claim_due_webhook_deliveries(&c, 100, 2, hold).await.unwrap()), mine[3..], "org b's alone");
+    at_work.rollback().await.unwrap();
+    db.release_webhook_claims(&c, &[]).await.unwrap();
+
+    // Two claimants at once, a share of 2 for one org: no delivery goes to
+    // both, and what one left because the other was at it goes at the next look.
     let (by_a, by_b) = tokio::join!(db.claim_due_webhook_deliveries(&a, 100, 2, hold), db.claim_due_webhook_deliveries(&b, 100, 2, hold));
-    let (by_a, by_b) = (of_mine(by_a.unwrap()), of_mine(by_b.unwrap()));
+    let (mut by_a, mut by_b) = (of_mine(by_a.unwrap()), of_mine(by_b.unwrap()));
+    by_a.extend(of_mine(db.claim_due_webhook_deliveries(&a, 100, 2, hold).await.unwrap()));
+    by_b.extend(of_mine(db.claim_due_webhook_deliveries(&b, 100, 2, hold).await.unwrap()));
     assert!(by_a.iter().all(|id| !by_b.contains(id)), "no delivery is claimed twice: a={by_a:?} b={by_b:?}");
-    assert_eq!(by_a.len() + by_b.len(), 4, "all four claimed, at most 2 of org a each: a={by_a:?} b={by_b:?}");
+    assert_eq!(by_a.len() + by_b.len(), 4, "all four claimed: a={by_a:?} b={by_b:?}");
+    for claimed in [&by_a, &by_b] {
+        assert!(claimed.iter().filter(|id| mine[..3].contains(id)).count() <= 2, "at most 2 of org a's each: a={by_a:?} b={by_b:?}");
+    }
 
     // A claimant holding its share of org a's claims none of the rest.
     db.release_webhook_claims(&a, &[]).await.unwrap();

@@ -2740,7 +2740,7 @@ impl FromRequest<Arc<AppState>> for ValidatedVideo {
         // `request_unsupported`), before the quote or the generation
         // reserves anything.
         let roles: Vec<&str> = out.request.base.reference_images.iter().filter_map(|r| r.role.as_deref()).collect();
-        let extras = video_extras(&schema, &out.request);
+        let extras = video_extras(&schema, &out.request, None);
         if let Err(crate::providers::ProviderError::InvalidRequest(message)) = state.router.video_preflight(&schema, &out.request.base, &extras, &roles).await {
             return Err(adapter_refusal(&message, &schema.id));
         }
@@ -2811,16 +2811,21 @@ pub fn image_roles<'a>(schema: &ModelSchema, req: &'a ImageGenerationRequest) ->
     roles
 }
 
-/// The `VideoExtras` a validated video request makes, as the generation
-/// hands them to its adapter, without its `source` (read later): the
-/// preflight the quote runs and the generation build them here alike.
-pub fn video_extras(schema: &ModelSchema, req: &VideoGenerationRequest) -> crate::providers::VideoExtras {
+/// The `VideoExtras` a validated video request makes, as the generation hands
+/// them to its adapter. `source` is the clip an operation works on, once it is
+/// read: the preflight runs before that, without it. A model with no length of
+/// its own to ask for makes a clip as long as its source.
+pub fn video_extras(schema: &ModelSchema, req: &VideoGenerationRequest, source: Option<crate::providers::VideoSource>) -> crate::providers::VideoExtras {
+    let duration_seconds = match &source {
+        Some(clip) if !schema.params.contains_key("duration_seconds") => clip.duration_s,
+        _ => resolve_duration_seconds(schema, req.duration_seconds),
+    };
     crate::providers::VideoExtras {
-        source: None,
+        source,
         direction: req.direction.clone(),
         time_range: req.time_range,
         replace: req.replace.clone(),
-        duration_seconds: resolve_duration_seconds(schema, req.duration_seconds),
+        duration_seconds,
         aspect_ratio: req.aspect_ratio.clone(),
         resolution: req.resolution.clone(),
         fps: req.fps,

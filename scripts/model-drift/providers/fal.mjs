@@ -275,6 +275,26 @@ const VIDEO = {
   'fal/heygen-video': ['heygen/heygen-video/text-to-video', 'heygen/heygen-video/image-to-video', 'heygen/heygen-video/reference-to-video'],
   'fal/mischief-2': 'tbc/mischief/mischief-2/image-to-video',
   'fal/wan-2.7-edit-video': 'fal-ai/wan/v2.7/edit-video',
+  // Clips fal bills by their length, appended 2026-12-23.
+  'fal/flux-3-edit-video': 'blackforestlabs/flux-3/edit-video',
+  'fal/kling-v4-edit-video': 'kling/v4/video-to-video/edit',
+  'fal/kling-v4-flash-edit-video': 'kling/v4/flash/video-to-video',
+  'fal/kling-o3-standard-edit-video': 'fal-ai/kling-video/o3/standard/video-to-video/edit',
+  'fal/kling-o3-pro-edit-video': 'fal-ai/kling-video/o3/pro/video-to-video/edit',
+  'fal/kling-o3-4k-edit-video': 'fal-ai/kling-video/o3/4k/video-to-video/edit',
+  'fal/gemini-omni-flash-1.1-edit-video': 'google/gemini-omni-flash/v1.1/edit',
+  'fal/gemini-omni-flash-1.2-edit-video': 'google/gemini-omni-flash/v1.2/edit',
+  'fal/happy-wan-edit-video': 'alibaba/happy-wan/edit-video',
+  'fal/happy-wan-extend-video': 'alibaba/happy-wan/extend-video',
+  'fal/happy-wan-prime-edit-video': 'alibaba/happy-wan/prime/edit-video',
+  'fal/happy-wan-prime-extend-video': 'alibaba/happy-wan/prime/extend-video',
+  'fal/happy-horse-edit-video': 'alibaba/happy-horse/video-edit',
+  'fal/grok-imagine-edit-video': 'xai/grok-imagine-video/edit-video',
+  'fal/grok-imagine-extend-video': 'xai/grok-imagine-video/extend-video',
+  'fal/muse-video-2-extend-video': 'meta/muse-video-2/continue-video',
+  'fal/muse-video-2-edit-video': 'meta/muse-video-2/video-to-video',
+  'fal/luma-ray-3.2-reframe-video': 'luma/agent/ray/v3.2/reframe',
+  'fal/bria-erase-video': 'bria/video/erase/prompt',
 };
 const MODEL3D = {
   // One endpoint for both modes: text_to_3d and image_to_3d are both fal-ai/hyper3d/rodin.
@@ -516,6 +536,23 @@ const SPEC_ALIAS = {
   'blackforestlabs/flux-3.1/fast/reference-to-video': 'fal-ai/flux-3.1-video/fast/reference-to-video',
   'blackforestlabs/flux-3/extend-video': 'fal-ai/flux-3/extend-video',
   'blackforestlabs/flux-3/extend-video/draft': 'fal-ai/flux-3/extend-video/draft',
+  // The edits and extensions of a clip.
+  'blackforestlabs/flux-3/edit-video': 'fal-ai/flux-3/edit-video',
+  'kling/v4/video-to-video/edit': 'fal-ai/kling-video/v4/video-to-video/edit',
+  'kling/v4/flash/video-to-video': 'fal-ai/kling-video/v4/flash/video-to-video/edit',
+  'google/gemini-omni-flash/v1.1/edit': 'fal-ai/gemini-omni-1.1-flash/edit',
+  'google/gemini-omni-flash/v1.2/edit': 'fal-ai/gemini-omni-1.2-flash/edit',
+  'alibaba/happy-wan/edit-video': 'fal-ai/happy-wan/edit-video',
+  'alibaba/happy-wan/extend-video': 'fal-ai/happy-wan/extend-video',
+  'alibaba/happy-wan/prime/edit-video': 'fal-ai/happy-wan/prime/edit-video',
+  'alibaba/happy-wan/prime/extend-video': 'fal-ai/happy-wan/prime/extend-video',
+  'alibaba/happy-horse/video-edit': 'fal-ai/happy-horse/video-edit',
+  'xai/grok-imagine-video/edit-video': 'fal-ai/xai/edit-video',
+  'xai/grok-imagine-video/extend-video': 'fal-ai/xai/extend-video',
+  'meta/muse-video-2/continue-video': 'fal-ai/marble-dune/continue-video',
+  'meta/muse-video-2/video-to-video': 'fal-ai/marble-dune/video-to-video',
+  'luma/agent/ray/v3.2/reframe': 'fal-ai/luma-agent/ray/v3.2/reframe',
+  'bria/video/erase/prompt': 'bria/bria_video_eraser/erase/prompt',
   'bria/genfill/v2': 'bria/fibo-edit/genfill',
   'bria/fibo-edit-1.5/eraser': 'bria/fibo-edit-1.5-eraser/eraser',
   'bria/upscale/image/exact': 'bria/fibo-2-upscaler',
@@ -661,9 +698,8 @@ export default {
     },
     {
       // FLUX 3's generation endpoints are carried since 2026-11-04 (fal/flux-3-video,
-      // -video-draft, -max-video), extend-video and its draft since 2026-12-23.
-      // edit-video stays `new`: it is billed by the source clip's length, which
-      // litegen's price rules can't read.
+      // -video-draft, -max-video), extend-video, its draft and edit-video since
+      // 2026-12-23.
       id: 'blackforestlabs/flux-3/draft-enhance',
       reason: "re-renders a FLUX 3 draft from the draft's draft_cache file, which litegen's video output does not keep (2026-11-04)",
     },
@@ -759,10 +795,11 @@ export default {
       pattern: /^bytedance\/seedance-2\.5\/us\/draft\/complete$|^kling\/v4\.5-preview\/draft-to-video$/,
       reason: "renders a draft again from the draft_id its own first run answered, which litegen doesn't keep (2026-12-23)",
     },
+    { id: 'google/gemini-omni-flash/v1.2/upscale', reason: 'enlarges a clip, which litegen has no task for (2026-12-23)' },
     {
-      pattern:
-        /^kling\/v4\/(?:video-to-video\/edit|flash\/video-to-video)$|^fal-ai\/kling-video\/o3\/(?:standard|pro|4k)\/video-to-video\/edit$|^google\/gemini-omni-flash\/v1\.[12]\/(?:edit|upscale)$|^alibaba\/happy-wan\/(?:prime\/)?(?:edit|extend)-video$|^alibaba\/happy-horse\/video-edit$|^xai\/grok-imagine-video\/(?:edit|extend)-video$|^meta\/muse-video-2\/(?:continue-video|video-to-video)$|^luma\/agent\/ray\/v3\.2\/reframe$|^minimax\/h3-max\/(?:3d-to-video|recast|reframe-video|relight)$/,
-      reason: "priced by the source clip's length (directly, or because the output keeps it), which litegen's price rules can't read (2026-12-23; the user's call, as blackforestlabs/flux-3/edit-video)",
+      pattern: /^minimax\/h3-max\/(?:3d-to-video|recast|reframe-video|relight)$/,
+      reason:
+        "3D scenes, recasting and relighting take inputs litegen has none for (a scene file, a cast, a rendered light sphere), and reframe-video also bills the seconds its windows overlap, of a length fal doesn't give (2026-12-23)",
     },
     {
       pattern: /^fal-ai\/kling-video\/o3\/(?:standard|pro|4k)\/video-to-video\/reference$|^fal-ai\/kling-video\/v(?:2\.6|3)\/(?:standard|pro)\/motion-control$/,

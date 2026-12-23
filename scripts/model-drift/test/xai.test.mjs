@@ -158,6 +158,8 @@ test('every row is compared with the request schema of the call its adapter make
       '/v1/images/edits': { post: { requestBody: { content: { 'application/json': { schema: { type: 'object' } } } } } },
       '/v1/images/{request_id}': { get: {} },
       '/v1/videos/generations': { post: { requestBody: { content: { 'application/json': { schema: { type: 'object' } } } } } },
+      '/v1/videos/edits': { post: { requestBody: { content: { 'application/json': { schema: { type: 'object' } } } } } },
+      '/v1/videos/extensions': { post: { requestBody: { content: { 'application/json': { schema: { type: 'object' } } } } } },
       '/v1/videos/upscales': { post: {} },
       '/v1/responses': { post: {} },
     },
@@ -165,10 +167,21 @@ test('every row is compared with the request schema of the call its adapter make
   };
   const ids = source('openapi').extract(spec);
   assert.deepEqual(ids, [
-    'POST /v1/images/generations', 'POST /v1/images/edits', 'GET /v1/images/{request_id}', 'POST /v1/videos/generations', 'POST /v1/videos/upscales',
+    'POST /v1/images/generations', 'POST /v1/images/edits', 'GET /v1/images/{request_id}', 'POST /v1/videos/generations', 'POST /v1/videos/edits',
+    'POST /v1/videos/extensions', 'POST /v1/videos/upscales',
   ]);
   const snapshot = source('openapi').snapshot(spec, '', { ours: Object.values(xai.models) });
   assert.match(snapshot, /^POST \/v1\/videos\/upscales$/m, 'a new media endpoint changes the snapshot');
   assert.match(snapshot, /"enum": \[\s*"1k",\s*"2k"\s*\]/);
   assert.doesNotMatch(snapshot, /The size/);
+});
+
+// One model edits and extends a clip, so the lineup says nothing about either:
+// what a clip may be is in each guide's own table.
+test("a clip row's limits are its guide's table of requirements", () => {
+  assert.deepEqual(xai.typingsFrom['xai/grok-imagine-edit-video'], ['openapi', 'video-editing']);
+  assert.deepEqual(xai.typingsFrom['xai/grok-imagine-extend-video'], ['openapi', 'video-extension']);
+  const guide = ['# Video editing', '', '| Requirement | Value |', '|---|---|', '| Model | `grok-imagine-video` |', '| Source length | Up to **8.7 seconds** |', '', 'Prose about `grok-imagine-image`.', ''].join('\n');
+  assert.deepEqual(source('video-editing').snapshot(guide), '| Requirement | Value |\n| Model | `grok-imagine-video` |\n| Source length | Up to **8.7 seconds** |\n');
+  assert.throws(() => source('video-extension').snapshot('# Video extension\n\nUp to 15 seconds.\n'), /no requirements table/);
 });

@@ -113,8 +113,13 @@ export function describeSpec(spec: AnySpec): string {
         + (spec.text_to_motion != null ? ' · or from a prompt' : '');
     }
     case 'source_model':
-    case 'source_video':
-      return `${kind}: a ${strs(spec.formats).join('/') || 'file'}, by generation id or URL`;
+    case 'source_video': {
+      const [min, max] = [spec.min_duration_s, spec.max_duration_s];
+      const lasts = min != null && max != null ? ` · ${String(min)} to ${String(max)} s`
+        : max != null ? ` · up to ${String(max)} s`
+        : min != null ? ` · at least ${String(min)} s` : '';
+      return `${kind}: a ${strs(spec.formats).join('/') || 'file'}, by generation id or URL${lasts}`;
+    }
     case 'palette':
       return `palette: up to ${String(spec.max_colors ?? '')} colours${spec.forced === true ? ' (forced)' : ''}`;
     case 'layout':

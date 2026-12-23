@@ -100,24 +100,14 @@ pub async fn generate_video(
             &validated.schema.id,
         );
     }
-    // Which vendor account the job runs on: a vendor that extends only its
-    // own generations takes only those made on this account (3D doc §5).
-    let vendor_account = match (&app_creds, key_ctx.as_ref().and_then(|c| c.org_id.as_deref())) {
-        (Some(_), Some(org)) => format!("org:{org}"),
-        _ => "platform".to_string(),
-    };
-
     // 3D doc §5: a video operation's source, read and measured before
     // anything is reserved.
-    let source = match validated.request.source_video.as_ref() {
-        Some(src) => match resolve_source_video(&state, key_ctx.as_ref(), &validated.schema, src, validated.request.time_range, &vendor_account, &gate).await {
-            Ok(s) => Some(s),
-            Err(resp) => return resp,
-        },
-        None => None,
+    let source = match resolve_source_video(&state, key_ctx.as_ref(), &validated, app_creds.is_some(), &gate).await {
+        Ok(source) => source,
+        Err(resp) => return resp,
     };
-    // As the preflight read them (`video_extras`), with the source read above.
-    let extras = VideoExtras { source, ..crate::api::middleware::validator::video_extras(&validated.schema, &validated.request) };
+    // As the preflight read them, with the source read above.
+    let extras = crate::api::middleware::validator::video_extras(&validated.schema, &validated.request, source);
 
     // Reserve the estimated cost against the key's quota BEFORE dispatch, then
     // settle to the actual cost on success / release on failure.
@@ -548,23 +538,34 @@ fn plan_segments(schema: &crate::capabilities::ModelSchema, extras: &VideoExtras
     }
 }
 
-/// Read a video operation's `source_video` (3D doc §5): a generation after
-/// the same access check `GET /v1/generations/{id}` makes, a URL fetched as a
-/// public one, or base64; then measured, and refused before billing when the
-/// model cannot take it — another account's clip where only the vendor's own
-/// chain (`source_not_chainable`), a clip litegen cannot read or longer than
-/// the model takes, or a `time_range` past its end.
+/// Read a video operation's `source_video` (3D doc §5), if the request has
+/// one: a generation after the same access check `GET /v1/generations/{id}`
+/// makes, a URL fetched as a public one, or base64; then measured, and refused
+/// before billing when the model cannot take it — another account's clip where
+/// only the vendor's own chain (`source_not_chainable`), a clip litegen cannot
+/// read or of a length the model doesn't take, or a `time_range` past its end.
+/// Where the price follows the clip, its length is measured as strictly as a
+/// price needs (`video_probe::measure`), and the bytes measured are the ones
+/// the adapter sends: never the caller's URL, which could answer differently
+/// the next time. `own_key` is whether the job runs on the org's own vendor
+/// account.
 async fn resolve_source_video(
     state: &Arc<AppState>,
     key_ctx: Option<&crate::api::middleware::KeyContext>,
-    schema: &crate::capabilities::ModelSchema,
-    src: &crate::types::SourceRef,
-    time_range: Option<crate::types::TimeRange>,
-    vendor_account: &str,
+    validated: &ValidatedVideo,
+    own_key: bool,
     gate: &FileGate<'_>,
-) -> Result<crate::providers::VideoSource, axum::response::Response> {
+) -> Result<Option<crate::providers::VideoSource>, axum::response::Response> {
     use crate::proxy::model3d_source::SourceError;
     use crate::types::SourceKind;
+    let Some(src) = validated.request.source_video.as_ref() else { return Ok(None) };
+    let (schema, time_range) = (&*validated.schema, validated.request.time_range);
+    // Which vendor account the job runs on: a vendor that extends only its
+    // own generations takes only those made on this account.
+    let vendor_account = match key_ctx.and_then(|c| c.org_id.as_deref()) {
+        Some(org) if own_key => format!("org:{org}"),
+        _ => "platform".to_string(),
+    };
     let refuse = |e: SourceError| {
         let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
         (status, Json(crate::api::middleware::validator::err_body(e.code(), &e.message(), Some("source_video"), &schema.id))).into_response()
@@ -645,19 +646,48 @@ async fn resolve_source_video(
             (bytes::Bytes::from(bytes), video_content_type(src.format.as_deref()), None)
         }
     };
-    let media = crate::proxy::video_probe::probe(&bytes);
+    // A request names a url's, an upload's or a base64 clip's container, and
+    // the validator holds it to the model's; a generation's is what was stored.
+    if let Some(container) = video_container(&content_type).filter(|c| src.kind == SourceKind::Generation && !spec.formats.iter().any(|f| f == c)) {
+        let why = format!("generation {} is a {container}; this model takes {}", src.value, spec.formats.join(" or "));
+        return Err(refuse(SourceError::FormatUnsupported(why)));
+    }
+    let media = if crate::capabilities::pricing::priced_by_source(schema) {
+        crate::proxy::video_probe::measure(&bytes).map_err(|why| refuse(SourceError::FormatUnsupported(why)))?
+    } else {
+        crate::proxy::video_probe::probe(&bytes)
+    };
     let duration_s = media
         .duration_s
         .filter(|d| *d > 0.0)
         .ok_or_else(|| refuse(SourceError::FormatUnsupported("litegen cannot read the source clip's length".into())))?;
-    if let Some(max) = spec.max_duration_s.filter(|max| duration_s > *max + 1e-6) {
+    if let Some(min) = spec.min_duration_s.filter(|min| duration_s < *min - 1e-6) {
+        return Err(refuse(SourceError::FormatUnsupported(format!("the source is {duration_s} s; this model takes at least {min} s"))));
+    }
+    if let Some(max) = spec.max_duration_s.filter(|max| duration_s > *max + GRACE_S + 1e-6) {
         return Err(refuse(SourceError::FormatUnsupported(format!("the source is {duration_s} s; this model takes at most {max} s"))));
     }
     if let Some(r) = time_range.filter(|r| r.end_s > duration_s + 1e-6) {
         let msg = format!("time_range ends at {} s; the source is {duration_s} s long", r.end_s);
         return Err((StatusCode::BAD_REQUEST, Json(crate::api::middleware::validator::err_body("param_out_of_range", &msg, Some("time_range"), &schema.id))).into_response());
     }
-    Ok(crate::providers::VideoSource { bytes, content_type, duration_s, fps: media.fps, vendor_job_id })
+    Ok(Some(crate::providers::VideoSource { bytes, content_type, duration_s, fps: media.fps, width: media.width, height: media.height, vendor_job_id }))
+}
+
+/// How far past a model's longest source a clip may run: one made to last 8 s
+/// often holds a frame more. (Kling's own page has "3-30s" as "Max duration:
+/// 30.05s".)
+const GRACE_S: f64 = 0.05;
+
+/// The container a stored video's content type names, of those a model lists.
+fn video_container(content_type: &str) -> Option<&'static str> {
+    match content_type.split(';').next().unwrap_or_default().trim() {
+        "video/mp4" => Some("mp4"),
+        "video/quicktime" => Some("mov"),
+        "video/webm" => Some("webm"),
+        "image/gif" => Some("gif"),
+        _ => None,
+    }
 }
 
 /// A video container's content type from its format name.
@@ -674,7 +704,9 @@ fn video_content_type(format: Option<&str>) -> String {
 /// POST /v1/videos/cost — Estimate cost for video generation.
 ///
 /// Runs the same validation as the matching generation route and calls no
-/// vendor: a body this refuses, the generation refuses too.
+/// vendor: a body this refuses, the generation refuses too. A model whose
+/// price follows its `source_video` (its rules read `source_seconds`) is
+/// quoted by the clip itself, read as the generation reads it.
 #[utoipa::path(
     post,
     path = "/v1/videos/cost",
@@ -685,7 +717,10 @@ fn video_content_type(format: Option<&str>) -> String {
                 ("X-Litegen-Dropped-Params" = String, description = "Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped."),
             )),
         (status = 400, description = "Bad request (validation failed)", body = ErrorResponse),
+        (status = 404, description = "`source_not_found`: the `source_video` this price follows isn't one the caller can read.", body = ErrorResponse),
         (status = 408, description = "`body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s).", body = ErrorResponse),
+        (status = 409, description = "`source_not_ready`: the `source_video` this price follows is a generation that hasn't finished.", body = ErrorResponse),
+        (status = 422, description = "`source_format_unsupported`: the `source_video` this price follows can't be measured, or is of a length the model doesn't take.", body = ErrorResponse),
         (status = 413, description = "`body_too_large`: the request body is over 25 MiB, as declared or as sent.", body = ErrorResponse),
         (status = 503, description = "`server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set).", body = ErrorResponse),
     ),
@@ -694,12 +729,15 @@ fn video_content_type(format: Option<&str>) -> String {
 pub async fn estimate_video_cost(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
+    chain: ChainRequest,
+    headers: axum::http::HeaderMap,
     validated: ValidatedVideo,
 ) -> impl IntoResponse {
     let app_creds = match resolve_org_provider_credential(&state, &key_ctx, &validated.schema.provider).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let own_key = app_creds.is_some();
     // Served exactly where the generation is (FU-ROUTE).
     let org_creds = match org_credentials_for(&state, &key_ctx, &validated.schema, app_creds).await {
         Ok(c) => c,
@@ -708,7 +746,17 @@ pub async fn estimate_video_cost(
     if let Err(resp) = refuse_unserved(&state, &validated.schema, &org_creds).await {
         return resp;
     }
-    match state.router.estimate_video_cost(&validated.schema, &validated.request, &org_creds).await {
+    // The clip is read only where the price needs it.
+    let source = if crate::capabilities::pricing::priced_by_source(&validated.schema) {
+        match resolve_source_video(&state, key_ctx.as_ref(), &validated, own_key, &FileGate::of(&chain, &headers)).await {
+            Ok(source) => source,
+            Err(resp) => return resp,
+        }
+    } else {
+        None
+    };
+    let extras = crate::api::middleware::validator::video_extras(&validated.schema, &validated.request, source);
+    match state.router.estimate_video_cost(&validated.schema, &validated.request, &extras, &org_creds).await {
         Ok(estimate) => with_dropped((StatusCode::OK, Json(serde_json::to_value(estimate).unwrap())).into_response(), &validated.dropped),
         Err(e) => {
             generation_error_response(&e)

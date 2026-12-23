@@ -22,8 +22,7 @@ models:
   # no watermark; the extras turn either on.
   #
   # Not carried: the ids that go offline on March 1, 2027 (Wan 2.1 to 2.6 and
-  # HappyHorse 1.0 but for two), video editing and extension (billed by the
-  # source clip's length too), reference videos and audio.
+  # HappyHorse 1.0 but for two), reference videos and audio.
   # @see https://www.alibabacloud.com/help/en/model-studio/model-depreciation.md (2026-12-23)
 
   # ─── Images ───────────────────────────────────────────────────────────────
@@ -635,6 +634,193 @@ models:
       dynamic_range: { kind: string, enum_values: [sdr, hdr], default: sdr }
       watermark: { kind: bool, default: false }
     tags: [text-to-video, image-to-video, reference-to-video, fast]
+
+  # HappyWan on a clip, `reference_task_type` `edit` or `extend`. A model takes a
+  # video by its address alone ("Public URL" or "Temporary URL"), so the adapter
+  # stores the clip with Alibaba first, for 48 hours, and that works in Singapore
+  # and Beijing only. An edit is as long as its source, less "approximately 0.2
+  # seconds". An extension "contains only the extended segment", before the source
+  # or after it; litegen says which at the start of the prompt, in the words of
+  # Alibaba's prompt guide ("Extend @Video1 forward"). Wan 3.0 edits and extends
+  # too, but only as the prompt asks, and nothing says how long the result is; the
+  # older edit models go offline on March 1, 2027.
+  # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/get-temporary-file-url.md (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-prompt-guide.md (2026-12-23)
+  - id: alibaba/happywan-edit-video
+    provider: alibaba
+    media_type: video
+    task: video_edit
+    display_name: HappyWan Edit Video
+    description: Alibaba's HappyWan edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480P to 1080P, with optional sound.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    # Per second of source and of output alike: "happywan | International | 480P |
+    # $0.05/s | $0.05/s", "720P | $0.1/s | $0.1/s", "1080P | $0.2/s | $0.2/s". The
+    # two are as long, so a second of source is two billed ones. A 5 s source at
+    # 1080P is 5 × 2 × $0.2 = $2.00.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 2.0
+      variable_pricing:
+        - { per_second_usd: 0.4 }
+        - { when: { resolution: 480P }, per_second_usd: 0.1 }
+        - { when: { resolution: 720P }, per_second_usd: 0.2 }
+    capabilities: {}
+    prompt: { required: true, max_length: 25000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 2
+        max_duration_s: 45
+        label: Source clip
+        description: "The clip to edit: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
+      resolution: { kind: string, enum_values: [480P, 720P, 1080P], default: 1080P }
+      audio: { kind: bool, default: true }
+    ref_inputs:
+      max_total: 50
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # A prompt calls them "Image 1", "Image 2" and so on, in the order sent.
+        reference: { required: false, min_count: 0, max_count: 50 }
+    extra_allowlist: [watermark]
+    extra_params:
+      watermark: { kind: bool, default: false }
+    tags: [video-edit]
+
+  - id: alibaba/happywan-extend-video
+    provider: alibaba
+    media_type: video
+    task: extend
+    display_name: HappyWan Extend Video
+    description: Alibaba's HappyWan continues a clip of 2 to 45 s, or leads up to it, with 2 to 45 s of new footage, 480P to 1080P, with optional sound.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    # "Both the input video and the output extended segment are billed.", at the
+    # rates above. 5 s more of a 5 s source at 1080P is 5 × $0.2 + 5 × $0.2 = $2.00.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 2.0
+      variable_pricing:
+        - { per_second_usd: 0.2 }
+        - { when: { resolution: 480P }, per_second_usd: 0.05 }
+        - { when: { resolution: 720P }, per_second_usd: 0.1 }
+        - { when: { resolution: 480P }, add_per_item_usd: 0.05, per_item: source_seconds }
+        - { when: { resolution: 720P }, add_per_item_usd: 0.1, per_item: source_seconds }
+        - { when: { resolution: 1080P }, add_per_item_usd: 0.2, per_item: source_seconds }
+    capabilities: {}
+    # 25,000 characters, less the words litegen puts first.
+    prompt: { required: true, max_length: 24950 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 2
+        max_duration_s: 45
+        extend_output: added
+        label: Source clip
+        description: "The clip to extend: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
+      direction: { kind: string, enum_values: [forward, backward], default: forward, label: Direction, description: "Continues from the end of the source, or leads up to its start." }
+      duration_seconds: { kind: int, min: 2, max: 45, default: 5, label: Added (s), description: The length of the new footage. }
+      resolution: { kind: string, enum_values: [480P, 720P, 1080P], default: 1080P }
+      audio: { kind: bool, default: true }
+    extra_allowlist: [watermark]
+    extra_params:
+      watermark: { kind: bool, default: false }
+    tags: [extend]
+
+  - id: alibaba/happywan-prime-edit-video
+    provider: alibaba
+    media_type: video
+    task: video_edit
+    display_name: HappyWan Prime Edit Video
+    description: Alibaba's HappyWan Prime, the fast HappyWan, edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480P to 4K, with HDR at 4K and optional sound.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    # Per second of source, then of output: "happywan-prime | International | 480P |
+    # $0.0408/s | $0.068/s", "720P | $0.084/s | $0.14/s", "1080P | $0.168/s | $0.28/s",
+    # "4K | $0.31/s | $0.51/s", "4K HDR | $0.31/s | $0.59/s". A second of source is one
+    # of each. A 5 s source at 1080P is 5 × ($0.168 + $0.28) = $2.24.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 2.24
+      variable_pricing:
+        - { per_second_usd: 0.448 }
+        - { when: { resolution: 480P }, per_second_usd: 0.1088 }
+        - { when: { resolution: 720P }, per_second_usd: 0.224 }
+        - { when: { resolution: 4K }, per_second_usd: 0.82 }
+        - { when: { resolution: 4K, extra.dynamic_range: hdr }, per_second_usd: 0.9 }
+    capabilities: {}
+    prompt: { required: true, max_length: 25000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 2
+        max_duration_s: 45
+        label: Source clip
+        description: "The clip to edit: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
+      resolution: { kind: string, enum_values: [480P, 720P, 1080P, 4K], default: 1080P }
+      audio: { kind: bool, default: true }
+    ref_inputs:
+      max_total: 50
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # A prompt calls them "Image 1", "Image 2" and so on, in the order sent.
+        reference: { required: false, min_count: 0, max_count: 50 }
+    extra_allowlist: [dynamic_range, watermark]
+    extra_params:
+      dynamic_range: { kind: string, enum_values: [sdr, hdr], default: sdr }
+      watermark: { kind: bool, default: false }
+    tags: [video-edit, fast]
+
+  - id: alibaba/happywan-prime-extend-video
+    provider: alibaba
+    media_type: video
+    task: extend
+    display_name: HappyWan Prime Extend Video
+    description: Alibaba's HappyWan Prime, the fast HappyWan, continues a clip of 2 to 45 s, or leads up to it, with 2 to 45 s of new footage, 480P to 4K, with HDR at 4K and optional sound.
+    docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    # At the rates above. 5 s more of a 5 s source at 1080P is 5 × $0.28 + 5 ×
+    # $0.168 = $2.24.
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 2.24
+      variable_pricing:
+        - { per_second_usd: 0.28 }
+        - { when: { resolution: 480P }, per_second_usd: 0.068 }
+        - { when: { resolution: 720P }, per_second_usd: 0.14 }
+        - { when: { resolution: 4K }, per_second_usd: 0.51 }
+        - { when: { resolution: 4K, extra.dynamic_range: hdr }, per_second_usd: 0.59 }
+        - { when: { resolution: 480P }, add_per_item_usd: 0.0408, per_item: source_seconds }
+        - { when: { resolution: 720P }, add_per_item_usd: 0.084, per_item: source_seconds }
+        - { when: { resolution: 1080P }, add_per_item_usd: 0.168, per_item: source_seconds }
+        - { when: { resolution: 4K }, add_per_item_usd: 0.31, per_item: source_seconds }
+    capabilities: {}
+    # 25,000 characters, less the words litegen puts first.
+    prompt: { required: true, max_length: 24950 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 2
+        max_duration_s: 45
+        extend_output: added
+        label: Source clip
+        description: "The clip to extend: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
+      direction: { kind: string, enum_values: [forward, backward], default: forward, label: Direction, description: "Continues from the end of the source, or leads up to its start." }
+      duration_seconds: { kind: int, min: 2, max: 45, default: 5, label: Added (s), description: The length of the new footage. }
+      resolution: { kind: string, enum_values: [480P, 720P, 1080P, 4K], default: 1080P }
+      audio: { kind: bool, default: true }
+    extra_allowlist: [dynamic_range, watermark]
+    extra_params:
+      dynamic_range: { kind: string, enum_values: [sdr, hdr], default: sdr }
+      watermark: { kind: bool, default: false }
+    tags: [extend, fast]
 
   # Wan 3.0, "Currently in preview": first frame, first and last frame, or
   # references; "Only the following specific material combinations are supported",

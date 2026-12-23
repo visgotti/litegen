@@ -857,6 +857,8 @@ async fn chaining_another_end_users_file_asks_file_access() {
                 "video",
                 json!({ "model": "mock/extend-video", "prompt": "he keeps walking", "source_video": { "type": "generation", "value": clip }, "direction": "forward", "duration_seconds": 1 }),
             ),
+            // A quote that reads the clip to price it asks as well.
+            ("/v1/videos/cost", &clip, "video", json!({ "model": "mock/priced-edit-video", "prompt": "make it night", "source_video": { "type": "generation", "value": clip } })),
         ];
         let auth = bearer();
         for (uri, source, kind, body) in &chains {

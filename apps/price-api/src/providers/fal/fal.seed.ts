@@ -11,6 +11,12 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0 }],
   },
   {
+    id: "fal/bria-erase-video",
+    displayName: "Bria Erase Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.7 }],
+  },
+  {
     id: "fal/bria-eraser",
     displayName: "Bria Eraser (Fal)",
     mediaType: MediaType.IMAGE,
@@ -185,6 +191,12 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.008 }],
   },
   {
+    id: "fal/flux-3-edit-video",
+    displayName: "FLUX 3 Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.15 }],
+  },
+  {
     id: "fal/flux-3-extend-video",
     displayName: "FLUX 3 Extend Video (fal)",
     mediaType: MediaType.VIDEO,
@@ -329,10 +341,22 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.8 }],
   },
   {
+    id: "fal/gemini-omni-flash-1.1-edit-video",
+    displayName: "Gemini Omni Flash 1.1 Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.5 }],
+  },
+  {
     id: "fal/gemini-omni-flash-1.2",
     displayName: "Gemini Omni Flash 1.2 (fal)",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.6552 }],
+  },
+  {
+    id: "fal/gemini-omni-flash-1.2-edit-video",
+    displayName: "Gemini Omni Flash 1.2 Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.4115 }],
   },
   {
     id: "fal/gemini-omni-flash-1.2-extend-video",
@@ -375,6 +399,18 @@ export const seed: SeedModel[] = [
     displayName: "GPT Image 2.6 Sunburst (fal)",
     mediaType: MediaType.IMAGE,
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.0363 }],
+  },
+  {
+    id: "fal/grok-imagine-edit-video",
+    displayName: "Grok Imagine Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.3 }],
+  },
+  {
+    id: "fal/grok-imagine-extend-video",
+    displayName: "Grok Imagine Extend Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.35 }],
   },
   {
     id: "fal/grok-imagine-image-2.0",
@@ -437,16 +473,46 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.9 }],
   },
   {
+    id: "fal/happy-horse-edit-video",
+    displayName: "HappyHorse Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2.8 }],
+  },
+  {
     id: "fal/happy-wan",
     displayName: "HappyWan (fal)",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1 }],
   },
   {
+    id: "fal/happy-wan-edit-video",
+    displayName: "HappyWan Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2 }],
+  },
+  {
+    id: "fal/happy-wan-extend-video",
+    displayName: "HappyWan Extend Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2 }],
+  },
+  {
     id: "fal/happy-wan-prime",
     displayName: "HappyWan Prime (fal)",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1.4 }],
+  },
+  {
+    id: "fal/happy-wan-prime-edit-video",
+    displayName: "HappyWan Prime Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2.24 }],
+  },
+  {
+    id: "fal/happy-wan-prime-extend-video",
+    displayName: "HappyWan Prime Extend Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2.24 }],
   },
   {
     id: "fal/heygen-video",
@@ -611,6 +677,36 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.549 }],
   },
   {
+    id: "fal/kling-o3-4k-edit-video",
+    displayName: "Kling O3 4K Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2.1 }],
+  },
+  {
+    id: "fal/kling-o3-pro-edit-video",
+    displayName: "Kling O3 Pro Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.84 }],
+  },
+  {
+    id: "fal/kling-o3-standard-edit-video",
+    displayName: "Kling O3 Standard Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.63 }],
+  },
+  {
+    id: "fal/kling-v4-edit-video",
+    displayName: "Kling 4.0 Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1.41 }],
+  },
+  {
+    id: "fal/kling-v4-flash-edit-video",
+    displayName: "Kling 4.0 Flash Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.63 }],
+  },
+  {
     id: "fal/kling-video-o3-4k",
     displayName: "Kling O3 4K (fal)",
     mediaType: MediaType.VIDEO,
@@ -741,6 +837,12 @@ export const seed: SeedModel[] = [
     displayName: "Luma Ray 3.2 Edit Video (fal)",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.72 }],
+  },
+  {
+    id: "fal/luma-ray-3.2-reframe-video",
+    displayName: "Luma Ray 3.2 Reframe Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.3 }],
   },
   {
     id: "fal/luma-uni-1",
@@ -879,6 +981,18 @@ export const seed: SeedModel[] = [
     displayName: "Muse Video 2 (fal)",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.4 }],
+  },
+  {
+    id: "fal/muse-video-2-edit-video",
+    displayName: "Muse Video 2 Edit Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.8 }],
+  },
+  {
+    id: "fal/muse-video-2-extend-video",
+    displayName: "Muse Video 2 Extend Video (fal)",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.8 }],
   },
   {
     id: "fal/nano-banana-2",

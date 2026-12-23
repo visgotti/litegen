@@ -477,13 +477,18 @@ user first.
   `base_cost_usd`. A rule's `when` names request facts, and its one effect
   sets a price (`usd`), a rate (`per_second_usd`, `per_megapixel_usd`,
   `per_item_usd` with `per_item`), or adjusts it (`multiply`, `add_usd`,
-  `multiply_per_megapixel_above`). The facts are a param (as sent, else its
+  `add_per_item_usd` with `per_item`, `multiply_per_megapixel_above`).
+  `add_per_item_usd` is how an input is billed beside the output: $0.01 an
+  image is one rule, `{ add_per_item_usd: 0.01, per_item: references }`. The
+  facts are a param (as sent, else its
   default), an allowlisted `extra.<field>` (typed in `extra_params`), or a
   derived fact:
   `duration_seconds`, `megapixels`, the `views`, `keyframes` and
   `animations` counts, `added_views` (the views besides `view-front`: a
-  vendor's multi-view add-on), `references` (every reference sent) and
-  `references.<role>`. A fact may also be a range a number falls in,
+  vendor's multi-view add-on), `references` (every reference sent),
+  `references.<role>`, and on a video operation the clip it is given:
+  `source_seconds`, `source_seconds_started` (rounded up) and
+  `source_megapixels`. A fact may also be a range a number falls in,
   `{ gt | gte | lt | lte: n }`, alone or together: a pixel tier is
   `{ when: { size: '*', megapixels: { gt: 1.048576, lte: 2.359296 } }, usd: … }`
   (`megapixels` is the size's pixels ÷ 1,000,000, and 1 MP when no size is
@@ -497,7 +502,7 @@ user first.
   `sync-models`, and with it the landing build. Four shapes stop it: an
   effect outside its `PRICE_EFFECTS` (the ones `pricing.rs` applies); a
   `"*"` on a fact every request has
-  (`duration_seconds`, `megapixels`, or a param with a default); an exact
+  (`duration_seconds`, `megapixels`, a source clip's, or a param with a default); an exact
   value equal to a param's default that `param_default` doesn't apply
   (`aspect_ratio`, `size`); and an image row with a `directions` param. Fix
   the rule, or teach the derivation the new shape.

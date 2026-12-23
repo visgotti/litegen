@@ -8529,7 +8529,7 @@
                     "Videos"
                 ],
                 "summary": "POST /v1/videos/cost \u2014 Estimate cost for video generation.",
-                "description": "Runs the same validation as the matching generation route and calls no\nvendor: a body this refuses, the generation refuses too.",
+                "description": "Runs the same validation as the matching generation route and calls no\nvendor: a body this refuses, the generation refuses too. A model whose\nprice follows its `source_video` (its rules read `source_seconds`) is\nquoted by the clip itself, read as the generation reads it.",
                 "operationId": "estimate_video_cost",
                 "requestBody": {
                     "content": {
@@ -8570,6 +8570,16 @@
                             }
                         }
                     },
+                    "404": {
+                        "description": "`source_not_found`: the `source_video` this price follows isn't one the caller can read.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
                     "408": {
                         "description": "`body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s).",
                         "content": {
@@ -8580,8 +8590,28 @@
                             }
                         }
                     },
+                    "409": {
+                        "description": "`source_not_ready`: the `source_video` this price follows is a generation that hasn't finished.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
                     "413": {
                         "description": "`body_too_large`: the request body is over 25 MiB, as declared or as sent.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "`source_format_unsupported`: the `source_video` this price follows can't be measured, or is of a length the model doesn't take.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -15473,7 +15503,15 @@
                             "null"
                         ],
                         "format": "double",
-                        "description": "The longest source it takes, in seconds."
+                        "description": "The longest source it takes, in seconds. One that runs a frame over\n(0.05 s) passes."
+                    },
+                    "min_duration_s": {
+                        "type": [
+                            "number",
+                            "null"
+                        ],
+                        "format": "double",
+                        "description": "The shortest source it takes, in seconds."
                     },
                     "own_generations_only": {
                         "type": "boolean",
@@ -15915,8 +15953,16 @@
             },
             "PriceRule": {
                 "type": "object",
-                "description": "One pricing rule. When every `when` entry matches the request, its one\neffect applies: a price (`usd`), a rate (`per_second_usd` \u00d7 the clip's\nseconds, `per_megapixel_usd` \u00d7 the image's megapixels, `per_item_usd` \u00d7 the\ncount of the `per_item` list) or an adjustment (`multiply`, `add_usd`).",
+                "description": "One pricing rule. When every `when` entry matches the request, its one\neffect applies: a price (`usd`), a rate (`per_second_usd` \u00d7 the clip's\nseconds, `per_megapixel_usd` \u00d7 the image's megapixels, `per_item_usd` \u00d7 the\n`per_item` fact) or an adjustment (`multiply`, `add_usd`, or\n`add_per_item_usd` \u00d7 the `per_item` fact, on top of the price so far).",
                 "properties": {
+                    "add_per_item_usd": {
+                        "type": [
+                            "number",
+                            "null"
+                        ],
+                        "format": "double",
+                        "description": "Added to the price so far, for a vendor that bills an input beside the\noutput: each second of the clip an edit is given, each reference image."
+                    },
                     "add_usd": {
                         "type": [
                             "number",
@@ -15944,7 +15990,7 @@
                             "string",
                             "null"
                         ],
-                        "description": "The list `per_item_usd` counts (`animations`, `views`, `keyframes`)."
+                        "description": "The derived fact `per_item_usd` and `add_per_item_usd` count\n(`animations`, `references`, `source_seconds`)."
                     },
                     "per_item_usd": {
                         "type": [
@@ -15976,7 +16022,7 @@
                     },
                     "when": {
                         "type": "object",
-                        "description": "Request facts the rule needs: a param (as sent, else its default), an\n`extra.<field>`, or a derived fact (the `views`, `added_views`,\n`keyframes`, `animations` and `references` counts, `duration_seconds`,\n`megapixels`), each mapped to the value it must have, `\"*\"` for any\nvalue present, or a range a number must fall in, such as\n`{\"gt\": 1.048576, \"lte\": 4.194304}` (`gt`, `gte`, `lt`, `lte`).",
+                        "description": "Request facts the rule needs: a param (as sent, else its default), an\n`extra.<field>`, or a derived fact (the `views`, `added_views`,\n`keyframes`, `animations` and `references` counts, `duration_seconds`,\n`megapixels`, and for a video operation its source clip's\n`source_seconds`, `source_seconds_started` (rounded up) and\n`source_megapixels`), each mapped to the value it must have, `\"*\"` for any\nvalue present, or a range a number must fall in, such as\n`{\"gt\": 1.048576, \"lte\": 4.194304}` (`gt`, `gte`, `lt`, `lte`).",
                         "additionalProperties": {},
                         "propertyNames": {
                             "type": "string"
@@ -18824,7 +18870,7 @@
                                     },
                                     {
                                         "$ref": "#/components/schemas/SourceRef",
-                                        "description": "The clip an operation (`extend`, `retake`, `video_edit`) works on (3D\ndoc \u00a75): a litegen generation id, a URL or base64, as `source_model`."
+                                        "description": "The clip an operation (`extend`, `retake`, `video_edit`) works on (3D\ndoc \u00a75): a litegen generation id, an upload, a URL or base64, as\n`source_model`. A model may price by it: see `POST /v1/videos/cost`."
                                     }
                                 ]
                             },

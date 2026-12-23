@@ -186,7 +186,8 @@ pub struct VideoGenerationRequest {
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub r#loop: Option<bool>,
     /// The clip an operation (`extend`, `retake`, `video_edit`) works on (3D
-    /// doc §5): a litegen generation id, a URL or base64, as `source_model`.
+    /// doc §5): a litegen generation id, an upload, a URL or base64, as
+    /// `source_model`. A model may price by it: see `POST /v1/videos/cost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_video: Option<SourceRef>,
     /// An `extend`: add before (`backward`) or after (`forward`) the source.

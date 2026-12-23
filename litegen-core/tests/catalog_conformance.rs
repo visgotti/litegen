@@ -2070,14 +2070,19 @@ fn every_extra_a_price_reads_is_typed() {
     read.dedup();
     let want: Vec<(String, String, Option<String>)> = [
         ("alibaba/happywan-prime", "dynamic_range", "string"),
+        ("alibaba/happywan-prime-edit-video", "dynamic_range", "string"),
+        ("alibaba/happywan-prime-extend-video", "dynamic_range", "string"),
         ("alibaba/z-image-turbo", "prompt_extend", "bool"),
         ("bfl/flux-3-extend-video", "draft", "bool"),
         ("bfl/flux-3-video", "draft", "bool"),
         ("bfl/flux-3.1-video", "mode", "string"),
         ("fal/happy-wan-prime", "hdr", "bool"),
+        ("fal/happy-wan-prime-edit-video", "hdr", "bool"),
+        ("fal/happy-wan-prime-extend-video", "hdr", "bool"),
         ("fal/hi3d-v3", "resolution", "string"),
         ("fal/hyper3d-rodin", "addons", "string"),
         ("fal/kling-image-v4-long", "length", "string"),
+        ("fal/kling-v4-edit-video", "hdr", "bool"),
         ("fal/kling-video-v4", "hdr", "bool"),
         ("fal/krea-3", "reasoning_level", "string"),
         ("fal/meshy-v7.5", "geometry_resolution", "string"),
@@ -2185,7 +2190,8 @@ fn safety_tolerance_is_typed_as_each_vendor_takes_it() {
     // fal/flux-3-extend-video and its draft.
     // +6 on 2026-12-23: fal's five Nano Bananas and Nano Banana 3's upscaler.
     // +5 on 2026-12-23: fal/veo-3.1, -fast, -lite and the two extend rows.
-    assert_eq!(seen.len(), 27 + 15 + 6 + 6 + 5, "{seen:?}");
+    // +2 on 2026-12-23: FLUX's video edit, fal's and BFL's own.
+    assert_eq!(seen.len(), 27 + 15 + 6 + 6 + 5 + 2, "{seen:?}");
 }
 
 /// E4c: every key a vendor row allowlists is typed in `extra_params`, from
@@ -2286,7 +2292,10 @@ fn every_allowlisted_extra_is_typed_or_named_untyped() {
     // three video rows whose models rewrite prompts but Wan's two images (10), with prompt_extend_mode and
     // enable_thinking on Qwen-Image 2.1 and 3.0 (8); thinking_mode on Wan's two images; HappyWan Prime's dynamic_range;
     // PixVerse's shot_type.
-    assert_eq!((typed, untyped), (208 + 3 - 2 + 10 - 1 + 38 + 15 + 29 + 9 + 16 + 70 + 27 + 22 + 115 + 25 - 3 - 1 + 5 + 31 + 29 + 6 + 20 + 65 + 41, 47 + 1 - 3 + 14 + 1 + 2 - 4 + 1), "typed and untyped allowlist entries");
+    // 2026-12-23, edits and extensions of a clip: +19 typed: keep_audio on fal's five Kling edits and hdr on 4.0's;
+    // hdr on HappyWan Prime's two there; safety_tolerance on FLUX's edit, there and at BFL; audio_setting on HappyHorse's;
+    // preserve_audio on Bria's eraser; user on xAI's edit; watermark on Alibaba's four and dynamic_range on Prime's two.
+    assert_eq!((typed, untyped), (208 + 3 - 2 + 10 - 1 + 38 + 15 + 29 + 9 + 16 + 70 + 27 + 22 + 115 + 25 - 3 - 1 + 5 + 31 + 29 + 6 + 20 + 65 + 41 + 19, 47 + 1 - 3 + 14 + 1 + 2 - 4 + 1), "typed and untyped allowlist entries");
 }
 
 /// Every model says what it does: an agent chooses from `list_models` by its
@@ -5715,8 +5724,9 @@ fn gpt_image_sizes_carry_every_openai_limit() {
 
 /// A row's base price is what its own rules charge for its default request —
 /// every param at its default, one clip on an animate model, keyframes 0 s and
-/// 5 s on a model that needs keyframes — so the listing's `base_cost_usd` stays
-/// the vendor's price for the request a caller gets by sending nothing extra.
+/// 5 s on a model that needs keyframes, a 5 s source at 854×480 on a video
+/// operation — so the listing's `base_cost_usd` stays the vendor's price for the
+/// request a caller gets by sending nothing extra.
 #[test]
 fn every_base_price_is_what_the_rules_charge_for_the_default_request() {
     use litegen::capabilities::pricing::{unit_price_usd, PriceFacts};
@@ -5736,6 +5746,10 @@ fn every_base_price_is_what_the_rules_charge_for_the_default_request() {
                 { "type": "url", "value": "b", "role": "keyframe", "time_s": 5.0 },
             ]);
         }
+        // A model with no length of its own to ask for has 5 s by default, as long as the source here.
+        if m.params.contains_key("source_video") {
+            req["source"] = serde_json::json!({ "duration_s": 5.0, "width": 854, "height": 480 });
+        }
         let base: litegen::types::BaseGenerationRequest = serde_json::from_value(req.clone()).unwrap();
         let price = unit_price_usd(m, &PriceFacts::new(m, &base, &req));
         assert!(
@@ -5746,6 +5760,201 @@ fn every_base_price_is_what_the_rules_charge_for_the_default_request() {
         );
     }
     assert!(priced > 0);
+}
+
+/// What an operation on a clip of this length and size costs, from the extras
+/// the generation makes of the request: what the quote says and what is charged.
+fn clip_price(reg: &CapabilityRegistry, id: &str, (seconds, width, height): (f64, u32, u32), asked: serde_json::Value) -> f64 {
+    use litegen::api::middleware::validator::{validate_video, video_extras};
+    use litegen::capabilities::pricing::request_price_usd;
+    let m = reg.get(id).unwrap_or_else(|| panic!("{id} missing"));
+    let mut req = serde_json::json!({ "model": id, "prompt": "x", "strict": true, "source_video": { "type": "url", "value": "https://cdn.example/clip.mp4", "format": "mp4" } });
+    req.as_object_mut().unwrap().extend(asked.as_object().expect("fields").clone());
+    let valid = validate_video(m, serde_json::from_value(req).unwrap()).unwrap_or_else(|e| panic!("{id} {asked}: {e:?}"));
+    let source = litegen::providers::VideoSource {
+        bytes: Default::default(), content_type: "video/mp4".into(), duration_s: seconds, fps: None, width: Some(width), height: Some(height), vendor_job_id: None,
+    };
+    let extras = video_extras(m, &valid.request, Some(source));
+    request_price_usd(m, &valid.request.base, &serde_json::to_value(&extras).unwrap())
+}
+
+/// The edits and extensions vendors bill by the clip they are given, each held
+/// to the example its own price page works out, and to its rate at another
+/// length and tier. Read 2026-12-23.
+/// @see <https://fal.ai/models/{endpoint}/llms.txt> — each fal row's endpoint is its `docs_url`
+/// @see <https://docs.grok.com/developers/models/grok-imagine-video>
+/// @see <https://www.alibabacloud.com/help/en/model-studio/model-pricing>
+/// @see <https://docs.bfl.ml/flux_tools/flux_video_edit.md>
+#[test]
+fn an_operation_billed_by_its_clip_costs_what_the_vendors_example_says() {
+    use litegen::capabilities::pricing::priced_by_source;
+    use serde_json::json;
+    let reg = registry();
+    const SD: (u32, u32) = (854, 480);
+    const HD: (u32, u32) = (1280, 720);
+    let mut seen = std::collections::BTreeSet::new();
+    for (id, seconds, (w, h), asked, usd) in [
+        ("fal/flux-3-edit-video", 10.0, HD, json!({}), 0.30),
+        ("fal/flux-3-edit-video", 2.5, HD, json!({}), 0.075),
+        // Input plus output, as long as each other.
+        ("fal/kling-v4-edit-video", 5.0, HD, json!({}), 1.41),
+        ("fal/kling-v4-edit-video", 10.0, HD, json!({ "resolution": "720p" }), 1.88),
+        ("fal/kling-v4-edit-video", 30.0, HD, json!({ "resolution": "4k" }), 19.74),
+        ("fal/kling-v4-edit-video", 10.0, HD, json!({ "extra": { "hdr": true } }), 3.29),
+        ("fal/kling-v4-edit-video", 10.0, HD, json!({ "resolution": "4k", "extra": { "hdr": true } }), 7.36),
+        ("fal/kling-v4-flash-edit-video", 10.0, HD, json!({}), 1.26),
+        // "For example, a 5s video will cost $0.63", "$0.84.", "$2.10."
+        ("fal/kling-o3-standard-edit-video", 5.0, HD, json!({}), 0.63),
+        ("fal/kling-o3-pro-edit-video", 5.0, HD, json!({}), 0.84),
+        ("fal/kling-o3-4k-edit-video", 5.0, HD, json!({}), 2.10),
+        // "A 10-second 1080p clip costs $1.50, while the same clip at 360p costs $0.30."
+        ("fal/gemini-omni-flash-1.1-edit-video", 10.0, HD, json!({ "resolution": "1080p" }), 1.50),
+        ("fal/gemini-omni-flash-1.1-edit-video", 10.0, HD, json!({ "resolution": "360p" }), 0.30),
+        ("fal/gemini-omni-flash-1.1-edit-video", 10.0, HD, json!({ "resolution": "4k" }), 3.00),
+        // "a 10-second clip at 720p costs about $0.82, or about $1.23 at 1080p", and the tokens of the clip.
+        ("fal/gemini-omni-flash-1.2-edit-video", 10.0, HD, json!({}), 0.823),
+        ("fal/gemini-omni-flash-1.2-edit-video", 10.0, HD, json!({ "resolution": "1080p" }), 1.233),
+        // "A 10-second source producing a 10-second edit costs $4.00 at 1080p"
+        ("fal/happy-wan-edit-video", 10.0, HD, json!({}), 4.00),
+        ("fal/happy-wan-edit-video", 10.0, HD, json!({ "resolution": "480p" }), 1.00),
+        // "Extending a 10-second source by 5 seconds costs $3.00 at 1080p"
+        ("fal/happy-wan-extend-video", 10.0, HD, json!({ "duration_seconds": 5 }), 3.00),
+        ("fal/happy-wan-extend-video", 10.0, HD, json!({ "duration_seconds": 5, "resolution": "480p" }), 0.75),
+        ("fal/happy-wan-extend-video", 10.0, HD, json!({ "duration_seconds": 5, "resolution": "720p" }), 1.50),
+        // "Editing a 5-second source into a 5-second output … costs $4.10 at 4K or $4.50 at 4K HDR."
+        ("fal/happy-wan-prime-edit-video", 5.0, HD, json!({ "resolution": "4k" }), 4.10),
+        ("fal/happy-wan-prime-edit-video", 5.0, HD, json!({ "resolution": "4k", "extra": { "hdr": true } }), 4.50),
+        ("fal/happy-wan-prime-edit-video", 5.0, HD, json!({ "resolution": "480p" }), 0.544),
+        ("fal/happy-wan-prime-edit-video", 5.0, HD, json!({ "resolution": "720p" }), 1.12),
+        // "Extending a 10-second source by 5 seconds … costs $5.65 at 4K or $6.05 at 4K HDR."
+        ("fal/happy-wan-prime-extend-video", 10.0, HD, json!({ "duration_seconds": 5, "resolution": "4k" }), 5.65),
+        ("fal/happy-wan-prime-extend-video", 10.0, HD, json!({ "duration_seconds": 5, "resolution": "4k", "extra": { "hdr": true } }), 6.05),
+        ("fal/happy-wan-prime-extend-video", 10.0, HD, json!({ "duration_seconds": 5, "resolution": "480p" }), 0.748),
+        ("fal/happy-wan-prime-extend-video", 10.0, HD, json!({ "duration_seconds": 5, "resolution": "720p" }), 1.54),
+        ("fal/happy-wan-prime-extend-video", 10.0, HD, json!({ "duration_seconds": 5 }), 3.08),
+        // "$0.28/second ($0.14 per input second and $0.14 per output second)", "$0.56/second" at 1080p
+        ("fal/happy-horse-edit-video", 10.0, HD, json!({ "resolution": "720p" }), 2.80),
+        ("fal/happy-horse-edit-video", 10.0, HD, json!({}), 5.60),
+        // "a 6-second 480p video from a 6-second input costs $0.36"
+        ("fal/grok-imagine-edit-video", 6.0, HD, json!({}), 0.36),
+        ("fal/grok-imagine-edit-video", 6.0, SD, json!({ "resolution": "720p" }), 0.48),
+        ("fal/grok-imagine-extend-video", 6.0, SD, json!({}), 0.36),
+        ("fal/grok-imagine-extend-video", 6.0, HD, json!({ "duration_seconds": 10 }), 0.76),
+        // "continuing a 5-second input video with a 5-second new clip will cost $0.80"; 30 s of a longer one are read.
+        ("fal/muse-video-2-extend-video", 5.0, HD, json!({}), 0.80),
+        ("fal/muse-video-2-extend-video", 30.0, HD, json!({ "duration_seconds": 10 }), 3.20),
+        ("fal/muse-video-2-extend-video", 90.0, HD, json!({ "duration_seconds": 10 }), 3.20),
+        ("fal/muse-video-2-edit-video", 5.0, HD, json!({}), 0.80),
+        ("fal/muse-video-2-edit-video", 12.5, HD, json!({ "duration_seconds": 12 }), 1.96),
+        // "A 5s source will cost $0.30 for 540p, $0.60 for 720p and $1.80 for 1080p. A 10s source … $3.60 at 1080p."
+        ("fal/luma-ray-3.2-reframe-video", 5.0, HD, json!({ "aspect_ratio": "9:16" }), 0.30),
+        ("fal/luma-ray-3.2-reframe-video", 5.0, HD, json!({ "aspect_ratio": "9:16", "resolution": "720p" }), 0.60),
+        ("fal/luma-ray-3.2-reframe-video", 10.0, HD, json!({ "aspect_ratio": "9:16", "resolution": "1080p" }), 3.60),
+        ("fal/luma-ray-3.2-reframe-video", 4.2, HD, json!({ "aspect_ratio": "9:16" }), 0.30),
+        ("fal/bria-erase-video", 5.0, HD, json!({}), 0.70),
+        // Each second at the source's own size, 480p or up to 720p, and $0.01 a second given.
+        ("xai/grok-imagine-edit-video", 6.0, SD, json!({}), 0.36),
+        ("xai/grok-imagine-edit-video", 6.0, (480, 854), json!({}), 0.36),
+        ("xai/grok-imagine-edit-video", 6.0, HD, json!({}), 0.48),
+        ("xai/grok-imagine-edit-video", 6.0, (1920, 1080), json!({}), 0.48),
+        ("xai/grok-imagine-extend-video", 6.0, SD, json!({}), 0.36),
+        ("xai/grok-imagine-extend-video", 15.0, HD, json!({ "duration_seconds": 10 }), 0.85),
+        // Alibaba's list, which fal's prices are.
+        ("alibaba/happywan-edit-video", 10.0, HD, json!({}), 4.00),
+        ("alibaba/happywan-edit-video", 10.0, HD, json!({ "resolution": "720P" }), 2.00),
+        ("alibaba/happywan-extend-video", 10.0, HD, json!({ "duration_seconds": 5 }), 3.00),
+        ("alibaba/happywan-extend-video", 10.0, HD, json!({ "duration_seconds": 5, "resolution": "480P", "direction": "backward" }), 0.75),
+        ("alibaba/happywan-prime-edit-video", 5.0, HD, json!({ "resolution": "4K" }), 4.10),
+        ("alibaba/happywan-prime-edit-video", 5.0, HD, json!({ "resolution": "4K", "extra": { "dynamic_range": "hdr" } }), 4.50),
+        ("alibaba/happywan-prime-extend-video", 10.0, HD, json!({ "duration_seconds": 5, "resolution": "4K" }), 5.65),
+        ("alibaba/happywan-prime-extend-video", 10.0, HD, json!({ "duration_seconds": 5, "resolution": "4K", "extra": { "dynamic_range": "hdr" } }), 6.05),
+        ("bfl/flux-3-edit-video", 10.0, HD, json!({}), 0.30),
+    ] {
+        let got = clip_price(&reg, id, (seconds, w, h), asked.clone());
+        assert!((got - usd).abs() < 1e-6, "{id}, {seconds} s at {w}×{h}, {asked}: {got} (want {usd})");
+        assert!(priced_by_source(reg.get(id).unwrap()), "{id}: its quote reads the clip");
+        seen.insert(id);
+    }
+    // Every row whose price follows its clip is held to a vendor's example, and no other reads the clip to be quoted.
+    let follows: std::collections::BTreeSet<&str> = reg.all().filter(|m| m.provider != "mock" && priced_by_source(m)).map(|m| m.id.as_str()).collect();
+    assert_eq!(seen, follows);
+}
+
+/// What each of those takes and answers, from the same pages and fal's schemas:
+/// the clip's containers and seconds, whether an extension holds the source, the
+/// seconds it may add, how many reference images go with it, and its longest
+/// prompt.
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4/video-to-video/edit> (2026-12-23) — "Min duration: 3.0s, Max duration: 30.05s", 0.05 s of which litegen gives every row
+/// @see <https://docs.grok.com/developers/model-capabilities/video/editing.md> (2026-12-23) — "Up to **8.7 seconds**"
+/// @see <https://docs.grok.com/developers/model-capabilities/video/extension.md> (2026-12-23) — "**2–15 seconds**", "**2–10 seconds**; default 6"
+/// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-23) — "[2, 45] seconds per clip"
+/// @see <https://docs.bfl.ml/flux_tools/flux_video_edit.md> (2026-12-23) — "up to 15 seconds and 50 MiB"
+#[test]
+fn an_operation_billed_by_its_clip_takes_what_the_vendor_takes() {
+    use litegen::capabilities::ExtendOutput::{self, Added, Full};
+    use litegen::capabilities::ModelTask;
+    let reg = registry();
+    let (mp4, both): (&[&str], &[&str]) = (&["mp4"], &["mp4", "mov"]);
+    // A row: its containers, its shortest and longest source, on an extension its answer with the least, most and
+    // default seconds added, its reference images, and its longest prompt.
+    type Extends = Option<(ExtendOutput, i64, i64, i64)>;
+    type Clip<'a> = (&'a str, &'a [&'a str], Option<f64>, Option<f64>, Extends, u32, Option<usize>);
+    let rows: [Clip; 26] = [
+        ("fal/flux-3-edit-video", mp4, None, Some(15.0), None, 0, Some(4096)),
+        ("fal/kling-v4-edit-video", mp4, Some(3.0), Some(30.0), None, 10, Some(26000)),
+        ("fal/kling-v4-flash-edit-video", mp4, Some(3.0), Some(20.0), None, 10, Some(26000)),
+        ("fal/kling-o3-standard-edit-video", both, Some(3.0), Some(15.0), None, 4, Some(2500)),
+        ("fal/kling-o3-pro-edit-video", both, Some(3.0), Some(15.0), None, 4, Some(2500)),
+        ("fal/kling-o3-4k-edit-video", both, Some(3.0), Some(15.0), None, 4, Some(2500)),
+        ("fal/gemini-omni-flash-1.1-edit-video", mp4, None, Some(15.0), None, 0, Some(20000)),
+        ("fal/gemini-omni-flash-1.2-edit-video", mp4, None, Some(15.0), None, 0, Some(20000)),
+        ("fal/happy-wan-edit-video", both, Some(2.0), Some(45.0), None, 50, Some(25000)),
+        ("fal/happy-wan-extend-video", both, Some(2.0), Some(45.0), Some((Added, 2, 45, 5)), 0, Some(25000)),
+        ("fal/happy-wan-prime-edit-video", both, Some(2.0), Some(45.0), None, 50, Some(25000)),
+        ("fal/happy-wan-prime-extend-video", both, Some(2.0), Some(45.0), Some((Added, 2, 45, 5)), 0, Some(25000)),
+        ("fal/happy-horse-edit-video", both, Some(3.0), Some(15.0), None, 5, Some(2500)),
+        ("fal/grok-imagine-edit-video", mp4, None, Some(8.0), None, 0, Some(4096)),
+        ("fal/grok-imagine-extend-video", mp4, Some(2.0), Some(15.0), Some((Full, 2, 10, 6)), 0, Some(4096)),
+        ("fal/muse-video-2-extend-video", mp4, Some(4.0), None, Some((Added, 4, 30, 5)), 20, Some(32000)),
+        ("fal/muse-video-2-edit-video", mp4, Some(4.0), Some(30.0), None, 20, Some(32000)),
+        ("fal/luma-ray-3.2-reframe-video", mp4, None, Some(10.0), None, 0, Some(6000)),
+        ("fal/bria-erase-video", both, None, Some(5.0), None, 0, None),
+        ("xai/grok-imagine-edit-video", mp4, None, Some(8.7), None, 0, None),
+        ("xai/grok-imagine-extend-video", mp4, Some(2.0), Some(15.0), Some((Full, 2, 10, 6)), 0, None),
+        ("alibaba/happywan-edit-video", both, Some(2.0), Some(45.0), None, 50, Some(25000)),
+        ("alibaba/happywan-extend-video", both, Some(2.0), Some(45.0), Some((Added, 2, 45, 5)), 0, Some(24950)),
+        ("alibaba/happywan-prime-edit-video", both, Some(2.0), Some(45.0), None, 50, Some(25000)),
+        ("alibaba/happywan-prime-extend-video", both, Some(2.0), Some(45.0), Some((Added, 2, 45, 5)), 0, Some(24950)),
+        ("bfl/flux-3-edit-video", mp4, Some(0.71), Some(15.0), None, 0, Some(4096)),
+    ];
+    for (id, formats, shortest, longest, extends, images, prompt) in rows {
+        let m = reg.get(id).unwrap_or_else(|| panic!("{id} missing"));
+        assert!(m.docs_url.as_deref().is_some_and(|d| d.starts_with("https://")), "{id}");
+        let Some(ParamSpec::SourceVideo(clip)) = m.params.get("source_video") else { panic!("{id} takes no clip") };
+        assert_eq!((clip.formats.as_slice(), clip.min_duration_s, clip.max_duration_s, clip.own_generations_only), (formats.iter().map(|f| f.to_string()).collect::<Vec<_>>().as_slice(), shortest, longest, false), "{id}");
+        assert_eq!(m.prompt.max_length, prompt, "{id}");
+        assert!(m.prompt.required, "{id}");
+        let taken = m.ref_inputs.as_ref().map_or(0, |r| {
+            assert_eq!((r.roles.len(), r.max_total, r.default_role.as_deref()), (1, images, Some("reference")), "{id}");
+            r.roles["reference"].max_count
+        });
+        assert_eq!(taken, images, "{id}");
+        let length = match m.params.get("duration_seconds") {
+            Some(ParamSpec::Int(d)) => Some((d.min.unwrap(), d.max.unwrap(), d.default.unwrap())),
+            None => None,
+            other => panic!("{id}: {other:?}"),
+        };
+        match extends {
+            Some((output, min, max, default)) => {
+                assert_eq!((m.task, clip.extend_output, length), (ModelTask::Extend, Some(output), Some((min, max, default))), "{id}");
+            }
+            None => {
+                assert_eq!((m.task, clip.extend_output), (ModelTask::VideoEdit, None), "{id}");
+                // Muse's edit alone is asked for a length; the rest keep the source's.
+                assert_eq!(length, (id == "fal/muse-video-2-edit-video").then_some((4, 30, 5)), "{id}");
+            }
+        }
+    }
 }
 
 // ─── Timed keyframes (PixelGenie 3D doc §5) ────────────────────────────────
@@ -8037,7 +8246,9 @@ fn alibaba_video_rows_are_carried_with_their_documented_contract() {
     ];
     let reg = registry();
     let mut listed: Vec<String> = rows.iter().map(|r| format!("alibaba/{}", r.id)).collect();
-    let mut carried: Vec<String> = reg.for_provider("alibaba").filter(|m| m.media_type == MediaType::Video).map(|m| m.id.clone()).collect();
+    // An edit's or an extension's are in `an_operation_billed_by_its_clip_takes_what_the_vendor_takes`.
+    let generates = |m: &&litegen::capabilities::ModelSchema| m.media_type == MediaType::Video && m.task == litegen::capabilities::ModelTask::Generate;
+    let mut carried: Vec<String> = reg.for_provider("alibaba").filter(generates).map(|m| m.id.clone()).collect();
     listed.sort();
     carried.sort();
     assert_eq!(carried, listed);
@@ -9472,7 +9683,7 @@ async fn every_request_a_tokenhub_video_row_takes_reaches_tokenhub() {
                 let Ok(valid) = litegen::api::middleware::validator::validate_video(m, req) else { continue };
                 let r = valid.request;
                 // As the quote and the generation build them.
-                let extras = litegen::api::middleware::validator::video_extras(m, &r);
+                let extras = litegen::api::middleware::validator::video_extras(m, &r, None);
                 let materialized = MaterializedRequest {
                     refs: r
                         .base
@@ -9896,7 +10107,7 @@ async fn a_direct_video_adapter_refuses_at_submit_only_what_its_preflight_refuse
             let Ok(valid) = litegen::api::middleware::validator::validate_video(m, req) else { continue };
             let r = valid.request;
             // As the quote and the generation build them.
-            let extras = litegen::api::middleware::validator::video_extras(m, &r);
+            let extras = litegen::api::middleware::validator::video_extras(m, &r, None);
             // Each image in the form the materializer hands this row's adapter.
             let materialized = MaterializedRequest {
                 refs: r
@@ -11204,6 +11415,8 @@ struct FalVideo {
     ratios: &'static [&'static str],
     /// The most first frames, last frames and reference images a request sends.
     images: (u32, u32, u32),
+    /// It works on a clip, beside which it takes images. (One that takes none is an operation too.)
+    on_a_clip: bool,
     /// The audio switch's default; `Some(None)` for one fal gives none for, `None` for no switch.
     audio: Option<Option<bool>>,
     seed: bool,
@@ -11230,7 +11443,7 @@ const FOR_TEXT: (bool, bool, Option<usize>) = (false, true, None);
 
 /// A row with nothing set: each entry below names what its vendor has.
 const FAL_VIDEO: FalVideo = FalVideo {
-    id: "", docs: "", seconds: None, only: &[], resolutions: &[], resolution: "", ratios: &[], images: (1, 0, 0), audio: None, seed: false, negative_prompt: false,
+    id: "", docs: "", seconds: None, only: &[], resolutions: &[], resolution: "", ratios: &[], images: (1, 0, 0), on_a_clip: false, audio: None, seed: false, negative_prompt: false,
     prompt: NEEDED, extras: &[],
 };
 const SEEDANCE_ROW: FalVideo = FalVideo { resolution: "720p", ratios: R_WIDE, audio: Some(Some(true)), extras: &["bitrate_mode", "codec"], ..FAL_VIDEO };
@@ -11241,6 +11454,13 @@ const VEO_ROW: FalVideo = FalVideo {
 };
 const VEO_EXTEND: FalVideo = FalVideo { seconds: Some((7.0, 7.0, 7.0)), only: &[], resolutions: &["720p"], images: (0, 0, 0), ..VEO_ROW };
 const OMNI_ROW: FalVideo = FalVideo { resolutions: T_OMNI, resolution: "720p", ratios: R_TWO, images: (1, 1, 0), prompt: (true, false, Some(20000)), ..FAL_VIDEO };
+/// An edit as long as its clip, which takes nothing else unless it says so.
+const CLIP_ROW: FalVideo = FalVideo { images: (0, 0, 0), on_a_clip: true, ..FAL_VIDEO };
+const KLING_EDIT: FalVideo = FalVideo { images: (0, 0, 4), prompt: (true, false, Some(2500)), extras: &["keep_audio"], ..CLIP_ROW };
+const OMNI_EDIT: FalVideo = FalVideo { resolutions: T_OMNI, resolution: "720p", prompt: (true, false, Some(20000)), ..CLIP_ROW };
+const HAPPYWAN_EDIT: FalVideo = FalVideo { seconds: None, ratios: &[], images: (0, 0, 50), on_a_clip: true, ..HAPPYWAN_ROW };
+const HAPPYWAN_EXTEND: FalVideo = FalVideo { ratios: &[], images: (0, 0, 0), ..HAPPYWAN_ROW };
+const MUSE_ON_A_CLIP: FalVideo = FalVideo { seconds: Some((4.0, 30.0, 5.0)), ratios: R_KLING, images: (0, 0, 20), prompt: (true, false, Some(32000)), ..CLIP_ROW };
 const HAPPYWAN_ROW: FalVideo =
     FalVideo { seconds: Some((2.0, 45.0, 5.0)), resolutions: T_SD, resolution: "1080p", ratios: R_WIDE, images: (1, 1, 50), audio: Some(Some(true)), prompt: (true, false, Some(25000)), ..FAL_VIDEO };
 const WAN3_ROW: FalVideo = FalVideo {
@@ -11364,6 +11584,35 @@ const FAL_RESOLD_VIDEO: &[FalVideo] = &[
         id: "fal/ltx-2.3-quality", docs: "fal-ai/ltx-2.3-quality/text-to-video", seconds: Some((1.0, 20.0, 5.0)), resolutions: T_SD, resolution: "720p", ratios: &["16:9", "9:16", "1:1", "4:3", "3:4"], audio: Some(Some(true)),
         seed: true, negative_prompt: true, extras: &["guidance_scale", "num_inference_steps", "enable_prompt_expansion"], ..FAL_VIDEO
     },
+    // ─── Clips fal bills by their length ───
+    FalVideo {
+        id: "fal/kling-v4-edit-video", docs: "kling/v4/video-to-video/edit", resolutions: T_VEO, resolution: "1080p", ratios: R_KLING, images: (0, 0, 10), prompt: (true, false, Some(26000)),
+        extras: &["hdr", "keep_audio"], ..KLING_EDIT
+    },
+    FalVideo { id: "fal/kling-v4-flash-edit-video", docs: "kling/v4/flash/video-to-video", images: (0, 0, 10), prompt: (true, false, Some(26000)), ..KLING_EDIT },
+    FalVideo { id: "fal/kling-o3-standard-edit-video", docs: "fal-ai/kling-video/o3/standard/video-to-video/edit", ..KLING_EDIT },
+    FalVideo { id: "fal/kling-o3-pro-edit-video", docs: "fal-ai/kling-video/o3/pro/video-to-video/edit", ..KLING_EDIT },
+    FalVideo { id: "fal/kling-o3-4k-edit-video", docs: "fal-ai/kling-video/o3/4k/video-to-video/edit", ..KLING_EDIT },
+    FalVideo { id: "fal/gemini-omni-flash-1.1-edit-video", docs: "google/gemini-omni-flash/v1.1/edit", ..OMNI_EDIT },
+    FalVideo { id: "fal/gemini-omni-flash-1.2-edit-video", docs: "google/gemini-omni-flash/v1.2/edit", ..OMNI_EDIT },
+    FalVideo { id: "fal/happy-wan-edit-video", docs: "alibaba/happy-wan/edit-video", ..HAPPYWAN_EDIT },
+    FalVideo { id: "fal/happy-wan-extend-video", docs: "alibaba/happy-wan/extend-video", ..HAPPYWAN_EXTEND },
+    FalVideo { id: "fal/happy-wan-prime-edit-video", docs: "alibaba/happy-wan/prime/edit-video", resolutions: &["480p", "720p", "1080p", "4k"], extras: &["hdr"], ..HAPPYWAN_EDIT },
+    FalVideo { id: "fal/happy-wan-prime-extend-video", docs: "alibaba/happy-wan/prime/extend-video", resolutions: &["480p", "720p", "1080p", "4k"], extras: &["hdr"], ..HAPPYWAN_EXTEND },
+    FalVideo {
+        id: "fal/happy-horse-edit-video", docs: "alibaba/happy-horse/video-edit", resolutions: &["720p", "1080p"], resolution: "1080p", images: (0, 0, 5), seed: true, prompt: (true, false, Some(2500)),
+        extras: &["audio_setting"], ..CLIP_ROW
+    },
+    // `auto`, fal's default, has no price of its own.
+    FalVideo { id: "fal/grok-imagine-edit-video", docs: "xai/grok-imagine-video/edit-video", resolutions: &["480p", "720p"], resolution: "480p", prompt: (true, false, Some(4096)), ..CLIP_ROW },
+    FalVideo { id: "fal/grok-imagine-extend-video", docs: "xai/grok-imagine-video/extend-video", seconds: Some((2.0, 10.0, 6.0)), prompt: (true, false, Some(4096)), ..CLIP_ROW },
+    FalVideo { id: "fal/muse-video-2-extend-video", docs: "meta/muse-video-2/continue-video", ..MUSE_ON_A_CLIP },
+    FalVideo { id: "fal/muse-video-2-edit-video", docs: "meta/muse-video-2/video-to-video", ..MUSE_ON_A_CLIP },
+    FalVideo {
+        id: "fal/luma-ray-3.2-reframe-video", docs: "luma/agent/ray/v3.2/reframe", resolutions: &["540p", "720p", "1080p"], resolution: "540p", ratios: &["3:4", "4:3", "1:1", "9:16", "16:9", "21:9"],
+        prompt: (true, false, Some(6000)), ..CLIP_ROW
+    },
+    FalVideo { id: "fal/bria-erase-video", docs: "bria/video/erase/prompt", extras: &["preserve_audio"], ..CLIP_ROW },
 ];
 
 /// Each resold video row offers what its fal endpoints take, no more: the
@@ -11411,7 +11660,7 @@ fn fal_resold_video_rows_offer_what_fals_endpoints_take() {
         eq("extras", format!("{:?}", m.extra_allowlist), format!("{:?}", row.extras));
         // What its images say it makes: only an operation says neither.
         let operation = m.task != ModelTask::Generate;
-        eq("operation", operation.to_string(), (row.images == (0, 0, 0)).to_string());
+        eq("operation", operation.to_string(), (row.on_a_clip || row.images == (0, 0, 0)).to_string());
         eq("image_to_video", m.capabilities.image_to_video.to_string(), (!operation).to_string());
         let text = !operation && !["fal/hailuo-2.3-fast-standard", "fal/hailuo-2.3-fast-pro", "fal/vidu-q4", "fal/vidu-q3-mix"].contains(&id);
         eq("text_to_video", m.capabilities.text_to_video.to_string(), text.to_string());
@@ -11452,6 +11701,10 @@ fn fal_resold_video_operations_say_what_they_take_and_answer() {
             other => panic!("{id} source_video: {other:?}"),
         }
         assert_eq!(enum_values(&reg, id, "direction"), if output.is_some() { vec!["forward"] } else { vec![] }, "{id}");
+    }
+    // "1.625 s to 60 s long", "Duration: 2-10s".
+    for (id, shortest) in [("fal/minimax-h3-max-turbo-extend-video", 1.625), ("fal/wan-2.7-edit-video", 2.0)] {
+        assert!(matches!(reg.get(id).unwrap().params.get("source_video"), Some(ParamSpec::SourceVideo(s)) if s.min_duration_s == Some(shortest)), "{id}");
     }
 }
 
@@ -11822,11 +12075,9 @@ async fn every_request_a_fal_video_row_takes_fits_its_endpoints_schema() {
                 // What validation or the preflight refuses is never sent.
                 let Ok(valid) = litegen::api::middleware::validator::validate_video(m, serde_json::from_value(body).unwrap()) else { continue };
                 let r = valid.request;
-                let mut extras = litegen::api::middleware::validator::video_extras(m, &r);
-                if m.task != ModelTask::Generate {
-                    // As long as the longest edit a row makes: one asked for more than its source has is refused.
-                    extras.source = Some(VideoSource { bytes: b"MP4".to_vec().into(), content_type: "video/mp4".into(), duration_s: 10.0, fps: Some(24.0), vendor_job_id: None });
-                }
+                // As long as the longest edit a row makes: one asked for more than its source has is refused.
+                let source = || VideoSource { bytes: b"MP4".to_vec().into(), content_type: "video/mp4".into(), duration_s: 10.0, width: Some(1280), height: Some(720), fps: Some(24.0), vendor_job_id: None };
+                let extras = litegen::api::middleware::validator::video_extras(m, &r, (m.task != ModelTask::Generate).then(source));
                 let picked: Vec<&str> = r.base.reference_images.iter().filter_map(|i| i.role.as_deref()).collect();
                 match fal.preflight(m, &r.base, &extras, &picked) {
                     Ok(()) => {}

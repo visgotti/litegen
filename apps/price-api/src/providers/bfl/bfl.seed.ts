@@ -35,6 +35,12 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.03 }],
   },
   {
+    id: "bfl/flux-3-edit-video",
+    displayName: "FLUX Video Edit",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 0.15 }],
+  },
+  {
     id: "bfl/flux-3-extend-video",
     displayName: "FLUX 3 Extend Video",
     mediaType: MediaType.VIDEO,

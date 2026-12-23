@@ -703,16 +703,22 @@ pub struct ImageEdit {
     pub preserve: Option<crate::proxy::preserve::Preserve>,
 }
 
-/// A video operation's source clip (3D doc §5).
-#[derive(Debug, Clone)]
+/// A video operation's source clip (3D doc §5). Its measurements, read from
+/// the bytes, are what a price that follows the source reads and what the
+/// job's record keeps; the rest is never serialised.
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct VideoSource {
+    #[serde(skip)]
     pub bytes: bytes::Bytes,
+    #[serde(skip)]
     pub content_type: String,
-    /// Read from the bytes.
     pub duration_s: f64,
     pub fps: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
     /// The vendor's own job id, when the source is one of its generations on
     /// the same account (Luma and Kling chain only those).
+    #[serde(skip)]
     pub vendor_job_id: Option<String>,
 }
 
@@ -720,8 +726,8 @@ pub struct VideoSource {
 #[derive(serde::Serialize)]
 pub struct VideoExtras {
     /// The clip an operation works on, read and measured before billing
-    /// (3D doc §5); never serialised.
-    #[serde(skip)]
+    /// (3D doc §5).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<VideoSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,

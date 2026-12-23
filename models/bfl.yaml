@@ -1,8 +1,8 @@
 models:
   # Black Forest Labs (FLUX) direct API. Async: POST /v1/{model} -> poll polling_url.
   # Auth: x-key header. Images, and FLUX 3 and 3.1 video since 2026-12-23; the
-  # flux-tools in api.bfl.ai/openapi.json (outpainting, erase, deblur, try-on,
-  # video edit and upscale) are not carried. FLUX 1.1 [pro] and FLUX.1 [dev]:
+  # flux-tools in api.bfl.ai/openapi.json (outpainting, erase, deblur, try-on and
+  # video upscale) are not carried, but for video edit. FLUX 1.1 [pro] and FLUX.1 [dev]:
   # width/height 256-1440 (mult of 32).
   - id: bfl/flux-pro-1.1
     provider: bfl
@@ -1085,3 +1085,44 @@ models:
       draft: { kind: bool, default: false }
       safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
     tags: [extend, preview]
+
+  # FLUX Video Edit [fast]: POST /v1/flux-tools/video-edit-v1, a clip and a prompt.
+  # "Everything the prompt doesn't mention stays as shot", and "Nothing else is
+  # accepted": its length, shape and sound "come from the source", at 24 fps, and
+  # "sources larger than 720p are downscaled to 720p". The adapter sends the clip
+  # inline.
+  # @see https://docs.bfl.ml/flux_tools/flux_video_edit.md (2026-12-23)
+  # @see https://docs.bfl.ml/api-reference/tools/video-edit.md (2026-12-23)
+  - id: bfl/flux-3-edit-video
+    provider: bfl
+    media_type: video
+    task: video_edit
+    display_name: FLUX Video Edit
+    description: Black Forest Labs' FLUX Video Edit changes what a prompt names in a clip of up to 15 s and keeps the rest as shot, at up to 720p.
+    docs_url: https://docs.bfl.ml/api-reference/tools/video-edit
+    # "Editing is priced per second of output video. The output keeps the source
+    # clip's length": 3 credits a second (the docs' own rate, `secondPrice` of
+    # video-edit-v1), $0.03. A 5 s source is 5 × $0.03 = $0.15.
+    # @see https://docs.bfl.ml/flux_tools/flux_video_edit.md (2026-12-23)
+    # @see https://docs.bfl.ml/quick_start/pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.15
+      variable_pricing:
+        - { per_second_usd: 0.03 }
+    capabilities: {}
+    prompt: { required: true, max_length: 4096 }
+    params:
+      # "up to 15 seconds and 50 MiB. Each side at least 160 pixels, and at least 17
+      # frames after normalization to 24 fps, about 0.7 seconds"
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        min_duration_s: 0.71
+        max_duration_s: 15
+        label: Source clip
+        description: "The MP4 to edit, 0.71 to 15 s and up to 50 MB, at least 160 pixels a side."
+    extra_allowlist: [safety_tolerance]
+    extra_params:
+      # As on bfl/flux-3-video.
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [video-edit, fast]

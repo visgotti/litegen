@@ -460,11 +460,13 @@ impl ProxyRouter {
     }
 
     /// Estimate cost for a video generation request, through the adapter
-    /// [`Self::estimate_image_cost`] would pick.
+    /// [`Self::estimate_image_cost`] would pick, priced by the `extras` the
+    /// generation would be charged by.
     pub async fn estimate_video_cost(
         &self,
         schema: &ModelSchema,
         request: &VideoGenerationRequest,
+        extras: &VideoExtras,
         org: &OrgCredentials,
     ) -> Result<CostEstimate, ProxyError> {
         let mut quoting = None;
@@ -485,7 +487,7 @@ impl ProxyRouter {
                 retryable: false,
             })?;
 
-        price_estimate(&mut est, schema, &request.base, request, self.cost_markup_percent());
+        price_estimate(&mut est, schema, &request.base, extras, self.cost_markup_percent());
         Ok(est)
     }
 

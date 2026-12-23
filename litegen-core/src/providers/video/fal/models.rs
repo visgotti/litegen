@@ -101,13 +101,15 @@ pub enum Resolution {
     Sized(&'static [(&'static str, &'static str, u32, u32)]),
 }
 
-/// A clip an endpoint works on: an MP4 of at most this many bytes, and at
-/// least this many seconds. How long it may be, where fal says, is the row's
-/// `max_duration_s`, checked before anything is reserved.
+/// A clip an endpoint works on, of at most this many bytes. Its containers and
+/// how long it may be are the row's (`formats`, `min_duration_s`,
+/// `max_duration_s`), checked before anything is reserved.
 #[derive(Clone, Copy)]
 pub struct SourceClip {
     pub max_bytes: u64,
-    pub min_s: f64,
+    /// The endpoint takes several, as `video_urls`, and works on the first;
+    /// any other takes one, as `video_url`.
+    pub listed: bool,
     /// Its length only cuts the source ("truncates from the start"), so a
     /// request for more seconds than the source has would be charged for ones
     /// it can't make.
@@ -139,11 +141,13 @@ pub struct FalModel {
     /// Keyframes, as `keyframes` `[{frame_index, image_url}]`, and the frames a
     /// second they are counted at.
     pub keyframes: Option<(Endpoint, u32)>,
-    /// The source clip an operation works on, sent as `video_url`.
+    /// The source clip an operation works on.
     pub source: Option<SourceClip>,
     pub length: Length,
     pub resolution: Resolution,
     pub aspect_ratio: bool,
+    /// It makes nothing without an `aspect_ratio`, which a row can't say.
+    pub needs_ratio: bool,
     /// The audio switch's field.
     pub audio: &'static str,
     /// The switch sets the price, so a request that doesn't name it is sent the
@@ -198,6 +202,7 @@ const MODEL: FalModel = FalModel {
     length: Length::Fixed,
     resolution: Resolution::None,
     aspect_ratio: false,
+    needs_ratio: false,
     audio: "generate_audio",
     audio_priced: false,
     fps_values: &[],
@@ -229,7 +234,20 @@ const AUDIO_NAMED: FalModel = FalModel { audio: "audio", ..USUAL };
 
 /// A source clip fal states no size for: litegen's own limit for one sent
 /// inline.
-const CLIP: SourceClip = SourceClip { max_bytes: 50_000_000, min_s: 0.0, cut_to_length: false };
+const CLIP: SourceClip = SourceClip { max_bytes: 50_000_000, listed: false, cut_to_length: false };
+
+/// An operation on a clip: its one endpoint, whose field for reference images
+/// beside the clip is `references` (empty when it takes none). It has no
+/// length to ask for, so what it makes is as long as its source.
+const fn on_a_clip(id: &'static str, path: &'static str, references: &'static str) -> FalModel {
+    FalModel {
+        id,
+        text: Some(plain(path)),
+        references: if references.is_empty() { None } else { Some(refers(path, references)) },
+        source: Some(CLIP),
+        ..MODEL
+    }
+}
 
 /// The resolutions fal prices FLUX 3's first-last and keyframe endpoints at:
 /// "$0.17 per second … at 720p, and $0.29 per second at 1080p" only.
@@ -631,7 +649,7 @@ pub const MODELS: &[FalModel] = &[
     FalModel {
         id: "fal/wan-2.7-edit-video",
         text: Some(plain("fal-ai/wan/v2.7/edit-video")),
-        source: Some(SourceClip { min_s: 2.0, cut_to_length: true, ..CLIP }),
+        source: Some(SourceClip { cut_to_length: true, ..CLIP }),
         ..USUAL
     },
     // ─── MiniMax ─────────────────────────────────────────────────────────
@@ -664,7 +682,7 @@ pub const MODELS: &[FalModel] = &[
     FalModel {
         id: "fal/minimax-h3-max-turbo-extend-video",
         text: Some(plain("minimax/h3-max-turbo/extend-video")),
-        source: Some(SourceClip { min_s: 1.625, ..CLIP }),
+        source: Some(CLIP),
         length: Length::Number,
         ..USUAL
     },
@@ -852,4 +870,57 @@ pub const MODELS: &[FalModel] = &[
         resolution: Resolution::None,
         ..AUDIO_NAMED
     },
+    // ─── Clips fal bills by their length ─────────────────────────────────
+    // Each edit keeps its clip's length: Kling 4.0's and Luma's reframe have a
+    // `duration` that would change it, which litegen doesn't send.
+    // "MP4, under 50 MB and under 15 seconds."
+    FalModel { source: Some(SourceClip { max_bytes: 50_000_000 - 1, ..CLIP }), ..on_a_clip("fal/flux-3-edit-video", "blackforestlabs/flux-3/edit-video", "") },
+    FalModel {
+        resolution: Resolution::AsNamed,
+        aspect_ratio: true,
+        hdr_at: &["1080p", "4k"],
+        ..on_a_clip("fal/kling-v4-edit-video", "kling/v4/video-to-video/edit", "image_urls")
+    },
+    on_a_clip("fal/kling-v4-flash-edit-video", "kling/v4/flash/video-to-video", "image_urls"),
+    on_a_clip("fal/kling-o3-standard-edit-video", "fal-ai/kling-video/o3/standard/video-to-video/edit", "image_urls"),
+    on_a_clip("fal/kling-o3-pro-edit-video", "fal-ai/kling-video/o3/pro/video-to-video/edit", "image_urls"),
+    on_a_clip("fal/kling-o3-4k-edit-video", "fal-ai/kling-video/o3/4k/video-to-video/edit", "image_urls"),
+    FalModel { resolution: Resolution::AsNamed, ..on_a_clip("fal/gemini-omni-flash-1.1-edit-video", "google/gemini-omni-flash/v1.1/edit", "") },
+    FalModel { resolution: Resolution::AsNamed, ..on_a_clip("fal/gemini-omni-flash-1.2-edit-video", "google/gemini-omni-flash/v1.2/edit", "") },
+    FalModel { resolution: Resolution::AsNamed, audio: "audio", ..on_a_clip("fal/happy-wan-edit-video", "alibaba/happy-wan/edit-video", "reference_image_urls") },
+    FalModel { length: Length::Whole(&[]), resolution: Resolution::AsNamed, audio: "audio", ..on_a_clip("fal/happy-wan-extend-video", "alibaba/happy-wan/extend-video", "") },
+    FalModel {
+        resolution: Resolution::AsNamed,
+        audio: "audio",
+        hdr_at: &["4k"],
+        ..on_a_clip("fal/happy-wan-prime-edit-video", "alibaba/happy-wan/prime/edit-video", "reference_image_urls")
+    },
+    FalModel {
+        length: Length::Whole(&[]),
+        resolution: Resolution::AsNamed,
+        audio: "audio",
+        hdr_at: &["4k"],
+        ..on_a_clip("fal/happy-wan-prime-extend-video", "alibaba/happy-wan/prime/extend-video", "")
+    },
+    FalModel { resolution: Resolution::AsNamed, ..on_a_clip("fal/happy-horse-edit-video", "alibaba/happy-horse/video-edit", "reference_image_urls") },
+    FalModel { resolution: Resolution::AsNamed, ..on_a_clip("fal/grok-imagine-edit-video", "xai/grok-imagine-video/edit-video", "") },
+    FalModel { length: Length::Whole(&[]), ..on_a_clip("fal/grok-imagine-extend-video", "xai/grok-imagine-video/extend-video", "") },
+    FalModel {
+        length: Length::Whole(&[]),
+        aspect_ratio: true,
+        ..on_a_clip("fal/muse-video-2-extend-video", "meta/muse-video-2/continue-video", "reference_image_urls")
+    },
+    FalModel {
+        source: Some(SourceClip { listed: true, ..CLIP }),
+        length: Length::Whole(&[]),
+        aspect_ratio: true,
+        ..on_a_clip("fal/muse-video-2-edit-video", "meta/muse-video-2/video-to-video", "reference_image_urls")
+    },
+    FalModel {
+        resolution: Resolution::AsNamed,
+        aspect_ratio: true,
+        needs_ratio: true,
+        ..on_a_clip("fal/luma-ray-3.2-reframe-video", "luma/agent/ray/v3.2/reframe", "")
+    },
+    on_a_clip("fal/bria-erase-video", "bria/video/erase/prompt", ""),
 ];

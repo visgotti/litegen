@@ -17,10 +17,34 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1 }],
   },
   {
+    id: "alibaba/happywan-edit-video",
+    displayName: "HappyWan Edit Video",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2 }],
+  },
+  {
+    id: "alibaba/happywan-extend-video",
+    displayName: "HappyWan Extend Video",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2 }],
+  },
+  {
     id: "alibaba/happywan-prime",
     displayName: "HappyWan Prime",
     mediaType: MediaType.VIDEO,
     prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 1.4 }],
+  },
+  {
+    id: "alibaba/happywan-prime-edit-video",
+    displayName: "HappyWan Prime Edit Video",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2.24 }],
+  },
+  {
+    id: "alibaba/happywan-prime-extend-video",
+    displayName: "HappyWan Prime Extend Video",
+    mediaType: MediaType.VIDEO,
+    prices: [{ unit: PriceUnit.PER_VIDEO, amountUsd: 2.24 }],
   },
   {
     id: "alibaba/pixverse-v6",

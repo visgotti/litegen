@@ -2029,7 +2029,9 @@ export interface paths {
         /**
          * POST /v1/videos/cost — Estimate cost for video generation.
          * @description Runs the same validation as the matching generation route and calls no
-         *     vendor: a body this refuses, the generation refuses too.
+         *     vendor: a body this refuses, the generation refuses too. A model whose
+         *     price follows its `source_video` (its rules read `source_seconds`) is
+         *     quoted by the clip itself, read as the generation reads it.
          */
         post: operations["estimate_video_cost"];
         delete?: never;
@@ -4920,9 +4922,15 @@ export interface components {
             label?: string | null;
             /**
              * Format: double
-             * @description The longest source it takes, in seconds.
+             * @description The longest source it takes, in seconds. One that runs a frame over
+             *     (0.05 s) passes.
              */
             max_duration_s?: number | null;
+            /**
+             * Format: double
+             * @description The shortest source it takes, in seconds.
+             */
+            min_duration_s?: number | null;
             /**
              * @description Only the vendor's own earlier generations, on the same account (Luma,
              *     Kling): any other source is `source_not_chainable`.
@@ -5141,9 +5149,16 @@ export interface components {
          * @description One pricing rule. When every `when` entry matches the request, its one
          *     effect applies: a price (`usd`), a rate (`per_second_usd` × the clip's
          *     seconds, `per_megapixel_usd` × the image's megapixels, `per_item_usd` × the
-         *     count of the `per_item` list) or an adjustment (`multiply`, `add_usd`).
+         *     `per_item` fact) or an adjustment (`multiply`, `add_usd`, or
+         *     `add_per_item_usd` × the `per_item` fact, on top of the price so far).
          */
         PriceRule: {
+            /**
+             * Format: double
+             * @description Added to the price so far, for a vendor that bills an input beside the
+             *     output: each second of the clip an edit is given, each reference image.
+             */
+            add_per_item_usd?: number | null;
             /** Format: double */
             add_usd?: number | null;
             /** Format: double */
@@ -5155,7 +5170,10 @@ export interface components {
              *     image tokens) past the size its base price is for.
              */
             multiply_per_megapixel_above?: number | null;
-            /** @description The list `per_item_usd` counts (`animations`, `views`, `keyframes`). */
+            /**
+             * @description The derived fact `per_item_usd` and `add_per_item_usd` count
+             *     (`animations`, `references`, `source_seconds`).
+             */
             per_item?: string | null;
             /** Format: double */
             per_item_usd?: number | null;
@@ -5169,7 +5187,9 @@ export interface components {
              * @description Request facts the rule needs: a param (as sent, else its default), an
              *     `extra.<field>`, or a derived fact (the `views`, `added_views`,
              *     `keyframes`, `animations` and `references` counts, `duration_seconds`,
-             *     `megapixels`), each mapped to the value it must have, `"*"` for any
+             *     `megapixels`, and for a video operation its source clip's
+             *     `source_seconds`, `source_seconds_started` (rounded up) and
+             *     `source_megapixels`), each mapped to the value it must have, `"*"` for any
              *     value present, or a range a number must fall in, such as
              *     `{"gt": 1.048576, "lte": 4.194304}` (`gt`, `gte`, `lt`, `lte`).
              */
@@ -12731,6 +12751,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `source_not_found`: the `source_video` this price follows isn't one the caller can read. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s). */
             408: {
                 headers: {
@@ -12740,8 +12769,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `source_not_ready`: the `source_video` this price follows is a generation that hasn't finished. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `source_format_unsupported`: the `source_video` this price follows can't be measured, or is of a length the model doesn't take. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

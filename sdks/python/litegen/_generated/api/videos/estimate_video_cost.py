@@ -42,14 +42,26 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 404:
+        response_404 = ErrorResponse.from_dict(response.json())
+
+        return response_404
     if response.status_code == 408:
         response_408 = ErrorResponse.from_dict(response.json())
 
         return response_408
+    if response.status_code == 409:
+        response_409 = ErrorResponse.from_dict(response.json())
+
+        return response_409
     if response.status_code == 413:
         response_413 = ErrorResponse.from_dict(response.json())
 
         return response_413
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -79,7 +91,9 @@ def sync_detailed(
     """POST /v1/videos/cost — Estimate cost for video generation.
 
      Runs the same validation as the matching generation route and calls no
-    vendor: a body this refuses, the generation refuses too.
+    vendor: a body this refuses, the generation refuses too. A model whose
+    price follows its `source_video` (its rules read `source_seconds`) is
+    quoted by the clip itself, read as the generation reads it.
 
     Args:
         body (VideoGenerationRequest):
@@ -111,7 +125,9 @@ def sync(
     """POST /v1/videos/cost — Estimate cost for video generation.
 
      Runs the same validation as the matching generation route and calls no
-    vendor: a body this refuses, the generation refuses too.
+    vendor: a body this refuses, the generation refuses too. A model whose
+    price follows its `source_video` (its rules read `source_seconds`) is
+    quoted by the clip itself, read as the generation reads it.
 
     Args:
         body (VideoGenerationRequest):
@@ -138,7 +154,9 @@ async def asyncio_detailed(
     """POST /v1/videos/cost — Estimate cost for video generation.
 
      Runs the same validation as the matching generation route and calls no
-    vendor: a body this refuses, the generation refuses too.
+    vendor: a body this refuses, the generation refuses too. A model whose
+    price follows its `source_video` (its rules read `source_seconds`) is
+    quoted by the clip itself, read as the generation reads it.
 
     Args:
         body (VideoGenerationRequest):
@@ -168,7 +186,9 @@ async def asyncio(
     """POST /v1/videos/cost — Estimate cost for video generation.
 
      Runs the same validation as the matching generation route and calls no
-    vendor: a body this refuses, the generation refuses too.
+    vendor: a body this refuses, the generation refuses too. A model whose
+    price follows its `source_video` (its rules read `source_seconds`) is
+    quoted by the clip itself, read as the generation reads it.
 
     Args:
         body (VideoGenerationRequest):

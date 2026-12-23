@@ -283,11 +283,13 @@ async fn a_link_works_once_for_its_own_upload_and_for_fifteen_minutes() {
     // each is refused, and none of them spends the link.
     let expires = url.split("expires=").nth(1).unwrap().split('&').next().unwrap();
     let later = (expires.parse::<i64>().unwrap() + 3600).to_string();
+    // Its last digit, changed to one it isn't.
+    let (signed, last) = url.split_at(url.len() - 1);
     for forged in [
         url.replace(&id, &other_id),
         url.replace(&t.apps[0], &t.apps[1]),
         url.replace(expires, &later),
-        format!("{}0", &url[..url.len() - 1]),
+        format!("{signed}{}", if last == "0" { "1" } else { "0" }),
         url.split("&signature=").next().unwrap().to_string(),
         url.replace(&id, "..%2f..%2fescape"),
     ] {

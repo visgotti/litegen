@@ -8127,9 +8127,7 @@ models:
   # 15 seconds"; the adapter sends the clip inline as a data: URI and refuses a
   # larger one), duration, resolution, aspect_ratio, generate_audio and
   # safety_tolerance (0-4, default 2). It answers the new footage alone: BFL's
-  # own example joins "The source and its continuation" itself. Its twin
-  # flux-3/edit-video is priced by the source's length, which litegen can't
-  # quote, so it isn't carried.
+  # own example joins "The source and its continuation" itself.
   # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video (2026-12-23)
   # @see https://fal.ai/models/blackforestlabs/flux-3/extend-video/llms.txt (2026-12-23)
   # @see https://docs.bfl.ml/cookbook/video_edit_recast_continue.md (2026-12-23)
@@ -8363,9 +8361,8 @@ models:
 
   # MiniMax H3 Max Turbo extend-video. litegen leaves `output` at `extended`,
   # which "returns the source and new footage as one video". The source is
-  # "1.625 s to 60 s long, up to 50 MB"; the adapter refuses a shorter one. H3
-  # Max's own twin bills reference tokens as well, at counts fal doesn't publish
-  # for it, so it isn't carried.
+  # "1.625 s to 60 s long, up to 50 MB". H3 Max's own twin bills reference
+  # tokens as well, at counts fal doesn't publish for it, so it isn't carried.
   # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max-turbo/extend-video (2026-12-23)
   - id: fal/minimax-h3-max-turbo-extend-video
     provider: fal
@@ -8392,6 +8389,7 @@ models:
       source_video:
         kind: source_video
         formats: [mp4]
+        min_duration_s: 1.625
         max_duration_s: 60
         extend_output: full
         label: Source clip
@@ -8574,6 +8572,7 @@ models:
       source_video:
         kind: source_video
         formats: [mp4]
+        min_duration_s: 2
         max_duration_s: 10
         label: Source clip
         description: "The MP4 to edit, 2 to 10 s and up to 50 MB."
@@ -8588,6 +8587,826 @@ models:
       # original audio from input video."
       audio_setting: { kind: string, enum_values: [auto, origin], default: auto }
     tags: [video-edit]
+
+  # ─── Clips fal bills by their length ──────────────────────────────────────
+  # Edits and extensions whose price follows the clip they are given: per second
+  # of it, or per second of a result as long as it is. litegen measures the clip
+  # before anything is quoted or reserved (`source_seconds`) and sends those
+  # bytes inline as a data: URI, up to 50 MB of them whatever fal takes from a
+  # URL. A model with no `duration_seconds` makes a clip as long as its source,
+  # so its per-second price reads the source's length. Each base price is for a
+  # 5 s source at 854×480.
+
+  # FLUX 3 edit-video, the twin of extend-video above: "The clip is re-rendered
+  # preserving motion, timing, and framing."
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/edit-video (2026-12-23)
+  - id: fal/flux-3-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: FLUX 3 Edit Video (fal)
+    docs_url: https://fal.ai/models/blackforestlabs/flux-3/edit-video/api
+    description: FLUX 3 on fal changes what a prompt names in a clip of up to 15 s and keeps its motion, timing and framing, at 720p.
+    # "Your request will be charged at $0.03 per second of generated video
+    # (720p)." A 5 s source is 5 × $0.03 = $0.15.
+    # @see https://fal.ai/models/blackforestlabs/flux-3/edit-video/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.15
+      variable_pricing:
+        - { per_second_usd: 0.03 }
+    capabilities: {}
+    prompt: { required: true, max_length: 4096 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        max_duration_s: 15
+        label: Source clip
+        description: "The MP4 to edit, under 50 MB and under 15 seconds."
+    extra_allowlist: [safety_tolerance]
+    extra_params:
+      # As on fal/flux-3-extend-video.
+      safety_tolerance: { kind: int, min: 0, max: 4, default: 2 }
+    tags: [video-edit]
+
+  # Kling 4.0 video-to-video/edit. Its `duration` "Defaults to the source
+  # video's length.", and litegen leaves it out, so an edit is as long as its
+  # source. Its voices, elements and extra clips, and its first, last and
+  # middle images, aren't offered.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4/video-to-video/edit (2026-12-23)
+  - id: fal/kling-v4-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Kling 4.0 Edit Video (fal)
+    docs_url: https://fal.ai/models/kling/v4/video-to-video/edit/api
+    description: Kling 4.0 on fal edits a clip of 3 to 30 s from a prompt and up to 10 reference images, 720p to 4K, with optional HDR.
+    # "The rate is $0.094 per billable second at 720p, $0.141 at 1080p, or
+    # $0.329 at 4K. Billable seconds equal the input plus output duration, with
+    # a minimum of twice the output duration. HDR adds $0.047 per output second
+    # at 1080p or $0.078 per output second at 4K." The output is as long as the
+    # input, so a second of source is two billable ones. A 5 s source at 1080p
+    # is 5 × 2 × $0.141 = $1.41.
+    # @see https://fal.ai/models/kling/v4/video-to-video/edit/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 1.41
+      variable_pricing:
+        - { per_second_usd: 0.282 }
+        - { when: { resolution: 720p }, per_second_usd: 0.188 }
+        - { when: { resolution: 4k }, per_second_usd: 0.658 }
+        - { when: { resolution: 1080p, extra.hdr: true }, per_second_usd: 0.329 }
+        - { when: { resolution: 4k, extra.hdr: true }, per_second_usd: 0.736 }
+    capabilities: {}
+    prompt: { required: true, max_length: 26000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        min_duration_s: 3
+        max_duration_s: 30
+        label: Source clip
+        description: "The MP4 to edit, 3 to 30 s and up to 50 MB, at least 700 pixels a side. The prompt calls it @Video1."
+      resolution: { kind: string, enum_values: [720p, 1080p, 4k], default: 1080p }
+      # "Omit to follow the source video."
+      aspect_ratio: { kind: aspect_ratio, allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+    ref_inputs:
+      max_total: 10
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # "Reference images, referenced as @Image1, @Image2, ..."
+        reference: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [hdr, keep_audio]
+    extra_params:
+      # As on fal/kling-video-v4.
+      hdr: { kind: bool, default: false }
+      # "Keep the original audio of the source video instead of generating new
+      # audio."
+      keep_audio: { kind: bool, default: false }
+    tags: [video-edit, premium]
+
+  # Kling 4.0 Flash video-to-video, the same edit at 720p alone.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4/flash/video-to-video (2026-12-23)
+  - id: fal/kling-v4-flash-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Kling 4.0 Flash Edit Video (fal)
+    docs_url: https://fal.ai/models/kling/v4/flash/video-to-video/api
+    description: Kling 4.0 Flash on fal edits a clip of 3 to 20 s from a prompt and up to 10 reference images, at 720p.
+    # "Video costs $0.063 per second at 720p, billed on the output duration
+    # plus the greater of the input video duration and the output duration."
+    # The output is as long as the input, so a second of source is two billed
+    # ones. A 5 s source is 5 × 2 × $0.063 = $0.63.
+    # @see https://fal.ai/models/kling/v4/flash/video-to-video/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.63
+      variable_pricing:
+        - { per_second_usd: 0.126 }
+    capabilities: {}
+    prompt: { required: true, max_length: 26000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        min_duration_s: 3
+        max_duration_s: 20
+        label: Source clip
+        description: "The MP4 to edit, 3 to 20 s and up to 50 MB, at least 700 pixels a side. The prompt calls it @Video1."
+    ref_inputs:
+      max_total: 10
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # As on fal/kling-v4-edit-video.
+        reference: { required: false, min_count: 0, max_count: 10 }
+    extra_allowlist: [keep_audio]
+    extra_params:
+      # As on fal/kling-v4-edit-video.
+      keep_audio: { kind: bool, default: false }
+    tags: [video-edit, fast]
+
+  # Kling O3 video-to-video/edit, one endpoint a tier. It has no length or
+  # resolution to ask for: the edit is as long as its source.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/kling-video/o3/standard/video-to-video/edit (2026-12-23)
+  - id: fal/kling-o3-standard-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Kling O3 Standard Edit Video (fal)
+    docs_url: https://fal.ai/models/fal-ai/kling-video/o3/standard/video-to-video/edit/api
+    description: Kling O3 Standard on fal edits a clip of 3 to 15 s from a prompt and up to 4 reference images, keeping its sound.
+    # "For every second of video you generated, you will be charged $0.126. For
+    # example, a 5s video will cost $0.63"
+    # @see https://fal.ai/models/fal-ai/kling-video/o3/standard/video-to-video/edit/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.63
+      variable_pricing:
+        - { per_second_usd: 0.126 }
+    capabilities: {}
+    prompt: { required: true, max_length: 2500 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 3
+        max_duration_s: 15
+        label: Source clip
+        description: "The clip to edit: MP4 or MOV, 3 to 15 s, 720 to 3840 pixels a side, up to 50 MB. The prompt calls it @Video1."
+    ref_inputs:
+      max_total: 4
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # "Reference in prompt as @Image1, @Image2, etc. Maximum 4 total
+        # (elements + reference images) when using video."
+        reference: { required: false, min_count: 0, max_count: 4 }
+    extra_allowlist: [keep_audio]
+    extra_params:
+      # "Whether to keep the original audio from the reference video."
+      keep_audio: { kind: bool, default: true }
+    tags: [video-edit]
+
+  # The same edit at Kling O3's Pro tier.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/kling-video/o3/pro/video-to-video/edit (2026-12-23)
+  - id: fal/kling-o3-pro-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Kling O3 Pro Edit Video (fal)
+    docs_url: https://fal.ai/models/fal-ai/kling-video/o3/pro/video-to-video/edit/api
+    description: Kling O3 Pro on fal edits a clip of 3 to 15 s from a prompt and up to 4 reference images, keeping its sound.
+    # "For every second of video you generated you will be charged $0.168 For
+    # example, a 5s video will cost $0.84."
+    # @see https://fal.ai/models/fal-ai/kling-video/o3/pro/video-to-video/edit/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.84
+      variable_pricing:
+        - { per_second_usd: 0.168 }
+    capabilities: {}
+    prompt: { required: true, max_length: 2500 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 3
+        max_duration_s: 15
+        label: Source clip
+        description: "The clip to edit: MP4 or MOV, 3 to 15 s, 720 to 3840 pixels a side, up to 50 MB. The prompt calls it @Video1."
+    ref_inputs:
+      max_total: 4
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # As on fal/kling-o3-standard-edit-video.
+        reference: { required: false, min_count: 0, max_count: 4 }
+    extra_allowlist: [keep_audio]
+    extra_params:
+      # As on fal/kling-o3-standard-edit-video.
+      keep_audio: { kind: bool, default: true }
+    tags: [video-edit, premium]
+
+  # The same edit at Kling O3's 4K tier.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/kling-video/o3/4k/video-to-video/edit (2026-12-23)
+  - id: fal/kling-o3-4k-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Kling O3 4K Edit Video (fal)
+    docs_url: https://fal.ai/models/fal-ai/kling-video/o3/4k/video-to-video/edit/api
+    description: Kling O3 4K on fal edits a clip of 3 to 15 s from a prompt and up to 4 reference images, keeping its sound.
+    # "For every second of video you generated, you will be charged $0.42
+    # regardless of whether audio is on or off. For example, a 5s video will
+    # cost $2.10."
+    # @see https://fal.ai/models/fal-ai/kling-video/o3/4k/video-to-video/edit/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 2.1
+      variable_pricing:
+        - { per_second_usd: 0.42 }
+    capabilities: {}
+    prompt: { required: true, max_length: 2500 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 3
+        max_duration_s: 15
+        label: Source clip
+        description: "The clip to edit: MP4 or MOV, 3 to 15 s, 720 to 3840 pixels a side, up to 50 MB. The prompt calls it @Video1."
+    ref_inputs:
+      max_total: 4
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # As on fal/kling-o3-standard-edit-video.
+        reference: { required: false, min_count: 0, max_count: 4 }
+    extra_allowlist: [keep_audio]
+    extra_params:
+      # As on fal/kling-o3-standard-edit-video.
+      keep_audio: { kind: bool, default: true }
+    tags: [video-edit, premium]
+
+  # Gemini Omni Flash 1.1 edit. fal states no longest source for it, so the row
+  # keeps to Omni Flash 1.2's.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=google/gemini-omni-flash/v1.1/edit (2026-12-23)
+  - id: fal/gemini-omni-flash-1.1-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Gemini Omni Flash 1.1 Edit Video (fal)
+    docs_url: https://fal.ai/models/google/gemini-omni-flash/v1.1/edit/api
+    description: Google Gemini Omni Flash 1.1 on fal edits a clip of up to 15 s from a simple instruction, 360p to 4K.
+    # "Billing is calculated per second of output video, by resolution. For
+    # 360p, your request will cost $0.03 per second; for 720p, $0.10 per
+    # second; for 1080p, $0.15 per second; and for 4K, $0.30 per second." A 5 s
+    # source at 720p is 5 × $0.10 = $0.50.
+    # @see https://fal.ai/models/google/gemini-omni-flash/v1.1/edit/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.5
+      variable_pricing:
+        - { per_second_usd: 0.1 }
+        - { when: { resolution: 360p }, per_second_usd: 0.03 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.15 }
+        - { when: { resolution: 4k }, per_second_usd: 0.3 }
+    capabilities: {}
+    prompt: { required: true, max_length: 20000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        max_duration_s: 15
+        label: Source clip
+        description: "The MP4 to edit, up to 15 s and 50 MB."
+      resolution: { kind: string, enum_values: [360p, 720p, 1080p, 4k], default: 720p }
+    extra_allowlist: []
+    tags: [video-edit, fast]
+
+  # Gemini Omni Flash 1.2 edit: "Must be at most 15 seconds long." Its upscaler
+  # isn't carried: litegen has no operation for it.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=google/gemini-omni-flash/v1.2/edit (2026-12-23)
+  - id: fal/gemini-omni-flash-1.2-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Gemini Omni Flash 1.2 Edit Video (fal)
+    docs_url: https://fal.ai/models/google/gemini-omni-flash/v1.2/edit/api
+    description: Google Gemini Omni Flash 1.2 on fal edits a clip of up to 15 s from a simple instruction, 360p to 4K.
+    # "Billing is calculated per second of the edited output video, by
+    # resolution. For 360p, your request will cost $0.0273 per second; for
+    # 720p, $0.0819 per second; for 1080p, $0.1229 per second; and for 4K,
+    # $0.2457 per second." "You will also be charged for input tokens at a rate
+    # of $1.50 per million tokens (tokens of text / image / video)." At
+    # Google's "263 tokens per second" a second of source is $0.0004, rounded
+    # up. A 5 s source at 720p is 5 × ($0.0819 + $0.0004) = $0.4115.
+    # @see https://fal.ai/models/google/gemini-omni-flash/v1.2/edit/llms.txt (2026-12-23)
+    # @see https://ai.google.dev/gemini-api/docs/tokens.md.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.4115
+      variable_pricing:
+        - { per_second_usd: 0.0819 }
+        - { when: { resolution: 360p }, per_second_usd: 0.0273 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.1229 }
+        - { when: { resolution: 4k }, per_second_usd: 0.2457 }
+        - { add_per_item_usd: 0.0004, per_item: source_seconds }
+    capabilities: {}
+    prompt: { required: true, max_length: 20000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        max_duration_s: 15
+        label: Source clip
+        description: "The MP4 to edit, up to 15 s and 50 MB."
+      resolution: { kind: string, enum_values: [360p, 720p, 1080p, 4k], default: 720p }
+    extra_allowlist: []
+    tags: [video-edit, fast]
+
+  # HappyWan edit-video. A prompt calls its source Video 1; more clips and
+  # sounds beside it aren't offered. What a clip may be is from Alibaba's own
+  # page: MP4 or MOV, of "[2, 45] seconds per clip".
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=alibaba/happy-wan/edit-video (2026-12-23)
+  # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+  - id: fal/happy-wan-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: HappyWan Edit Video (fal)
+    docs_url: https://fal.ai/models/alibaba/happy-wan/edit-video/api
+    description: Alibaba's HappyWan on fal edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480p to 1080p, with optional audio.
+    # "Billing includes the edited output, source video, and any additional
+    # reference video, all charged at the output resolution: $0.05/sec at 480p,
+    # $0.10/sec at 720p, and $0.20/sec at 1080p." The output "follows the
+    # source length", so a second of source is two billed ones: "A 10-second
+    # source producing a 10-second edit costs $4.00 at 1080p". A 5 s source at
+    # 1080p is $2.00. The list price, as on fal/happy-wan.
+    # @see https://fal.ai/models/alibaba/happy-wan/edit-video/llms.txt (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 2.0
+      variable_pricing:
+        - { per_second_usd: 0.4 }
+        - { when: { resolution: 480p }, per_second_usd: 0.1 }
+        - { when: { resolution: 720p }, per_second_usd: 0.2 }
+    capabilities: {}
+    prompt: { required: true, max_length: 25000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 2
+        max_duration_s: 45
+        label: Source clip
+        description: "The clip to edit: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
+      # Sent as audio; the price is the same either way.
+      audio: { kind: bool, default: true }
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 1080p }
+    ref_inputs:
+      max_total: 50
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # "Up to 50 reference image URLs. Image 1 is the first URL."
+        reference: { required: false, min_count: 0, max_count: 50 }
+    extra_allowlist: []
+    tags: [video-edit]
+
+  # HappyWan extend-video: "The result is only the new segment, not the
+  # original clip."
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=alibaba/happy-wan/extend-video (2026-12-23)
+  - id: fal/happy-wan-extend-video
+    provider: fal
+    media_type: video
+    task: extend
+    display_name: HappyWan Extend Video (fal)
+    docs_url: https://fal.ai/models/alibaba/happy-wan/extend-video/api
+    description: Alibaba's HappyWan on fal continues a clip of 2 to 45 s with 2 to 45 s of new footage, 480p to 1080p, with optional audio.
+    # "Billing includes the new segment, source video, and any additional
+    # reference video, all charged at the output resolution": $0.05 a second at
+    # 480p, $0.10 at 720p and $0.20 at 1080p. "Extending a 10-second source by 5
+    # seconds costs $3.00 at 1080p". 5 s more of a 5 s source at 1080p is $2.00.
+    # The list price, as on fal/happy-wan.
+    # @see https://fal.ai/models/alibaba/happy-wan/extend-video/llms.txt (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 2.0
+      variable_pricing:
+        - { per_second_usd: 0.2 }
+        - { when: { resolution: 480p }, per_second_usd: 0.05 }
+        - { when: { resolution: 720p }, per_second_usd: 0.1 }
+        - { when: { resolution: 480p }, add_per_item_usd: 0.05, per_item: source_seconds }
+        - { when: { resolution: 720p }, add_per_item_usd: 0.1, per_item: source_seconds }
+        - { when: { resolution: 1080p }, add_per_item_usd: 0.2, per_item: source_seconds }
+    capabilities: {}
+    prompt: { required: true, max_length: 25000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 2
+        max_duration_s: 45
+        extend_output: added
+        label: Source clip
+        description: "The clip to continue: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
+      direction: { kind: string, enum_values: [forward], default: forward, label: Direction, description: Continues from the end of the source. }
+      duration_seconds: { kind: int, min: 2, max: 45, default: 5, label: Added (s), description: The length of the new footage. }
+      # Sent as audio; the price is the same either way.
+      audio: { kind: bool, default: true }
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p], default: 1080p }
+    extra_allowlist: []
+    tags: [extend]
+
+  # HappyWan Prime edit-video, as HappyWan's, up to 4K.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=alibaba/happy-wan/prime/edit-video (2026-12-23)
+  - id: fal/happy-wan-prime-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: HappyWan Prime Edit Video (fal)
+    docs_url: https://fal.ai/models/alibaba/happy-wan/prime/edit-video/api
+    description: Alibaba's HappyWan Prime on fal edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480p to 4K, with optional HDR and audio.
+    # "Before discounts, each second of output costs $0.068 at 480p, $0.14 at
+    # 720p, $0.28 at 1080p, $0.51 at 4K, or $0.59 at 4K HDR. Each second of
+    # source and additional reference video costs $0.0408 at 480p, $0.084 at
+    # 720p, $0.168 at 1080p, or $0.31 at 4K and 4K HDR, based on the output
+    # resolution." A second of source is one of each: $0.448 at 1080p. A 5 s
+    # source at 1080p is 5 × ($0.28 + $0.168) = $2.24.
+    # @see https://fal.ai/models/alibaba/happy-wan/prime/edit-video/llms.txt (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 2.24
+      variable_pricing:
+        - { per_second_usd: 0.448 }
+        - { when: { resolution: 480p }, per_second_usd: 0.1088 }
+        - { when: { resolution: 720p }, per_second_usd: 0.224 }
+        - { when: { resolution: 4k }, per_second_usd: 0.82 }
+        - { when: { resolution: 4k, extra.hdr: true }, per_second_usd: 0.9 }
+    capabilities: {}
+    prompt: { required: true, max_length: 25000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 2
+        max_duration_s: 45
+        label: Source clip
+        description: "The clip to edit: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
+      # Sent as audio; the price is the same either way.
+      audio: { kind: bool, default: true }
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p, 4k], default: 1080p }
+    ref_inputs:
+      max_total: 50
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # As on fal/happy-wan-edit-video.
+        reference: { required: false, min_count: 0, max_count: 50 }
+    extra_allowlist: [hdr]
+    extra_params:
+      # As on fal/happy-wan-prime.
+      hdr: { kind: bool, default: false }
+    tags: [video-edit, premium]
+
+  # HappyWan Prime extend-video, as HappyWan's, up to 4K.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=alibaba/happy-wan/prime/extend-video (2026-12-23)
+  - id: fal/happy-wan-prime-extend-video
+    provider: fal
+    media_type: video
+    task: extend
+    display_name: HappyWan Prime Extend Video (fal)
+    docs_url: https://fal.ai/models/alibaba/happy-wan/prime/extend-video/api
+    description: Alibaba's HappyWan Prime on fal continues a clip of 2 to 45 s with 2 to 45 s of new footage, 480p to 4K, with optional HDR and audio.
+    # "Before discounts, each second of output costs $0.068 at 480p, $0.14 at
+    # 720p, $0.28 at 1080p, $0.51 at 4K, or $0.59 at 4K HDR. Each second of
+    # source and additional reference video costs $0.0408 at 480p, $0.084 at
+    # 720p, $0.168 at 1080p, or $0.31 at 4K and 4K HDR, based on the output
+    # resolution." 5 s more of a 5 s source at 1080p is 5 × $0.28 + 5 × $0.168
+    # = $2.24.
+    # @see https://fal.ai/models/alibaba/happy-wan/prime/extend-video/llms.txt (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+    pricing:
+      base_cost_usd: 2.24
+      variable_pricing:
+        - { per_second_usd: 0.28 }
+        - { when: { resolution: 480p }, per_second_usd: 0.068 }
+        - { when: { resolution: 720p }, per_second_usd: 0.14 }
+        - { when: { resolution: 4k }, per_second_usd: 0.51 }
+        - { when: { resolution: 4k, extra.hdr: true }, per_second_usd: 0.59 }
+        - { when: { resolution: 480p }, add_per_item_usd: 0.0408, per_item: source_seconds }
+        - { when: { resolution: 720p }, add_per_item_usd: 0.084, per_item: source_seconds }
+        - { when: { resolution: 1080p }, add_per_item_usd: 0.168, per_item: source_seconds }
+        - { when: { resolution: 4k }, add_per_item_usd: 0.31, per_item: source_seconds }
+    capabilities: {}
+    prompt: { required: true, max_length: 25000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 2
+        max_duration_s: 45
+        extend_output: added
+        label: Source clip
+        description: "The clip to continue: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
+      direction: { kind: string, enum_values: [forward], default: forward, label: Direction, description: Continues from the end of the source. }
+      duration_seconds: { kind: int, min: 2, max: 45, default: 5, label: Added (s), description: The length of the new footage. }
+      # Sent as audio; the price is the same either way.
+      audio: { kind: bool, default: true }
+      resolution: { kind: string, enum_values: [480p, 720p, 1080p, 4k], default: 1080p }
+    extra_allowlist: [hdr]
+    extra_params:
+      # As on fal/happy-wan-prime.
+      hdr: { kind: bool, default: false }
+    tags: [extend, premium]
+
+  # HappyHorse video-edit (1.0, which Alibaba takes offline on March 1, 2027;
+  # fal names no date for its route). It takes 3 to 60 s, but "longer inputs
+  # are truncated to the first 15 s", and fal doesn't say how much of a longer
+  # one it bills, so the row stops at 15 s.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=alibaba/happy-horse/video-edit (2026-12-23)
+  - id: fal/happy-horse-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: HappyHorse Edit Video (fal)
+    docs_url: https://fal.ai/models/alibaba/happy-horse/video-edit/api
+    description: Alibaba's HappyHorse on fal edits a clip of 3 to 15 s, in part or whole, from a prompt and up to 5 reference images, at 720p or 1080p.
+    # "For every second of 720p video you generated, you will be charged
+    # $0.28/second ($0.14 per input second and $0.14 per output second). For
+    # 1080p video you will be charged $0.56/second." A 5 s source at 1080p is 5
+    # × $0.56 = $2.80.
+    # @see https://fal.ai/models/alibaba/happy-horse/video-edit/llms.txt (2026-12-23)
+    # @see https://www.alibabacloud.com/help/en/model-studio/model-depreciation.md (2026-12-23)
+    pricing:
+      base_cost_usd: 2.8
+      variable_pricing:
+        - { per_second_usd: 0.56 }
+        - { when: { resolution: 720p }, per_second_usd: 0.28 }
+    capabilities: {}
+    prompt: { required: true, max_length: 2500 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 3
+        max_duration_s: 15
+        label: Source clip
+        description: "The clip to edit: MP4 or MOV, 3 to 15 s, 320 to 2160 pixels a side, up to 50 MB."
+      resolution: { kind: string, enum_values: [720p, 1080p], default: 1080p }
+      seed: { kind: seed, min: 0, max: 2147483647 }
+    ref_inputs:
+      max_total: 5
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # "Reference any supplied reference images using @Image1, @Image2, ...
+        # up to @Image5."
+        reference: { required: false, min_count: 0, max_count: 5 }
+    extra_allowlist: [audio_setting]
+    extra_params:
+      # "'auto': model decides whether to regenerate audio. 'origin': preserve
+      # the original audio from the input video."
+      audio_setting: { kind: string, enum_values: [auto, origin], default: auto }
+    tags: [video-edit]
+
+  # Grok Imagine edit-video: "The video will be resized to a maximum area of
+  # 854x480 pixels and truncated to 8 seconds." So the row takes 8 s at most,
+  # and always names the resolution: fal's own `auto` has no price of its own.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=xai/grok-imagine-video/edit-video (2026-12-23)
+  - id: fal/grok-imagine-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Grok Imagine Edit Video (fal)
+    docs_url: https://fal.ai/models/xai/grok-imagine-video/edit-video/api
+    description: xAI's Grok Imagine on fal edits a clip of up to 8 s from a prompt, at 480p or 720p.
+    # "Cost is $0.05 per second of 480p output video ($0.07 at 720p) plus $0.01
+    # per second of input video. For example, a 6-second 480p video from a
+    # 6-second input costs $0.36." A 5 s source at 480p is 5 × ($0.05 + $0.01)
+    # = $0.30.
+    # @see https://fal.ai/models/xai/grok-imagine-video/edit-video/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.3
+      variable_pricing:
+        - { per_second_usd: 0.05 }
+        - { when: { resolution: 720p }, per_second_usd: 0.07 }
+        - { add_per_item_usd: 0.01, per_item: source_seconds }
+    capabilities: {}
+    prompt: { required: true, max_length: 4096 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        max_duration_s: 8
+        label: Source clip
+        description: "The MP4 to edit, up to 8 s and 50 MB. fal shrinks it to 480p first."
+      resolution: { kind: string, enum_values: [480p, 720p], default: 480p }
+    extra_allowlist: []
+    tags: [video-edit]
+
+  # Grok Imagine extend-video. It has no resolution to ask for: xAI's own page
+  # says "Same aspect ratio and resolution as the source, capped at 720p". So a
+  # source of more pixels than 854×480 is priced at 720p. It answers the whole
+  # clip: "the returned video will be 15 seconds long (10s original + 5s
+  # extension)".
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=xai/grok-imagine-video/extend-video (2026-12-23)
+  # @see https://docs.grok.com/developers/model-capabilities/video/extension.md (2026-12-23)
+  - id: fal/grok-imagine-extend-video
+    provider: fal
+    media_type: video
+    task: extend
+    display_name: Grok Imagine Extend Video (fal)
+    docs_url: https://fal.ai/models/xai/grok-imagine-video/extend-video/api
+    description: xAI's Grok Imagine on fal continues a clip of 2 to 15 s with 2 to 10 s of new footage, at the clip's own size up to 720p.
+    # "Cost is $0.05 per second of 480p output video ($0.07 at 720p) plus $0.01
+    # per second of input video. For example, a 6-second 480p video from a
+    # 6-second input costs $0.36." 6 s more of a 5 s source at 480p is 6 ×
+    # $0.05 + 5 × $0.01 = $0.35.
+    # @see https://fal.ai/models/xai/grok-imagine-video/extend-video/llms.txt (2026-12-23)
+    # @see https://docs.grok.com/developers/model-capabilities/video/extension.md (2026-12-23)
+    pricing:
+      base_cost_usd: 0.35
+      variable_pricing:
+        - { per_second_usd: 0.05 }
+        - { when: { source_megapixels: { gt: 0.42 } }, per_second_usd: 0.07 }
+        - { add_per_item_usd: 0.01, per_item: source_seconds }
+    capabilities: {}
+    prompt: { required: true, max_length: 4096 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        min_duration_s: 2
+        max_duration_s: 15
+        extend_output: full
+        label: Source clip
+        description: "The MP4 to continue, 2 to 15 s and up to 50 MB."
+      direction: { kind: string, enum_values: [forward], default: forward, label: Direction, description: Continues from the end of the source. }
+      duration_seconds: { kind: int, min: 2, max: 10, default: 6, label: Added (s), description: The length of the new footage. }
+    extra_allowlist: []
+    tags: [extend]
+
+  # Muse Video 2 continue-video, litegen's `extend`: "The clip to continue, at
+  # least 4 seconds long. Only its last 30 seconds are sent. The output
+  # contains only the new clip." Its reference sounds aren't offered.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meta/muse-video-2/continue-video (2026-12-23)
+  - id: fal/muse-video-2-extend-video
+    provider: fal
+    media_type: video
+    task: extend
+    display_name: Muse Video 2 Extend Video (fal)
+    docs_url: https://fal.ai/models/meta/muse-video-2/continue-video/api
+    description: Meta's Muse Video 2 on fal continues a clip of 4 s or more with 4 to 30 s of new 720p footage and audio, from a prompt and up to 20 reference images.
+    # "Your request will cost $0.08 per second of input video processed, plus
+    # $0.08 per second of new video generated. For example, continuing a
+    # 5-second input video with a 5-second new clip will cost $0.80." Of a
+    # longer source, 30 s are processed: $2.40. The list price, as on
+    # fal/muse-video-2.
+    # @see https://fal.ai/models/meta/muse-video-2/continue-video/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.8
+      variable_pricing:
+        - { per_second_usd: 0.08 }
+        - { when: { source_seconds: { lte: 30 } }, add_per_item_usd: 0.08, per_item: source_seconds }
+        - { when: { source_seconds: { gt: 30 } }, add_usd: 2.4 }
+    capabilities: {}
+    prompt: { required: true, max_length: 32000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        min_duration_s: 4
+        extend_output: added
+        label: Source clip
+        description: "The MP4 to continue, at least 4 s and up to 50 MB; its last 30 s are read."
+      direction: { kind: string, enum_values: [forward], default: forward, label: Direction, description: Continues from the end of the source. }
+      duration_seconds: { kind: int, min: 4, max: 30, default: 5, label: Added (s), description: The length of the new footage. }
+      # "If omitted, the supported ratio closest to the input video is used."
+      aspect_ratio: { kind: aspect_ratio, allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+    ref_inputs:
+      max_total: 20
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # "Up to 20 reference images (characters, products, places, first
+        # frames), named @Image1, @Image2, ... in the prompt."
+        reference: { required: false, min_count: 0, max_count: 20 }
+    extra_allowlist: []
+    tags: [extend]
+
+  # Muse Video 2 video-to-video: "What to change in @Video1". It takes up to
+  # five clips as `video_urls`, and litegen sends the one it edits. Its length
+  # is asked for, not the source's.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meta/muse-video-2/video-to-video (2026-12-23)
+  - id: fal/muse-video-2-edit-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Muse Video 2 Edit Video (fal)
+    docs_url: https://fal.ai/models/meta/muse-video-2/video-to-video/api
+    description: Meta's Muse Video 2 on fal restyles a clip of 4 to 30 s or changes what is in it, from a prompt and up to 20 reference images, as 4 to 30 s of 720p video.
+    # "Your request will cost $0.08 per second of input video processed, plus
+    # $0.08 per second of video generated." "For example, a 5-second input
+    # video and a 5-second output will cost $0.80." The list price, as on
+    # fal/muse-video-2.
+    # @see https://fal.ai/models/meta/muse-video-2/video-to-video/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.8
+      variable_pricing:
+        - { per_second_usd: 0.08 }
+        - { add_per_item_usd: 0.08, per_item: source_seconds }
+    capabilities: {}
+    prompt: { required: true, max_length: 32000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        min_duration_s: 4
+        max_duration_s: 30
+        label: Source clip
+        description: "The MP4 to edit, 4 to 30 s and up to 50 MB. The prompt calls it @Video1."
+      duration_seconds: { kind: int, min: 4, max: 30, default: 5, label: Length (s), description: The length of the edited video; name the source's to keep it. }
+      # "If omitted, the supported ratio closest to the first video is used."
+      aspect_ratio: { kind: aspect_ratio, allowed: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] }
+    ref_inputs:
+      max_total: 20
+      default_role: reference
+      provider_format: { form: url }
+      roles:
+        # As on fal/muse-video-2-extend-video.
+        reference: { required: false, min_count: 0, max_count: 20 }
+    extra_allowlist: []
+    tags: [video-edit]
+
+  # Luma Ray 3.2 reframe: "preserving the original footage frame-for-frame
+  # while controlling resolution and outpainting the surrounding canvas." It
+  # needs a ratio (fal.rs `route` asks for one). Its `duration`, "Defaults to
+  # matching the source video's duration", is left out.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=luma/agent/ray/v3.2/reframe (2026-12-23)
+  # @see https://fal.ai/models/luma/agent/ray/v3.2/reframe/llms.txt (2026-12-23)
+  - id: fal/luma-ray-3.2-reframe-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Luma Ray 3.2 Reframe Video (fal)
+    docs_url: https://fal.ai/models/luma/agent/ray/v3.2/reframe/api
+    description: Luma Ray 3.2 on fal gives a clip of up to 10 s a new aspect ratio and paints what the wider frame shows from a prompt, at 540p to 1080p.
+    # "Reframe is billed per started source second: $0.06/s at 540p, $0.12/s at
+    # 720p and $0.36/s at 1080p. A 5s source will cost $0.30 for 540p, $0.60
+    # for 720p and $1.80 for 1080p."
+    # @see https://fal.ai/models/luma/agent/ray/v3.2/reframe/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.3
+      variable_pricing:
+        - { per_item_usd: 0.06, per_item: source_seconds_started }
+        - { when: { resolution: 720p }, per_item_usd: 0.12, per_item: source_seconds_started }
+        - { when: { resolution: 1080p }, per_item_usd: 0.36, per_item: source_seconds_started }
+    capabilities: {}
+    prompt: { required: true, max_length: 6000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        max_duration_s: 10
+        label: Source clip
+        description: "The MP4 to reframe, up to 10 s and 50 MB."
+      resolution: { kind: string, enum_values: [540p, 720p, 1080p], default: 540p }
+      aspect_ratio:
+        kind: aspect_ratio
+        allowed: ["3:4", "4:3", "1:1", "9:16", "16:9", "21:9"]
+        description: "Required: the shape to give the clip."
+    extra_allowlist: []
+    tags: [video-edit, reframe, premium]
+
+  # Bria's eraser for video, by prompt: "Input prompt to detect object to
+  # erase". "duration must be less than 5s.", and its `auto_trim` would cut a
+  # longer one, so the row takes 5 s at most.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/video/erase/prompt (2026-12-23)
+  - id: fal/bria-erase-video
+    provider: fal
+    media_type: video
+    task: video_edit
+    display_name: Bria Erase Video (fal)
+    docs_url: https://fal.ai/models/bria/video/erase/prompt/api
+    description: Bria on fal erases the object a prompt names from a clip of up to 5 s and fills in what was behind it.
+    # Per second, "$0.14". A 5 s source is 5 × $0.14 = $0.70.
+    # @see https://fal.ai/models/bria/video/erase/prompt/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.7
+      variable_pricing:
+        - { per_second_usd: 0.14 }
+    capabilities: {}
+    prompt: { required: true }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        max_duration_s: 5
+        label: Source clip
+        description: "The clip to erase from: MP4 or MOV, up to 5 s and 50 MB."
+    extra_allowlist: [preserve_audio]
+    extra_params:
+      # "If true, audio will be preserved in the output video."
+      preserve_audio: { kind: bool, default: true }
+    tags: [video-edit, erase]
 
   # ─── Background removal (PixelGenie L8) ───────────────────────────────────
   # Input: image_url (required), prompt (optional: "Change what the cutout

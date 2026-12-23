@@ -614,7 +614,7 @@ Quote what generate_video would cost with the same arguments. Generates nothing 
 | `replace` | string | no | A `retake`'s track: `video`, `audio` or `both`. |
 | `resolution` | string | no |  |
 | `seed` | integer | no |  |
-| `source_video` | object | no | The clip an operation (`extend`, `retake`, `video_edit`) works on: a litegen generation id, a URL or base64, as `source_model`. |
+| `source_video` | object | no | The clip an operation (`extend`, `retake`, `video_edit`) works on: a litegen generation id, an upload, a URL or base64, as `source_model`. |
 | `strict` | boolean | no | `true` (the default) refuses a field the request has no such name for, and a param the model does not take, with `param_unsupported`; `false` drops both and names them in `X-Litegen-Dropped-Params`. |
 | `time_range` | object | no | A `retake`'s window, or a `video_edit`'s where the model takes one. |
 
@@ -646,7 +646,7 @@ Start a video generation (text-to-video, image-to-video, keyframes, edits). Retu
 | `replace` | string | no | A `retake`'s track: `video`, `audio` or `both`. |
 | `resolution` | string | no |  |
 | `seed` | integer | no |  |
-| `source_video` | object | no | The clip an operation (`extend`, `retake`, `video_edit`) works on: a litegen generation id, a URL or base64, as `source_model`. |
+| `source_video` | object | no | The clip an operation (`extend`, `retake`, `video_edit`) works on: a litegen generation id, an upload, a URL or base64, as `source_model`. |
 | `strict` | boolean | no | `true` (the default) refuses a field the request has no such name for, and a param the model does not take, with `param_unsupported`; `false` drops both and names them in `X-Litegen-Dropped-Params`. |
 | `tags` | array of string | no | Spend tags for reporting (sent as x-litegen-tags). |
 | `time_range` | object | no | A `retake`'s window, or a `video_edit`'s where the model takes one. |

@@ -26,7 +26,9 @@ class ParamSpecSourceVideo:
         extend_output (Union[ExtendOutput, None, Unset]):
         formats (Union[Unset, List[str]]): Containers the vendor accepts: `mp4`, `mov`, `webm`, `gif`.
         label (Union[None, Unset, str]):
-        max_duration_s (Union[None, Unset, float]): The longest source it takes, in seconds.
+        max_duration_s (Union[None, Unset, float]): The longest source it takes, in seconds. One that runs a frame over
+            (0.05 s) passes.
+        min_duration_s (Union[None, Unset, float]): The shortest source it takes, in seconds.
         own_generations_only (Union[Unset, bool]): Only the vendor's own earlier generations, on the same account (Luma,
             Kling): any other source is `source_not_chainable`.
     """
@@ -36,6 +38,7 @@ class ParamSpecSourceVideo:
     formats: Union[Unset, List[str]] = UNSET
     label: Union[None, Unset, str] = UNSET
     max_duration_s: Union[None, Unset, float] = UNSET
+    min_duration_s: Union[None, Unset, float] = UNSET
     own_generations_only: Union[Unset, bool] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -70,6 +73,12 @@ class ParamSpecSourceVideo:
         else:
             max_duration_s = self.max_duration_s
 
+        min_duration_s: Union[None, Unset, float]
+        if isinstance(self.min_duration_s, Unset):
+            min_duration_s = UNSET
+        else:
+            min_duration_s = self.min_duration_s
+
         own_generations_only = self.own_generations_only
 
         field_dict: Dict[str, Any] = {}
@@ -85,6 +94,8 @@ class ParamSpecSourceVideo:
             field_dict["label"] = label
         if max_duration_s is not UNSET:
             field_dict["max_duration_s"] = max_duration_s
+        if min_duration_s is not UNSET:
+            field_dict["min_duration_s"] = min_duration_s
         if own_generations_only is not UNSET:
             field_dict["own_generations_only"] = own_generations_only
 
@@ -140,6 +151,15 @@ class ParamSpecSourceVideo:
 
         max_duration_s = _parse_max_duration_s(d.pop("max_duration_s", UNSET))
 
+        def _parse_min_duration_s(data: object) -> Union[None, Unset, float]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, float], data)
+
+        min_duration_s = _parse_min_duration_s(d.pop("min_duration_s", UNSET))
+
         own_generations_only = d.pop("own_generations_only", UNSET)
 
         param_spec_source_video = cls(
@@ -148,6 +168,7 @@ class ParamSpecSourceVideo:
             formats=formats,
             label=label,
             max_duration_s=max_duration_s,
+            min_duration_s=min_duration_s,
             own_generations_only=own_generations_only,
         )
 

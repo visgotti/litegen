@@ -16,7 +16,7 @@ export interface ProviderCapability {
 }
 
 export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
-  "alibaba": { provider: "alibaba", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: true, model3d: false }, source: false },
+  "alibaba": { provider: "alibaba", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: true, model3d: false }, source: true },
   "bedrock": { provider: "bedrock", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: true, model3d: false }, source: false },
   "bfl": { provider: "bfl", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: true, model3d: false }, source: true },
   "bytedance": { provider: "bytedance", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: true, model3d: false }, source: false },
@@ -38,5 +38,5 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
   "tokenhub": { provider: "tokenhub", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: true, model3d: true }, source: false },
   "tripo": { provider: "tripo", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: false, model3d: true }, source: true },
   "vidu": { provider: "vidu", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: true, model3d: false }, source: false },
-  "xai": { provider: "xai", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: true, model3d: false }, source: false },
+  "xai": { provider: "xai", inputs: { text: true, image: true, multi: true }, outputs: { image: true, video: true, model3d: false }, source: true },
 };

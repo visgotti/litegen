@@ -34,6 +34,7 @@ const MODELS = {
   'bfl/flux-3-video': 'flux-3-video',
   // The same endpoint, in its `v2v` mode.
   'bfl/flux-3-extend-video': 'flux-3-video',
+  'bfl/flux-3-edit-video': 'flux-tools/video-edit-v1',
 };
 
 // The endpoints the adapters call.
@@ -113,9 +114,9 @@ export default {
       id: `flux-tools/${id}`,
       reason: 'brought to the user 2026-12-23: an edit tool billed by the megapixels of the image it is given, which a quote does not know',
     })),
-    ...['video-edit-v1', 'video-upscale-v1', 'video-upscale-v2'].map((id) => ({
+    ...['video-upscale-v1', 'video-upscale-v2'].map((id) => ({
       id: `flux-tools/${id}`,
-      reason: 'brought to the user 2026-12-23: it edits or upscales a clip, billed by that clip; litegen has no video edit or upscale operation',
+      reason: 'enlarges a clip, which litegen has no task for (2026-12-23)',
     })),
   ],
 };

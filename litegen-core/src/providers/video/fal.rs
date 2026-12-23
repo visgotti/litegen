@@ -29,7 +29,7 @@ use models::{Endpoint, FalModel, Length, References, Resolution, SourceClip, Tie
 const OWNED_FIELDS: &[&str] = &[
     "prompt", "negative_prompt", "duration", "num_frames", "frames_per_second", "resolution", "upscale_factor", "fps", "aspect_ratio", "seed", "loop",
     "image_url", "start_image_url", "first_frame_url", "first_image_url", "end_image_url", "last_frame_url",
-    "keyframes", "image_urls", "reference_image_urls", "image_references", "video_url",
+    "keyframes", "image_urls", "reference_image_urls", "image_references", "video_url", "video_urls",
 ];
 
 /// Fal.ai video generation provider: each catalog row's endpoints and fields
@@ -162,26 +162,29 @@ impl FalVideoProvider {
     /// The clip an operation works on, as a `data:` URI: fal takes one as a
     /// file input, and a clip litegen stores isn't reachable from fal in every
     /// deployment. A source the endpoint doesn't take is refused here, before
-    /// any call: only its bytes say what it is.
+    /// any call: only its bytes say what it is, and a stored one its container.
     /// @see <https://fal.ai/docs/documentation/model-apis/fal-cdn> (2026-12-23) — Verbatim: "Models
     ///   also accept base64-encoded data URIs"
-    fn source_uri(model: &str, takes: &SourceClip, extras: &VideoExtras) -> Result<String, ProviderError> {
+    fn source_uri(model: &ModelSchema, takes: &SourceClip, extras: &VideoExtras) -> Result<String, ProviderError> {
         use base64::Engine;
-        let refuse = |why: String| ProviderError::InvalidRequest(format!("{model}: {why}"));
+        let refuse = |why: String| ProviderError::InvalidRequest(format!("{}: {why}", model.id));
         let source = extras.source.as_ref().ok_or_else(|| refuse("needs a source_video to work on".into()))?;
-        if !source.content_type.starts_with("video/mp4") {
-            return Err(refuse(format!("takes an MP4 source, not {}", source.content_type)));
-        }
+        let formats: Vec<String> = match model.params.get("source_video") {
+            Some(ParamSpec::SourceVideo(s)) => s.formats.iter().map(|f| f.to_uppercase()).collect(),
+            _ => Vec::new(),
+        };
+        let mime = [("MP4", "video/mp4"), ("MOV", "video/quicktime")]
+            .into_iter()
+            .find(|(format, mime)| formats.iter().any(|f| f == format) && source.content_type.starts_with(mime))
+            .map(|(_, mime)| mime)
+            .ok_or_else(|| refuse(format!("takes an {} source, not {}", any_of(&formats), source.content_type)))?;
         if source.bytes.len() as u64 > takes.max_bytes {
             return Err(refuse(format!("takes a source of at most 50 MB; this one is {} MB", source.bytes.len() / 1_000_000)));
-        }
-        if source.duration_s < takes.min_s {
-            return Err(refuse(format!("takes a source of at least {} s; this one is {} s", takes.min_s, source.duration_s)));
         }
         if takes.cut_to_length && extras.duration_seconds > source.duration_s.ceil() {
             return Err(refuse(format!("edits no more than the source has: {} s asked of {} s", extras.duration_seconds, source.duration_s)));
         }
-        Ok(format!("data:video/mp4;base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes)))
+        Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes)))
     }
 
     /// The endpoint a request goes to, chosen by its images' roles, and what
@@ -316,6 +319,9 @@ impl FalVideoProvider {
                 return Err(format!("takes no {} with {images}", param.trim_start_matches("extra.")));
             }
         }
+        if spec.needs_ratio && extras.aspect_ratio.is_none() {
+            return Err("needs an aspect_ratio: the shape to give the clip".into());
+        }
         if endpoint.needs_prompt && base.prompt.trim().is_empty() {
             return Err(format!("{images} need a prompt"));
         }
@@ -382,7 +388,7 @@ impl FalVideoProvider {
         fields
     }
 
-    /// The submit body for the endpoint [`Self::route`] chose, `source_video`
+    /// The submit body for the endpoint [`Self::route`] chose, the source clip
     /// aside: every field under the name and in the form that endpoint takes.
     fn body(row: &ModelSchema, spec: &FalModel, base: &BaseGenerationRequest, extras: &VideoExtras, images: Vec<(&'static str, Value)>) -> Map<String, Value> {
         let mut body = Map::new();
@@ -531,7 +537,9 @@ impl VideoProvider for FalVideoProvider {
         let (endpoint, shape) = Self::route(model, spec, base, extras, &roles, &times)?;
         let mut body = Self::body(model, spec, base, extras, Self::images(&endpoint, &shape, materialized));
         if let Some(takes) = &spec.source {
-            body.insert("video_url".to_string(), Value::String(Self::source_uri(&model.id, takes, extras)?));
+            let clip = Value::String(Self::source_uri(model, takes, extras)?);
+            let (field, clip) = if takes.listed { ("video_urls", json!([clip])) } else { ("video_url", clip) };
+            body.insert(field.to_string(), clip);
         }
         // fal names the model by its endpoint: a mapping replaces the path.
         let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint.path);
@@ -1542,7 +1550,7 @@ mod tests {
     }
 
     fn clip(bytes: Vec<u8>, content_type: &str) -> crate::providers::VideoSource {
-        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, fps: Some(24.0), vendor_job_id: None }
+        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, width: Some(1280), height: Some(720), fps: Some(24.0), vendor_job_id: None }
     }
 
     /// FLUX 3's extend-video on fal continues a source clip: the clip goes as
@@ -2155,8 +2163,7 @@ mod tests {
 
     /// The resold operations on a clip send it inline as `video_url`, each with
     /// its own spelling of the length added: `7s` (Veo), `8` (Omni, PixVerse,
-    /// Vidu), `2.5` (H3 Max Turbo), and `5s` for Luma's edit. H3's clip is
-    /// "1.625 s to 60 s long".
+    /// Vidu), `2.5` (H3 Max Turbo), and `5s` for Luma's edit.
     #[tokio::test]
     async fn resold_operations_on_fal_send_the_source_clip_inline() {
         let on = |seconds: f64, more: fn(&mut VideoExtras)| {
@@ -2192,15 +2199,13 @@ mod tests {
         ] {
             assert_eq!(submitted(id, &make_base("x", id), &e, empty_materialized()).await, (path.to_string(), body), "{id}");
         }
-        // Only the source's bytes say how long it is, so these are refused at submit.
+        // Only the source's bytes say how long it is, so this is refused at submit.
         let lasts = |seconds: f64, source: f64| {
             let mut e = on(seconds, |_| {});
             e.source.as_mut().unwrap().duration_s = source;
             e
         };
         for (id, asked, source, why) in [
-            ("fal/minimax-h3-max-turbo-extend-video", 5.0, 1.5, "takes a source of at least 1.625 s; this one is 1.5 s"),
-            ("fal/wan-2.7-edit-video", 2.0, 1.5, "takes a source of at least 2 s; this one is 1.5 s"),
             // Its length only cuts the source: the rest would be charged and never made.
             ("fal/wan-2.7-edit-video", 5.0, 3.9, "edits no more than the source has: 5 s asked of 3.9 s"),
         ] {
@@ -2212,6 +2217,120 @@ mod tests {
         let id = "fal/wan-2.7-edit-video";
         let (_, body) = submitted(id, &make_base("x", id), &lasts(5.0, 4.96), empty_materialized()).await;
         assert_eq!(body["duration"], 5);
+    }
+
+    /// The edits and extensions fal bills by their clip. An edit sends no
+    /// length, since what it makes is as long as its source; its resolution is
+    /// always named, since the price is that resolution's (Grok's `auto` and
+    /// Luma's 540p would be fal's own choice); and a model that takes images
+    /// beside the clip gets them in the request's order.
+    #[tokio::test]
+    async fn clips_fal_bills_by_their_length_go_inline_with_no_length_of_their_own() {
+        let with = |more: fn(&mut VideoExtras)| {
+            let mut e = make_extras();
+            e.source = Some(clip(b"MP4".to_vec(), "video/mp4"));
+            e.duration_seconds = 6.0;
+            more(&mut e);
+            e
+        };
+        let uri = "data:video/mp4;base64,TVA0";
+        let none = empty_materialized;
+        for (id, path, e, refs, body) in [
+            ("fal/flux-3-edit-video", "blackforestlabs/flux-3/edit-video", with(|e| e.extra = Some(json!({ "safety_tolerance": 4 }))), none(), json!({ "prompt": "x", "safety_tolerance": 4, "video_url": uri })),
+            (
+                "fal/kling-v4-edit-video",
+                "kling/v4/video-to-video/edit",
+                with(|e| {
+                    e.aspect_ratio = Some("9:16".into());
+                    e.extra = Some(json!({ "hdr": true, "keep_audio": true }));
+                }),
+                two_references(),
+                json!({ "prompt": "x", "resolution": "1080p", "aspect_ratio": "9:16", "hdr": true, "keep_audio": true, "image_urls": [R1, R2], "video_url": uri }),
+            ),
+            ("fal/kling-v4-flash-edit-video", "kling/v4/flash/video-to-video", with(|_| {}), none(), json!({ "prompt": "x", "video_url": uri })),
+            ("fal/kling-o3-standard-edit-video", "fal-ai/kling-video/o3/standard/video-to-video/edit", with(|_| {}), two_references(), json!({ "prompt": "x", "image_urls": [R1, R2], "video_url": uri })),
+            ("fal/kling-o3-pro-edit-video", "fal-ai/kling-video/o3/pro/video-to-video/edit", with(|e| e.extra = Some(json!({ "keep_audio": false }))), none(), json!({ "prompt": "x", "keep_audio": false, "video_url": uri })),
+            ("fal/kling-o3-4k-edit-video", "fal-ai/kling-video/o3/4k/video-to-video/edit", with(|_| {}), none(), json!({ "prompt": "x", "video_url": uri })),
+            ("fal/gemini-omni-flash-1.1-edit-video", "google/gemini-omni-flash/v1.1/edit", with(|e| e.resolution = Some("4k".into())), none(), json!({ "prompt": "x", "resolution": "4k", "video_url": uri })),
+            ("fal/gemini-omni-flash-1.2-edit-video", "google/gemini-omni-flash/v1.2/edit", with(|_| {}), none(), json!({ "prompt": "x", "resolution": "720p", "video_url": uri })),
+            (
+                "fal/happy-wan-edit-video",
+                "alibaba/happy-wan/edit-video",
+                with(|e| e.audio = Some(false)),
+                two_references(),
+                json!({ "prompt": "x", "resolution": "1080p", "audio": false, "reference_image_urls": [R1, R2], "video_url": uri }),
+            ),
+            ("fal/happy-wan-extend-video", "alibaba/happy-wan/extend-video", with(|e| e.duration_seconds = 45.0), none(), json!({ "prompt": "x", "duration": 45, "resolution": "1080p", "video_url": uri })),
+            (
+                "fal/happy-wan-prime-edit-video",
+                "alibaba/happy-wan/prime/edit-video",
+                with(|e| {
+                    e.resolution = Some("4k".into());
+                    e.extra = Some(json!({ "hdr": true }));
+                }),
+                none(),
+                json!({ "prompt": "x", "resolution": "4k", "hdr": true, "video_url": uri }),
+            ),
+            ("fal/happy-wan-prime-extend-video", "alibaba/happy-wan/prime/extend-video", with(|e| e.duration_seconds = 2.0), none(), json!({ "prompt": "x", "duration": 2, "resolution": "1080p", "video_url": uri })),
+            (
+                "fal/happy-horse-edit-video",
+                "alibaba/happy-horse/video-edit",
+                with(|e| e.extra = Some(json!({ "audio_setting": "origin" }))),
+                two_references(),
+                json!({ "prompt": "x", "resolution": "1080p", "audio_setting": "origin", "reference_image_urls": [R1, R2], "video_url": uri }),
+            ),
+            ("fal/grok-imagine-edit-video", "xai/grok-imagine-video/edit-video", with(|_| {}), none(), json!({ "prompt": "x", "resolution": "480p", "video_url": uri })),
+            ("fal/grok-imagine-extend-video", "xai/grok-imagine-video/extend-video", with(|e| e.duration_seconds = 10.0), none(), json!({ "prompt": "x", "duration": 10, "video_url": uri })),
+            (
+                "fal/muse-video-2-extend-video",
+                "meta/muse-video-2/continue-video",
+                with(|e| e.duration_seconds = 30.0),
+                two_references(),
+                json!({ "prompt": "x", "duration": 30, "reference_image_urls": [R1, R2], "video_url": uri }),
+            ),
+            // The one that takes several clips, and edits the first.
+            (
+                "fal/muse-video-2-edit-video",
+                "meta/muse-video-2/video-to-video",
+                with(|e| e.aspect_ratio = Some("1:1".into())),
+                none(),
+                json!({ "prompt": "x", "duration": 6, "aspect_ratio": "1:1", "video_urls": [uri] }),
+            ),
+            (
+                "fal/luma-ray-3.2-reframe-video",
+                "luma/agent/ray/v3.2/reframe",
+                with(|e| e.aspect_ratio = Some("21:9".into())),
+                none(),
+                json!({ "prompt": "x", "resolution": "540p", "aspect_ratio": "21:9", "video_url": uri }),
+            ),
+            ("fal/bria-erase-video", "bria/video/erase/prompt", with(|e| e.extra = Some(json!({ "preserve_audio": false }))), none(), json!({ "prompt": "x", "preserve_audio": false, "video_url": uri })),
+        ] {
+            assert_eq!(submitted(id, &make_base("x", id), &e, refs).await, (path.to_string(), body), "{id}");
+        }
+
+        // A MOV goes as one where the vendor says it takes it, and only there.
+        let mov = |e: &mut VideoExtras| e.source = Some(clip(b"MOV".to_vec(), "video/quicktime"));
+        let id = "fal/kling-o3-pro-edit-video";
+        let (_, body) = submitted(id, &make_base("x", id), &with(mov), none()).await;
+        assert_eq!(body["video_url"], "data:video/quicktime;base64,TU9W");
+        let nowhere = make_provider("http://127.0.0.1:9");
+        for (id, e, says) in [
+            ("fal/flux-3-edit-video", with(mov), "takes an MP4 source, not video/quicktime"),
+            (id, with(|e| e.source = Some(clip(b"GIF8".to_vec(), "image/gif"))), "takes an MP4 or MOV source, not image/gif"),
+            // Asked at the quote too, unlike what only the clip says.
+            ("fal/luma-ray-3.2-reframe-video", with(|_| {}), "needs an aspect_ratio: the shape to give the clip"),
+            (
+                "fal/kling-v4-edit-video",
+                with(|e| {
+                    e.resolution = Some("720p".into());
+                    e.extra = Some(json!({ "hdr": true }));
+                }),
+                "makes HDR at 1080p or 4k only, not 720p",
+            ),
+        ] {
+            let err = nowhere.generate(&ref_schema(id), &make_base("x", id), &e, &none()).await.expect_err(says);
+            assert!(matches!(&err, ProviderError::InvalidRequest(said) if said == &format!("{id}: {says}")), "{err:?}");
+        }
     }
 
     /// F10: no arm serves an endpoint the catalog does not carry.

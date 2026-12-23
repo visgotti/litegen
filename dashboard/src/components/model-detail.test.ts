@@ -245,6 +245,11 @@ describe('segmentation and operation models', () => {
 
   it('summarises a structured param in words', () => {
     expect(describeSpec({ kind: 'region', input: 'box', min_window_px: 256 })).toBe('region: a box, in pixels of the input image · at least 256 px');
+    expect(describeSpec({ kind: 'source_video', formats: ['mp4', 'mov'], min_duration_s: 3, max_duration_s: 30.05 }))
+      .toBe('source_video: a mp4/mov, by generation id or URL · 3 to 30.05 s');
+    expect(describeSpec({ kind: 'source_video', formats: ['mp4'], max_duration_s: 15 })).toBe('source_video: a mp4, by generation id or URL · up to 15 s');
+    expect(describeSpec({ kind: 'source_video', formats: ['mp4'], min_duration_s: 4 })).toBe('source_video: a mp4, by generation id or URL · at least 4 s');
+    expect(describeSpec({ kind: 'source_model', formats: ['glb'] })).toBe('source_model: a glb, by generation id or URL');
     expect(describeSpec({ kind: 'animation_list', max_items: 5, presets: [{ id: 'mock:idle' }, { id: 'mock:walk' }] }))
       .toBe('animation_list: up to 5 clips · presets mock:idle, mock:walk');
     expect(describeSpec({ kind: 'source_model', formats: ['glb'] })).toBe('source_model: a glb, by generation id or URL');

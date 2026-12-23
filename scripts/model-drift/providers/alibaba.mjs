@@ -31,6 +31,11 @@ const MODELS = {
   'alibaba/vidu-image': 'vidu/vidu-image_reference2image',
   'alibaba/happywan': 'happywan',
   'alibaba/happywan-prime': 'happywan-prime',
+  // The same two models on a clip: `reference_task_type` says what for.
+  'alibaba/happywan-edit-video': 'happywan',
+  'alibaba/happywan-extend-video': 'happywan',
+  'alibaba/happywan-prime-edit-video': 'happywan-prime',
+  'alibaba/happywan-prime-extend-video': 'happywan-prime',
   'alibaba/wan3.0-video': 'wan3.0-video',
   'alibaba/wan3.0-video-prime': 'wan3.0-video-prime',
   'alibaba/happyhorse-1.1': ['happyhorse-1.1-t2v', 'happyhorse-1.1-i2v', 'happyhorse-1.1-r2v'],

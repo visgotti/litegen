@@ -3,13 +3,13 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::capabilities::{ModelSchema, ParamSpec};
+use crate::capabilities::{ModelSchema, ModelTask, ParamSpec};
 use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::providers::image::alibaba::{image_url, task_state, vendor_fields, ModelStudio, TaskState, GONE};
 use crate::providers::key_check::KeyCheck;
 use crate::providers::{
     build_cost_estimate, BaseGenerationRequest, CancelOutcome, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
+    VideoGenerationPollResult, VideoProvider, VideoSource,
 };
 use crate::types::*;
 
@@ -42,6 +42,8 @@ const OWNED: &[&str] =
 /// @see <https://www.alibabacloud.com/help/en/model-studio/vidu-image-to-video-api-reference> (2026-12-23)
 fn vendor_models(row: &str) -> [&str; 4] {
     match row.strip_prefix("alibaba/").unwrap_or(row) {
+        "happywan-edit-video" | "happywan-extend-video" => ["happywan"; 4],
+        "happywan-prime-edit-video" | "happywan-prime-extend-video" => ["happywan-prime"; 4],
         "happyhorse-1.1" => ["happyhorse-1.1-t2v", "happyhorse-1.1-i2v", "happyhorse-1.1-i2v", "happyhorse-1.1-r2v"],
         "wan2.7-video" => ["wan2.7-t2v-2026-06-12", "wan2.7-i2v-2026-04-25", "wan2.7-i2v-2026-04-25", "wan2.7-r2v-2026-06-12"],
         "pixverse-v6" => ["pixverse/pixverse-v6-t2v", "pixverse/pixverse-v6-it2v", "pixverse/pixverse-v6-kf2v", "pixverse/pixverse-v6-r2v"],
@@ -58,6 +60,10 @@ fn vendor_models(row: &str) -> [&str; 4] {
 fn is_happywan(row: &str) -> bool {
     row.starts_with("alibaba/happywan")
 }
+
+/// The largest clip HappyWan takes: "No more than 200 MB per file."
+/// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-23)
+const CLIP_BYTES: usize = 200_000_000;
 
 /// The `type` an image goes to `native` with, by litegen's role for it. A model
 /// of PixVerse's or Vidu's that takes images of one kind has one type for them;
@@ -138,7 +144,33 @@ impl AlibabaVideoProvider {
         Self { studio: ModelStudio::new(Duration::from_secs(120)) }
     }
 
-    fn body(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &VideoExtras, images: &[MaterializedRef]) -> Value {
+    /// The clip an operation works on, once it is one HappyWan takes: "mp4 and
+    /// mov", up to 200 MB. Only its bytes say so, so it is refused at submit,
+    /// before any call.
+    fn clip<'a>(model: &ModelSchema, extras: &'a VideoExtras) -> Result<&'a VideoSource, ProviderError> {
+        let refuse = |why: String| Err(ProviderError::InvalidRequest(format!("{}: {why}", model.id)));
+        let Some(source) = extras.source.as_ref() else { return refuse("needs a source_video to work on".into()) };
+        if !["video/mp4", "video/quicktime"].iter().any(|kind| source.content_type.starts_with(kind)) {
+            return refuse(format!("takes an MP4 or MOV source, not {}", source.content_type));
+        }
+        if source.bytes.len() > CLIP_BYTES {
+            return refuse(format!("takes a source of at most 200 MB; this one is {} MB", source.bytes.len().div_ceil(1_000_000)));
+        }
+        Ok(source)
+    }
+
+    /// The body of a task. `clip` is the address of the one an operation works
+    /// on: "Video 1" in the prompt.
+    ///
+    /// An edit is `reference_task_type: edit`: "`ratio` must be `adaptive`, and
+    /// `duration` must be `-1`", which makes it as long as the clip. An extension
+    /// is `extend`, where `duration` is the new segment's; "The prompt describes
+    /// the extension direction", so litegen says it first, in the words of
+    /// Alibaba's prompt guide.
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-23)
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-prompt-guide> (2026-12-23) — Verbatim:
+    ///   "Extend @Video1 forward", "Extend @Video1 backward"
+    fn body(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &VideoExtras, images: &[MaterializedRef], clip: Option<&str>) -> Value {
         let has = |role: &str| images.iter().any(|i| i.role == role);
         let framed = has("first_frame") || has("last_frame");
         let [text, first, both, references] = vendor_models(&model.id);
@@ -150,7 +182,10 @@ impl AlibabaVideoProvider {
         };
 
         let mut input = Map::new();
-        if !base.prompt.trim().is_empty() {
+        if model.task == ModelTask::Extend {
+            let direction = extras.direction.as_deref().or(model.string_default("direction")).unwrap_or("forward");
+            input.insert("prompt".into(), json!(format!("Extend @Video1 {direction}. {}", base.prompt)));
+        } else if !base.prompt.trim().is_empty() {
             input.insert("prompt".into(), json!(base.prompt));
         }
         if let Some(negative) = base.negative_prompt.as_deref() {
@@ -159,17 +194,17 @@ impl AlibabaVideoProvider {
         // In the request's order: a prompt calls the references "Image 1",
         // "Image 2" and so on by it, and PixVerse's `@image1`, `@image2`.
         let mut nth = 0;
-        let media: Vec<Value> = images
-            .iter()
-            .filter_map(|i| {
-                let mut item = json!({ "type": media_type(native, &i.role)?, "url": image_url(i) });
-                nth += usize::from(i.role == "reference");
-                if native.starts_with("pixverse/") && i.role == "reference" && says_image(&base.prompt, nth) {
-                    item["ref_name"] = json!(format!("image{nth}"));
-                }
-                Some(item)
-            })
-            .collect();
+        let pictures = images.iter().filter_map(|i| {
+            let mut item = json!({ "type": media_type(native, &i.role)?, "url": image_url(i) });
+            nth += usize::from(i.role == "reference");
+            if native.starts_with("pixverse/") && i.role == "reference" && says_image(&base.prompt, nth) {
+                item["ref_name"] = json!(format!("image{nth}"));
+            }
+            Some(item)
+        });
+        // Each kind is numbered on its own, so the clip's place among the
+        // pictures says nothing.
+        let media: Vec<Value> = clip.map(|url| json!({ "type": "reference_video", "url": url })).into_iter().chain(pictures).collect();
         if !media.is_empty() {
             input.insert("media".into(), json!(media));
         }
@@ -200,10 +235,22 @@ impl AlibabaVideoProvider {
         if native.ends_with("-kf2v") || native.ends_with("-r2v") {
             parameters.remove("shot_type");
         }
-        // "`reference`: A reference-to-video task." Left at `auto`, HappyWan
-        // decides for itself what the images are for.
-        if is_happywan(&model.id) && has("reference") {
-            parameters.insert("reference_task_type".into(), json!("reference"));
+        // Left at `auto`, HappyWan decides for itself what the clip and the
+        // images are for. "`reference`: A reference-to-video task."
+        let task = match model.task {
+            ModelTask::VideoEdit => Some("edit"),
+            ModelTask::Extend => Some("extend"),
+            _ if is_happywan(&model.id) && has("reference") => Some("reference"),
+            _ => None,
+        };
+        if let Some(task) = task {
+            parameters.insert("reference_task_type".into(), json!(task));
+        }
+        if clip.is_some() {
+            parameters.insert("ratio".into(), json!("adaptive"));
+        }
+        if model.task == ModelTask::VideoEdit {
+            parameters.insert("duration".into(), json!(-1));
         }
         json!({ "model": self.studio.wire_model(&model.id, native), "input": input, "parameters": parameters })
     }
@@ -293,7 +340,13 @@ impl VideoProvider for AlibabaVideoProvider {
         if is_happywan(&model.id) {
             self.studio.needs_workspace("HappyWan")?;
         }
-        let provider_job_id = self.studio.submit(VIDEO_TASK, &self.body(model, base, extras, &materialized.refs)).await?;
+        let provider_job_id = if model.task == ModelTask::Generate {
+            self.studio.submit(VIDEO_TASK, &self.body(model, base, extras, &materialized.refs, None)).await?
+        } else {
+            let clip = Self::clip(model, extras)?;
+            let native = self.studio.wire_model(&model.id, vendor_models(&model.id)[0]);
+            self.studio.submit_on_clip(VIDEO_TASK, native, clip, |address| self.body(model, base, extras, &materialized.refs, Some(address))).await?
+        };
         Ok(VideoGenerationHandle { provider_job_id, provider: "alibaba".to_string(), model: model.id.clone() })
     }
 
@@ -473,6 +526,154 @@ mod tests {
         assert_eq!(references["parameters"]["reference_task_type"], "reference");
     }
 
+    /// A clip of `bytes`, typed.
+    fn clip(bytes: &[u8], content_type: &str) -> VideoSource {
+        VideoSource {
+            bytes: bytes.to_vec().into(), content_type: content_type.into(), duration_s: 5.0, fps: Some(24.0), width: Some(1280), height: Some(720), vendor_job_id: None,
+        }
+    }
+
+    /// Alibaba, answering the upload form its page shows, storing at its own
+    /// address, and taking the task.
+    async fn storing() -> MockServer {
+        let server = accepting().await;
+        Mock::given(method("GET"))
+            .and(path("/uploads"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r", "data": {
+                "policy": "eyJl", "signature": "sig-secret", "upload_dir": "dashscope-instant/acct/2026-12-23/d1", "upload_host": format!("{}/storage", server.uri()),
+                "expire_in_seconds": 300, "max_file_size_mb": 100, "capacity_limit_mb": 999999999, "oss_access_key_id": "LTA1",
+                "x_oss_object_acl": "private", "x_oss_forbid_overwrite": "true",
+            } })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST")).and(path("/storage")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+        server
+    }
+
+    /// HappyWan takes a clip by its address alone, so litegen stores it with
+    /// Alibaba first, for the one model and under the same key, and names it in
+    /// the task: an edit as long as the clip, or an extension whose direction
+    /// the prompt says first.
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/get-temporary-file-url> (2026-12-23)
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-23)
+    #[tokio::test]
+    async fn happywan_edits_or_extends_a_clip_it_stored_first() {
+        for (id, native, asked, prompt, media, parameters) in [
+            (
+                "alibaba/happywan-edit-video",
+                "happywan",
+                (None, None, Some(false), None),
+                "make it night",
+                json!([{ "type": "reference_image", "url": "https://cdn/0.png" }]),
+                json!({ "reference_task_type": "edit", "resolution": "1080P", "ratio": "adaptive", "duration": -1, "audio": false, "watermark": false }),
+            ),
+            (
+                "alibaba/happywan-prime-edit-video",
+                "happywan-prime",
+                (Some("4K"), None, None, Some(json!({ "dynamic_range": "hdr", "duration": 45, "ratio": "16:9", "reference_task_type": "reference" }))),
+                "make it night",
+                json!([]),
+                json!({ "reference_task_type": "edit", "resolution": "4K", "ratio": "adaptive", "duration": -1, "dynamic_range": "hdr", "watermark": false }),
+            ),
+            (
+                "alibaba/happywan-extend-video",
+                "happywan",
+                (Some("480P"), None, None, None),
+                "Extend @Video1 forward. make it night",
+                json!([]),
+                json!({ "reference_task_type": "extend", "resolution": "480P", "ratio": "adaptive", "duration": 5, "watermark": false }),
+            ),
+            (
+                "alibaba/happywan-prime-extend-video",
+                "happywan-prime",
+                (None, Some("backward"), None, None),
+                "Extend @Video1 backward. make it night",
+                json!([]),
+                json!({ "reference_task_type": "extend", "resolution": "1080P", "ratio": "adaptive", "duration": 5, "dynamic_range": "sdr", "watermark": false }),
+            ),
+        ] {
+            let server = storing().await;
+            let model = row(id);
+            let mut extras = extras(&model);
+            extras.source = Some(clip(b"MOV", "video/quicktime"));
+            (extras.resolution, extras.direction, extras.audio, extras.extra) = (asked.0.map(String::from), asked.1.map(String::from), asked.2, asked.3);
+            // Two keys: whichever stored the clip must be the one that names it.
+            let config = ProviderInstanceConfig { api_base: Some(server.uri()), ..Default::default() };
+            let mut p = configured(config, json!({ "api_keys": [{ "key": "sk-a" }, { "key": "sk-b" }] }));
+            p.studio.public_uploads_only = false;
+            p.studio.uploads = reqwest::Client::new();
+            let refs: &[&str] = if media == json!([]) { &[] } else { &["reference"] };
+            let handle = p.generate(&model, &base(id, "make it night"), &extras, &images(refs)).await.expect(id);
+            assert_eq!((handle.provider_job_id.as_str(), handle.model.as_str()), ("t-1", id));
+
+            let requests = sent(&server).await;
+            let [form, stored, task] = &requests[..] else { panic!("{id}: {} calls", requests.len()) };
+            assert_eq!((form.url.path(), form.url.query()), ("/uploads", Some(format!("action=getPolicy&model={native}").as_str())));
+            assert_eq!(form.headers["authorization"], task.headers["authorization"], "one key does both");
+            assert!(!stored.headers.contains_key("authorization"), "storage is not the API: no key");
+            let sent_form = String::from_utf8_lossy(&stored.body);
+            let key = sent_form.split("name=\"key\"\r\n\r\n").nth(1).and_then(|rest| rest.split("\r\n").next()).expect("a key").to_string();
+            assert!(key.starts_with("dashscope-instant/acct/2026-12-23/d1/") && key.ends_with(".mov"), "{key}");
+            for (name, value) in [
+                ("OSSAccessKeyId", "LTA1"), ("Signature", "sig-secret"), ("policy", "eyJl"), ("x-oss-object-acl", "private"),
+                ("x-oss-forbid-overwrite", "true"), ("success_action_status", "200"),
+            ] {
+                assert!(sent_form.contains(&format!("name=\"{name}\"\r\n\r\n{value}\r\n")), "{name}: {sent_form}");
+            }
+            assert!(sent_form.split("; name=\"file\"").nth(1).is_some_and(|file| file.contains("MOV") && !file.contains("; name=")), "the file goes last: {sent_form}");
+
+            assert_eq!((&task.headers["x-dashscope-async"], &task.headers["x-dashscope-ossresourceresolve"]), (&"enable".parse().unwrap(), &"enable".parse().unwrap()));
+            let mut all = vec![json!({ "type": "reference_video", "url": format!("oss://{key}") })];
+            all.extend(media.as_array().unwrap().clone());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&task.body).unwrap(),
+                json!({ "model": native, "input": { "prompt": prompt, "media": all }, "parameters": parameters }),
+                "{id}"
+            );
+        }
+    }
+
+    /// What can't be stored is refused or failed in words that name no part of
+    /// the upload form, and no task is queued for it.
+    #[tokio::test]
+    async fn a_clip_alibaba_cant_store_queues_nothing() {
+        let id = "alibaba/happywan-edit-video";
+        let model = row(id);
+        let ask = |p: AlibabaVideoProvider, source: Option<VideoSource>| {
+            let model = model.clone();
+            async move {
+                let extras = VideoExtras { source, ..extras(&model) };
+                p.generate(&model, &base(id, "x"), &extras, &images(&[])).await.unwrap_err()
+            }
+        };
+        let mp4 = || Some(clip(b"MP4", "video/mp4"));
+        for (source, says) in [
+            (None, "needs a source_video to work on"),
+            (Some(clip(b"GIF8", "image/gif")), "takes an MP4 or MOV source, not image/gif"),
+            (Some(clip(&vec![0; CLIP_BYTES + 1], "video/mp4")), "takes a source of at most 200 MB; this one is 201 MB"),
+        ] {
+            let err = ask(make_provider("http://127.0.0.1:9"), source).await;
+            assert!(matches!(&err, ProviderError::InvalidRequest(why) if why == &format!("{id}: {says}")), "{err:?}");
+        }
+        // A region that stores nothing, before any call.
+        let tokyo = configured(Default::default(), json!({ "api_key": "sk-1", "workspace_id": "llm-1", "region": "ap-northeast-1" }));
+        let err = ask(tokyo, mp4()).await;
+        assert!(matches!(&err, ProviderError::InvalidRequest(why) if why.contains("ap-southeast-1 and cn-beijing only, not ap-northeast-1")), "{err:?}");
+
+        // An address that isn't public is sent nothing, and the form stays secret.
+        let server = storing().await;
+        let err = ask(make_provider(&server.uri()), mp4()).await;
+        assert!(matches!(&err, ProviderError::RequestFailed { message, retryable: false, .. } if message.contains("not a public one")), "{err:?}");
+        assert!(!format!("{err:?}").contains("sig-secret"), "{err:?}");
+        assert_eq!(sent(&server).await.iter().map(|r| r.url.path().to_string()).collect::<Vec<_>>(), ["/uploads"]);
+
+        // Larger than this key's form allows.
+        let server = storing().await;
+        let err = ask(make_provider(&server.uri()), Some(clip(&vec![0; 100_000_001], "video/mp4"))).await;
+        assert!(matches!(&err, ProviderError::RequestFailed { message, .. } if message.contains("at most 100 MB for a request; this one is 101 MB")), "{err:?}");
+        assert_eq!(sent(&server).await.len(), 1, "only the form was asked for");
+    }
+
     /// HappyWan runs on a workspace's own host and nowhere else, so a key with
     /// no workspace is told what to name, and nothing is sent.
     /// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-23)
@@ -650,7 +851,8 @@ mod tests {
     }
 
     /// Every video row reaches a model of its own for each thing it says it
-    /// makes, and no two rows share one.
+    /// makes, and no two rows share one, but for a clip's rows, which run the
+    /// model they are named after.
     #[test]
     fn every_video_row_sends_its_own_ids() {
         let reg = catalog();
@@ -659,6 +861,10 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for m in rows {
             let ids: std::collections::BTreeSet<&str> = vendor_models(&m.id).into_iter().collect();
+            if m.task != ModelTask::Generate {
+                assert!(ids.iter().all(|id| m.id.starts_with(&format!("alibaba/{id}-"))), "{}: {ids:?}", m.id);
+                continue;
+            }
             for id in ids {
                 assert!(!id.is_empty() && !id.starts_with("alibaba/") && seen.insert(id.to_string()), "{}: {id}", m.id);
             }

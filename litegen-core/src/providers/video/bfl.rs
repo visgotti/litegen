@@ -26,6 +26,11 @@ enum Endpoint {
     /// The same path, continuing a clip (litegen's `extend`): `mode: "v2v"`
     /// with `start_video`.
     Flux3Extend,
+    /// `POST /v1/flux-tools/video-edit-v1`: a `video`, a `prompt` and nothing
+    /// that would change the clip's length or shape, which "come from the
+    /// source".
+    /// @see <https://docs.bfl.ml/flux_tools/flux_video_edit.md> (2026-12-23)
+    VideoEdit,
 }
 
 impl Endpoint {
@@ -35,6 +40,7 @@ impl Endpoint {
             "flux-3.1-video" => Some((Self::Flux31, "flux-3.1-video")),
             "flux-3-video" => Some((Self::Flux3, "flux-3-video")),
             "flux-3-extend-video" => Some((Self::Flux3Extend, "flux-3-video")),
+            "flux-3-edit-video" => Some((Self::VideoEdit, "flux-tools/video-edit-v1")),
             _ => None,
         }
     }
@@ -47,6 +53,7 @@ impl Endpoint {
             "prompt" | "duration" | "resolution" | "aspect_ratio" => true,
             "start_frame" | "references" => self == Self::Flux31,
             "mode" | "keyframes" | "start_video" | "draft_cache" | "generate_audio" => self != Self::Flux31,
+            "video" => self == Self::VideoEdit,
             _ => false,
         }
     }
@@ -170,7 +177,7 @@ impl BflVideoProvider {
         Ok(Media::Pinned(at))
     }
 
-    /// The clip an `extend` model continues, as the data URI BFL's own example
+    /// The clip an operation works on, as the data URI BFL's own example
     /// sends: a clip litegen stores isn't reachable from BFL in every
     /// deployment. What BFL wouldn't take is refused here, before any call:
     /// only the bytes say what it is.
@@ -179,10 +186,10 @@ impl BflVideoProvider {
         use base64::Engine;
         let refuse = |why: String| Err(ProviderError::InvalidRequest(format!("{model}: {why}")));
         let Some(source) = extras.source.as_ref() else {
-            return refuse("needs a source_video to continue".into());
+            return refuse("needs a source_video to work on".into());
         };
         if !source.content_type.starts_with("video/mp4") {
-            return refuse(format!("BFL continues an MP4, not {}", source.content_type));
+            return refuse(format!("BFL takes an MP4, not {}", source.content_type));
         }
         if source.bytes.len() > SOURCE_BYTES {
             let mb = source.bytes.len().div_ceil(1_000_000);
@@ -206,7 +213,7 @@ impl BflVideoProvider {
         let of = |role: &str| refs.iter().filter(|r| r.role == role).find_map(Self::image);
         // "Each `/v1/flux-3-video` request names a `mode`." FLUX 3.1's is a speed.
         let mode = match (endpoint, media) {
-            (Endpoint::Flux31, _) => None,
+            (Endpoint::Flux31 | Endpoint::VideoEdit, _) => None,
             (Endpoint::Flux3Extend, _) => Some("v2v"),
             (Endpoint::Flux3, Media::None) => Some("t2v"),
             (Endpoint::Flux3, _) => Some("i2v"),
@@ -284,15 +291,19 @@ impl VideoProvider for BflVideoProvider {
         let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
         let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
         let media = Self::route(&model.id, endpoint, extras, &roles, &times)?;
-        let source = if endpoint == Endpoint::Flux3Extend { Some(Self::source_uri(&model.id, extras)?) } else { None };
+        let source = match endpoint {
+            Endpoint::Flux3Extend => Some(("start_video", Self::source_uri(&model.id, extras)?)),
+            Endpoint::VideoEdit => Some(("video", Self::source_uri(&model.id, extras)?)),
+            Endpoint::Flux31 | Endpoint::Flux3 => None,
+        };
         let url = format!("{}/v1/{}", self.api_base(), crate::providers::wire_model(self.config.as_ref(), &model.id, native));
 
         let mut body = json!({ "prompt": base.prompt });
         // The length and the resolution are always named, the row's defaults
         // when the caller names none: the clip is the one that was priced, not
-        // the length BFL's `auto` would pick.
-        if extras.duration_seconds > 0.0 {
-            // Whole seconds: both rows' duration is `kind: int`.
+        // the length BFL's `auto` would pick. An edit has neither.
+        if model.params.contains_key("duration_seconds") {
+            // Whole seconds: every row's duration is `kind: int`.
             body["duration"] = json!(extras.duration_seconds as u64);
         }
         if let Some(resolution) = extras.resolution.as_deref().or_else(|| model.string_default("resolution")) {
@@ -302,12 +313,13 @@ impl VideoProvider for BflVideoProvider {
             body["aspect_ratio"] = json!(ratio);
         }
         Self::write_media(&mut body, endpoint, &media, &materialized.refs);
-        if let Some(clip) = source {
-            body["start_video"] = json!(clip);
+        if let Some((field, clip)) = source {
+            body[field] = json!(clip);
         }
         match endpoint {
             // Priced by its mode, so named too; the caller's own replaces it.
             Endpoint::Flux31 => body["mode"] = json!("quality"),
+            Endpoint::VideoEdit => {}
             // PixelGenie L10: audio on or off. FLUX 3.1 has no switch: "every
             // video renders with synchronized audio".
             Endpoint::Flux3 | Endpoint::Flux3Extend => {
@@ -655,7 +667,7 @@ mod tests {
     const EXTEND: &str = "bfl/flux-3-extend-video";
 
     fn clip(bytes: Vec<u8>, content_type: &str) -> crate::providers::VideoSource {
-        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, fps: Some(24.0), vendor_job_id: None }
+        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, width: Some(1280), height: Some(720), fps: Some(24.0), vendor_job_id: None }
     }
 
     /// Video continuation is the same endpoint in `mode: "v2v"`: `start_video`
@@ -693,6 +705,32 @@ mod tests {
         );
     }
 
+    /// FLUX Video Edit takes the clip, the prompt and `safety_tolerance`:
+    /// "Nothing else is accepted: `mode`, `version`, `seed`, `duration`,
+    /// `resolution`, `aspect_ratio` and `generate_audio` return HTTP 422."
+    /// @see <https://docs.bfl.ml/flux_tools/flux_video_edit.md> (2026-12-23)
+    #[tokio::test]
+    async fn flux_video_edit_is_sent_the_clip_and_the_prompt_alone() {
+        const EDIT: &str = "bfl/flux-3-edit-video";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/flux-tools/video-edit-v1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "j1" })))
+            .mount(&server)
+            .await;
+        let mut extras = make_extras(6.0);
+        extras.source = Some(clip(b"MP4".to_vec(), "video/mp4"));
+        extras.extra = Some(json!({ "safety_tolerance": 1, "video": "https://elsewhere.example/x.mp4" }));
+        let provider = make_provider(&server.uri());
+        let handle = provider.generate(&ref_schema(EDIT), &make_base(EDIT, &[]), &extras, &materialized(&[])).await.expect("edit");
+        assert_eq!((handle.provider.as_str(), handle.model.as_str()), ("bfl", EDIT));
+        let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+        assert_eq!(body, json!({ "prompt": "x", "video": "data:video/mp4;base64,TVA0", "safety_tolerance": 1 }));
+        extras.source = None;
+        let err = provider.generate(&ref_schema(EDIT), &make_base(EDIT, &[]), &extras, &materialized(&[])).await.unwrap_err();
+        assert!(matches!(&err, ProviderError::InvalidRequest(why) if why == "bfl/flux-3-edit-video: needs a source_video to work on"), "{err:?}");
+    }
+
     /// "mp4 as a public URL or base64, ≤ 50 MB, ≤ 15s": a source of another
     /// kind, a larger one, or none is refused before any call (the core holds
     /// a longer one to the row's `max_duration_s`), and a draft above hd at the
@@ -703,9 +741,9 @@ mod tests {
         let server = MockServer::start().await;
         let provider = make_provider(&server.uri());
         for (source, words) in [
-            (Some(clip(b"WEBM".to_vec(), "video/webm")), "bfl/flux-3-extend-video: BFL continues an MP4, not video/webm"),
+            (Some(clip(b"WEBM".to_vec(), "video/webm")), "bfl/flux-3-extend-video: BFL takes an MP4, not video/webm"),
             (Some(clip(vec![0; 50_000_001], "video/mp4")), "bfl/flux-3-extend-video: BFL takes a source of at most 50 MB; this one is 51 MB"),
-            (None, "bfl/flux-3-extend-video: needs a source_video to continue"),
+            (None, "bfl/flux-3-extend-video: needs a source_video to work on"),
         ] {
             let mut extras = make_extras(5.0);
             extras.source = source;

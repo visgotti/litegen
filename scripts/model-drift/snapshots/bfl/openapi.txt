@@ -2730,5 +2730,42 @@
       }
     },
     "type": "object"
+  },
+  "POST /v1/flux-tools/video-edit-v1 (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "prompt": {
+        "maxLength": 4096,
+        "minLength": 1,
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": 2,
+        "maximum": 6,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "user": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "video": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "video",
+      "prompt"
+    ],
+    "type": "object"
   }
 }

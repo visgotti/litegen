@@ -7,12 +7,8 @@ models:
   # xAI has no seed and no negative prompt, and states no longest prompt.
   #
   # Not carried: `grok-imagine-image-quality` and `grok-imagine-image-pro`, which
-  # "are now served by `grok-imagine-image-2.0-low`"; and Grok Imagine Video
-  # 1.0's edits (POST /videos/edits) and extensions (POST /videos/extensions),
-  # priced by the clip they are given ("Video per second $0.01", on top of the
-  # output's own seconds), which a quote can't say.
+  # "are now served by `grok-imagine-image-2.0-low`".
   # @see https://docs.grok.com/developers/release-notes.md (2026-12-23)
-  # @see https://docs.grok.com/developers/models/grok-imagine-video (2026-12-23)
 
   # ─── Image ────────────────────────────────────────────────────────────────
   # Grok Imagine Image 2.0: POST /images/generations, or POST /images/edits when
@@ -300,8 +296,7 @@ models:
     tags: [text-to-video, image-to-video, fast]
 
   # Grok Imagine Video 1.0: up to 720p, from text, a first frame or up to 7
-  # reference images. It alone edits and extends a clip, which litegen doesn't
-  # carry (see the top of this file).
+  # reference images. It alone edits and extends a clip: the two rows below.
   # @see https://docs.grok.com/developers/model-capabilities/video/overview.md (2026-12-23)
   - id: xai/grok-imagine-video
     provider: xai
@@ -358,3 +353,86 @@ models:
       # As on Video 1.5.
       user: { kind: string }
     tags: [text-to-video, image-to-video, reference-to-video]
+
+  # The same model on a clip, at an endpoint of its own: POST /videos/edits. "Same
+  # duration, aspect ratio, and resolution as the source, capped at 720p", so
+  # there is none to ask for. The adapter sends the clip inline.
+  # @see https://docs.grok.com/developers/model-capabilities/video/editing.md (2026-12-23)
+  # @see https://docs.grok.com/openapi.json (2026-12-23) — EditVideoRequest
+  - id: xai/grok-imagine-edit-video
+    provider: xai
+    media_type: video
+    task: video_edit
+    display_name: Grok Imagine Edit Video
+    description: xAI's Grok Imagine changes what a prompt names in a clip of up to 8.7 s and keeps the rest, at the clip's own size up to 720p.
+    docs_url: https://docs.grok.com/developers/model-capabilities/video/editing
+    # Per second of video made, "480p $0.05 720p $0.07", and per second given,
+    # "Video per second $0.01". Both are as long as the source. xAI doesn't say how
+    # it prices a size between the two, so any source of more pixels than 854×480
+    # is priced at 720p. A 5 s source at 480p is 5 × ($0.05 + $0.01) = $0.30.
+    # @see https://docs.grok.com/developers/models/grok-imagine-video (2026-12-23)
+    pricing:
+      base_cost_usd: 0.30
+      variable_pricing:
+        - { per_second_usd: 0.05 }
+        - { when: { source_megapixels: { gt: 0.42 } }, per_second_usd: 0.07 }
+        - { add_per_item_usd: 0.01, per_item: source_seconds }
+    capabilities: {}
+    prompt: { required: true }
+    params:
+      # "`.mp4` with a supported codec such as H.264, H.265, or AV1", "Up to 8.7
+      # seconds". xAI states no largest file: 50 MB is litegen's own limit.
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        max_duration_s: 8.7
+        label: Source clip
+        description: "The MP4 to edit, up to 8.7 s and 50 MB."
+    extra_allowlist: [user]
+    extra_params:
+      # As on Video 1.5.
+      user: { kind: string }
+    tags: [video-edit]
+
+  # And its extension: POST /videos/extensions. "The `duration` parameter controls
+  # the length of the extended portion only", and "the returned video will be 15
+  # seconds long (10s original + 5s extension)".
+  # @see https://docs.grok.com/developers/model-capabilities/video/extension.md (2026-12-23)
+  # @see https://docs.grok.com/openapi.json (2026-12-23) — ExtendVideoRequest
+  - id: xai/grok-imagine-extend-video
+    provider: xai
+    media_type: video
+    task: extend
+    display_name: Grok Imagine Extend Video
+    description: xAI's Grok Imagine continues a clip of 2 to 15 s with 2 to 10 s of new footage, at the clip's own size up to 720p.
+    docs_url: https://docs.grok.com/developers/model-capabilities/video/extension
+    # As the edit: the seconds made at the source's size, and the source's own at
+    # $0.01. "You are charged for each second of video generated", which is the new
+    # part: of the same endpoint, fal says "a 6-second 480p video from a 6-second
+    # input costs $0.36". It may change: "Video Extension API pricing is currently
+    # offered at a promotional rate". What each job was charged is on its row, as
+    # `xai_usage`. 6 s more of a 5 s source at 480p is 6 × $0.05 + 5 × $0.01 =
+    # $0.35.
+    # @see https://docs.grok.com/developers/models/grok-imagine-video (2026-12-23)
+    # @see https://fal.ai/models/xai/grok-imagine-video/extend-video/llms.txt (2026-12-23)
+    pricing:
+      base_cost_usd: 0.35
+      variable_pricing:
+        - { per_second_usd: 0.05 }
+        - { when: { source_megapixels: { gt: 0.42 } }, per_second_usd: 0.07 }
+        - { add_per_item_usd: 0.01, per_item: source_seconds }
+    capabilities: {}
+    prompt: { required: true }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4]
+        min_duration_s: 2
+        max_duration_s: 15
+        extend_output: full
+        label: Source clip
+        description: "The MP4 to continue, 2 to 15 s and up to 50 MB."
+      direction: { kind: string, enum_values: [forward], default: forward, label: Direction, description: Continues from the end of the source. }
+      duration_seconds: { kind: int, min: 2, max: 10, default: 6, label: Added (s), description: The length of the new footage. }
+    extra_allowlist: []
+    tags: [extend]

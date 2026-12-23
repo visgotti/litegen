@@ -1,0 +1,456 @@
+## alibaba/happy-horse/video-edit — active video-to-video (spec written for fal-ai/happy-horse/video-edit)
+{
+  "POST /fal-ai/happy-horse/video-edit (application/json)": {
+    "properties": {
+      "audio_setting": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "origin"
+        ],
+        "type": "string"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_image_urls": {
+        "anyOf": [
+          {
+            "items": {
+              "_fal_ui_field": "image",
+              "type": "string",
+              "ui": {
+                "field": "image"
+              }
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "video_url",
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## alibaba/happy-wan/extend-video — active video-to-video (spec written for fal-ai/happy-wan/extend-video)
+{
+  "POST /fal-ai/happy-wan/extend-video (application/json)": {
+    "properties": {
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 45,
+            "minimum": 2,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 5
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 25000,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "reference_video_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 9,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## alibaba/happy-wan/prime/edit-video — active video-to-video (spec written for fal-ai/happy-wan/prime/edit-video)
+{
+  "POST /fal-ai/happy-wan/prime/edit-video (application/json)": {
+    "properties": {
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "hdr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 25000,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "reference_audio_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 10,
+        "type": "array"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 50,
+        "type": "array"
+      },
+      "reference_video_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 9,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## alibaba/happy-wan/prime/extend-video — active video-to-video (spec written for fal-ai/happy-wan/prime/extend-video)
+{
+  "POST /fal-ai/happy-wan/prime/extend-video (application/json)": {
+    "properties": {
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 45,
+            "minimum": 2,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 5
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "hdr": {
+        "default": false,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 25000,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "reference_video_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 9,
+        "type": "array"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## meta/muse-video-2/continue-video — active video-to-video (spec written for fal-ai/marble-dune/continue-video)
+{
+  "POST /fal-ai/marble-dune/continue-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1",
+              "4:3",
+              "3:4",
+              "21:9"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 30,
+        "minimum": 4,
+        "type": "integer"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_audio_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "type": "array"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 20,
+        "type": "array"
+      },
+      "resolution": {
+        "const": "720p",
+        "default": "720p",
+        "enum": [
+          "720p"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## meta/muse-video-2/video-to-video — active video-to-video (spec written for fal-ai/marble-dune/video-to-video)
+{
+  "POST /fal-ai/marble-dune/video-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1",
+              "4:3",
+              "3:4",
+              "21:9"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "maximum": 30,
+        "minimum": 4,
+        "type": "integer"
+      },
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "reference_audio_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "type": "array"
+      },
+      "reference_image_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 20,
+        "type": "array"
+      },
+      "resolution": {
+        "const": "720p",
+        "default": "720p",
+        "enum": [
+          "720p"
+        ],
+        "type": "string"
+      },
+      "video_urls": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "minItems": 1,
+        "type": "array"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_urls"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/edit-video — active video-to-video (spec written for fal-ai/xai/edit-video)
+{
+  "POST /fal-ai/xai/edit-video (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "480p",
+          "720p"
+        ],
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/extend-video — active video-to-video (spec written for fal-ai/xai/extend-video)
+{
+  "POST /fal-ai/xai/extend-video (application/json)": {
+    "properties": {
+      "duration": {
+        "default": 6,
+        "maximum": 10,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}

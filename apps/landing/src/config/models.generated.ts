@@ -114,7 +114,7 @@ export type PriceCondition =
 /** A rule's one effect: a price or a rate replaces the price so far; the rest adjust it. */
 export type PriceEffect =
   | { kind: 'usd' | 'perSecond' | 'perMegapixel' | 'multiply' | 'multiplyPerMegapixelAbove' | 'addUsd'; value: number }
-  | { kind: 'perItem'; value: number; list: string };
+  | { kind: 'perItem' | 'addPerItem'; value: number; list: string };
 
 export interface PriceRuleEntry {
   /** Every condition must hold; none means the rule always applies. */
@@ -447,6 +447,269 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference"
   },
   {
+    "id": "alibaba/happywan-edit-video",
+    "provider": "alibaba",
+    "displayName": "HappyWan Edit Video",
+    "description": "Alibaba's HappyWan edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480P to 1080P, with optional sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 50,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to edit: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "720P",
+          "1080P"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference"
+  },
+  {
+    "id": "alibaba/happywan-extend-video",
+    "provider": "alibaba",
+    "displayName": "HappyWan Extend Video",
+    "description": "Alibaba's HappyWan continues a clip of 2 to 45 s, or leads up to it, with 2 to 45 s of new footage, 480P to 1080P, with optional sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 24950
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to extend: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward",
+          "backward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source, or leads up to its start."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "720P",
+          "1080P"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.05,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.1,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.2,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference"
+  },
+  {
     "id": "alibaba/happywan-prime",
     "provider": "alibaba",
     "displayName": "HappyWan Prime",
@@ -607,6 +870,349 @@ export const MODELS: ModelEntry[] = [
       "text-to-video",
       "image-to-video",
       "reference-to-video",
+      "fast"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference"
+  },
+  {
+    "id": "alibaba/happywan-prime-edit-video",
+    "provider": "alibaba",
+    "displayName": "HappyWan Prime Edit Video",
+    "description": "Alibaba's HappyWan Prime, the fast HappyWan, edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480P to 4K, with HDR at 4K and optional sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 50,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to edit: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "720P",
+          "1080P",
+          "4K"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.24,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.448
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1088
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.224
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.82
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.dynamic_range",
+              "is": "eq",
+              "value": "hdr"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.9
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "fast"
+    ],
+    "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference"
+  },
+  {
+    "id": "alibaba/happywan-prime-extend-video",
+    "provider": "alibaba",
+    "displayName": "HappyWan Prime Extend Video",
+    "description": "Alibaba's HappyWan Prime, the fast HappyWan, continues a clip of 2 to 45 s, or leads up to it, with 2 to 45 s of new footage, 480P to 4K, with HDR at 4K and optional sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 24950
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to extend: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward",
+          "backward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source, or leads up to its start."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480P",
+          "720P",
+          "1080P",
+          "4K"
+        ],
+        "default": "1080P"
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.24,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.068
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.51
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            },
+            {
+              "fact": "extra.dynamic_range",
+              "is": "eq",
+              "value": "hdr"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.59
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480P"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0408,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720P"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.084,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080P"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.168,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.31,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend",
       "fast"
     ],
     "referenceUrl": "https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference"
@@ -4043,6 +4649,63 @@ export const MODELS: ModelEntry[] = [
       "image-to-image"
     ],
     "referenceUrl": "https://docs.bfl.ml/api-reference/models/generate-or-edit-an-image-with-flux2-%5Bpro%5D"
+  },
+  {
+    "id": "bfl/flux-3-edit-video",
+    "provider": "bfl",
+    "displayName": "FLUX Video Edit",
+    "description": "Black Forest Labs' FLUX Video Edit changes what a prompt names in a clip of up to 15 s and keeps the rest as shot, at up to 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 4096
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, 0.71 to 15 s and up to 50 MB, at least 160 pixels a side."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.15,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "fast"
+    ],
+    "referenceUrl": "https://docs.bfl.ml/api-reference/tools/video-edit"
   },
   {
     "id": "bfl/flux-3-extend-video",
@@ -8193,6 +8856,62 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/birefnet/v2/api"
   },
   {
+    "id": "fal/bria-erase-video",
+    "provider": "fal",
+    "displayName": "Bria Erase Video (fal)",
+    "description": "Bria on fal erases the object a prompt names from a clip of up to 5 s and fills in what was behind it.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to erase from: MP4 or MOV, up to 5 s and 50 MB."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.7,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "erase"
+    ],
+    "referenceUrl": "https://fal.ai/models/bria/video/erase/prompt/api"
+  },
+  {
     "id": "fal/bria-eraser",
     "provider": "fal",
     "displayName": "Bria Eraser (Fal)",
@@ -11270,6 +11989,62 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/flux-2/turbo/api"
   },
   {
+    "id": "fal/flux-3-edit-video",
+    "provider": "fal",
+    "displayName": "FLUX 3 Edit Video (fal)",
+    "description": "FLUX 3 on fal changes what a prompt names in a clip of up to 15 s and keeps its motion, timing and framing, at 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 4096
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, under 50 MB and under 15 seconds."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.15,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit"
+    ],
+    "referenceUrl": "https://fal.ai/models/blackforestlabs/flux-3/edit-video/api"
+  },
+  {
     "id": "fal/flux-3-extend-video",
     "provider": "fal",
     "displayName": "FLUX 3 Extend Video (fal)",
@@ -14034,6 +14809,113 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/google/gemini-omni-flash/v1.1/text-to-video/api"
   },
   {
+    "id": "fal/gemini-omni-flash-1.1-edit-video",
+    "provider": "fal",
+    "displayName": "Gemini Omni Flash 1.1 Edit Video (fal)",
+    "description": "Google Gemini Omni Flash 1.1 on fal edits a clip of up to 15 s from a simple instruction, 360p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, up to 15 s and 50 MB."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.5,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.03
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.15
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.3
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/gemini-omni-flash/v1.1/edit/api"
+  },
+  {
     "id": "fal/gemini-omni-flash-1.2",
     "provider": "fal",
     "displayName": "Gemini Omni Flash 1.2 (fal)",
@@ -14160,6 +15042,121 @@ export const MODELS: ModelEntry[] = [
       "fast"
     ],
     "referenceUrl": "https://fal.ai/models/google/gemini-omni-flash/v1.2/text-to-video/api"
+  },
+  {
+    "id": "fal/gemini-omni-flash-1.2-edit-video",
+    "provider": "fal",
+    "displayName": "Gemini Omni Flash 1.2 Edit Video (fal)",
+    "description": "Google Gemini Omni Flash 1.2 on fal edits a clip of up to 15 s from a simple instruction, 360p to 4K.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 20000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, up to 15 s and 50 MB."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "360p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "720p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4115,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0819
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "360p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.0273
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1229
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2457
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0004,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/google/gemini-omni-flash/v1.2/edit/api"
   },
   {
     "id": "fal/gemini-omni-flash-1.2-extend-video",
@@ -17732,6 +18729,188 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/openai/gpt-image-2.6/sunburst/text-to-image/api"
   },
   {
+    "id": "fal/grok-imagine-edit-video",
+    "provider": "fal",
+    "displayName": "Grok Imagine Edit Video (fal)",
+    "description": "xAI's Grok Imagine on fal edits a clip of up to 8 s from a prompt, at 480p or 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 4096
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, up to 8 s and 50 MB. fal shrinks it to 480p first."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "default": "480p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.01,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit"
+    ],
+    "referenceUrl": "https://fal.ai/models/xai/grok-imagine-video/edit-video/api"
+  },
+  {
+    "id": "fal/grok-imagine-extend-video",
+    "provider": "fal",
+    "displayName": "Grok Imagine Extend Video (fal)",
+    "description": "xAI's Grok Imagine on fal continues a clip of 2 to 15 s with 2 to 10 s of new footage, at the clip's own size up to 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 4096
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue, 2 to 15 s and up to 50 MB."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 6,
+        "min": 2,
+        "max": 10,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.35,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "source_megapixels",
+              "is": "range",
+              "gt": 0.42
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.01,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend"
+    ],
+    "referenceUrl": "https://fal.ai/models/xai/grok-imagine-video/extend-video/api"
+  },
+  {
     "id": "fal/grok-imagine-image-2.0",
     "provider": "fal",
     "displayName": "Grok Imagine Image 2.0 (fal)",
@@ -19026,6 +20205,97 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/alibaba/happy-horse/v1.1/text-to-video/api"
   },
   {
+    "id": "fal/happy-horse-edit-video",
+    "provider": "fal",
+    "displayName": "HappyHorse Edit Video (fal)",
+    "description": "Alibaba's HappyHorse on fal edits a clip of 3 to 15 s, in part or whole, from a prompt and up to 5 reference images, at 720p or 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 5,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 5
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to edit: MP4 or MOV, 3 to 15 s, 320 to 2160 pixels a side, up to 50 MB."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      },
+      {
+        "name": "seed",
+        "kind": "seed",
+        "min": 0,
+        "max": 2147483647
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.8,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.56
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/happy-horse/video-edit/api"
+  },
+  {
     "id": "fal/happy-wan",
     "provider": "fal",
     "displayName": "HappyWan (fal)",
@@ -19156,6 +20426,268 @@ export const MODELS: ModelEntry[] = [
       "reference-to-video"
     ],
     "referenceUrl": "https://fal.ai/models/alibaba/happy-wan/text-to-video/api"
+  },
+  {
+    "id": "fal/happy-wan-edit-video",
+    "provider": "fal",
+    "displayName": "HappyWan Edit Video (fal)",
+    "description": "Alibaba's HappyWan on fal edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480p to 1080p, with optional audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 50,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to edit: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.4
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/happy-wan/edit-video/api"
+  },
+  {
+    "id": "fal/happy-wan-extend-video",
+    "provider": "fal",
+    "displayName": "HappyWan Extend Video (fal)",
+    "description": "Alibaba's HappyWan on fal continues a clip of 2 to 45 s with 2 to 45 s of new footage, 480p to 1080p, with optional audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to continue: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.2
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.05,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.1,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.2,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/happy-wan/extend-video/api"
   },
   {
     "id": "fal/happy-wan-prime",
@@ -19321,6 +20853,348 @@ export const MODELS: ModelEntry[] = [
       "premium"
     ],
     "referenceUrl": "https://fal.ai/models/alibaba/happy-wan/prime/text-to-video/api"
+  },
+  {
+    "id": "fal/happy-wan-prime-edit-video",
+    "provider": "fal",
+    "displayName": "HappyWan Prime Edit Video (fal)",
+    "description": "Alibaba's HappyWan Prime on fal edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480p to 4K, with optional HDR and audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 50,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 50
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to edit: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.24,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.448
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1088
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.224
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.82
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "extra.hdr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.9
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/happy-wan/prime/edit-video/api"
+  },
+  {
+    "id": "fal/happy-wan-prime-extend-video",
+    "provider": "fal",
+    "displayName": "HappyWan Prime Extend Video (fal)",
+    "description": "Alibaba's HappyWan Prime on fal continues a clip of 2 to 45 s with 2 to 45 s of new footage, 480p to 4K, with optional HDR and audio.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 25000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to continue: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 2,
+        "max": 45,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      },
+      {
+        "name": "audio",
+        "kind": "bool",
+        "default": true
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "480p",
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.24,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.28
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.068
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.14
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.51
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "extra.hdr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.59
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "480p"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0408,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.084,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.168,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.31,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/alibaba/happy-wan/prime/extend-video/api"
   },
   {
     "id": "fal/heygen-video",
@@ -23042,6 +24916,404 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/kling/v4/long-image/api"
   },
   {
+    "id": "fal/kling-o3-4k-edit-video",
+    "provider": "fal",
+    "displayName": "Kling O3 4K Edit Video (fal)",
+    "description": "Kling O3 4K on fal edits a clip of 3 to 15 s from a prompt and up to 4 reference images, keeping its sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to edit: MP4 or MOV, 3 to 15 s, 720 to 3840 pixels a side, up to 50 MB. The prompt calls it @Video1."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 2.1,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.42
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/o3/4k/video-to-video/edit/api"
+  },
+  {
+    "id": "fal/kling-o3-pro-edit-video",
+    "provider": "fal",
+    "displayName": "Kling O3 Pro Edit Video (fal)",
+    "description": "Kling O3 Pro on fal edits a clip of 3 to 15 s from a prompt and up to 4 reference images, keeping its sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to edit: MP4 or MOV, 3 to 15 s, 720 to 3840 pixels a side, up to 50 MB. The prompt calls it @Video1."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.84,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.168
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/o3/pro/video-to-video/edit/api"
+  },
+  {
+    "id": "fal/kling-o3-standard-edit-video",
+    "provider": "fal",
+    "displayName": "Kling O3 Standard Edit Video (fal)",
+    "description": "Kling O3 Standard on fal edits a clip of 3 to 15 s from a prompt and up to 4 reference images, keeping its sound.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 4,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 4
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 2500
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to edit: MP4 or MOV, 3 to 15 s, 720 to 3840 pixels a side, up to 50 MB. The prompt calls it @Video1."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.63,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.126
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/kling-video/o3/standard/video-to-video/edit/api"
+  },
+  {
+    "id": "fal/kling-v4-edit-video",
+    "provider": "fal",
+    "displayName": "Kling 4.0 Edit Video (fal)",
+    "description": "Kling 4.0 on fal edits a clip of 3 to 30 s from a prompt and up to 10 reference images, 720p to 4K, with optional HDR.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 26000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, 3 to 30 s and up to 50 MB, at least 700 pixels a side. The prompt calls it @Video1."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "default": "1080p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 1.41,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.282
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.188
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.658
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            },
+            {
+              "fact": "extra.hdr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.329
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4k"
+            },
+            {
+              "fact": "extra.hdr",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.736
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/kling/v4/video-to-video/edit/api"
+  },
+  {
+    "id": "fal/kling-v4-flash-edit-video",
+    "provider": "fal",
+    "displayName": "Kling 4.0 Flash Edit Video (fal)",
+    "description": "Kling 4.0 Flash on fal edits a clip of 3 to 20 s from a prompt and up to 10 reference images, at 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 10
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 26000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, 3 to 20 s and up to 50 MB, at least 700 pixels a side. The prompt calls it @Video1."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.63,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.126
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "fast"
+    ],
+    "referenceUrl": "https://fal.ai/models/kling/v4/flash/video-to-video/api"
+  },
+  {
     "id": "fal/kling-video-o3-4k",
     "provider": "fal",
     "displayName": "Kling O3 4K (fal)",
@@ -25909,6 +28181,111 @@ export const MODELS: ModelEntry[] = [
       "premium"
     ],
     "referenceUrl": "https://fal.ai/models/luma/agent/ray/v3.2/video-to-video/api"
+  },
+  {
+    "id": "fal/luma-ray-3.2-reframe-video",
+    "provider": "fal",
+    "displayName": "Luma Ray 3.2 Reframe Video (fal)",
+    "description": "Luma Ray 3.2 on fal gives a clip of up to 10 s a new aspect ratio and paints what the wider frame shows from a prompt, at 540p to 1080p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "3:4",
+      "4:3",
+      "1:1",
+      "9:16",
+      "16:9",
+      "21:9"
+    ],
+    "aspectRatioDescription": "Required: the shape to give the clip.",
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 6000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to reframe, up to 10 s and 50 MB."
+      },
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "default": "540p"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perItem",
+            "value": 0.06,
+            "list": "source_seconds_started"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "720p"
+            }
+          ],
+          "effect": {
+            "kind": "perItem",
+            "value": 0.12,
+            "list": "source_seconds_started"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "1080p"
+            }
+          ],
+          "effect": {
+            "kind": "perItem",
+            "value": 0.36,
+            "list": "source_seconds_started"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "reframe",
+      "premium"
+    ],
+    "referenceUrl": "https://fal.ai/models/luma/agent/ray/v3.2/reframe/api"
   },
   {
     "id": "fal/luma-uni-1",
@@ -30023,6 +32400,209 @@ export const MODELS: ModelEntry[] = [
       "reference-to-video"
     ],
     "referenceUrl": "https://fal.ai/models/meta/muse-video-2/text-to-video/api"
+  },
+  {
+    "id": "fal/muse-video-2-edit-video",
+    "provider": "fal",
+    "displayName": "Muse Video 2 Edit Video (fal)",
+    "description": "Meta's Muse Video 2 on fal restyles a clip of 4 to 30 s or changes what is in it, from a prompt and up to 20 reference images, as 4 to 30 s of 720p video.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 20,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 20
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, 4 to 30 s and up to 50 MB. The prompt calls it @Video1."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30,
+        "label": "Length (s)",
+        "description": "The length of the edited video; name the source's to keep it."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.8,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.08,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit"
+    ],
+    "referenceUrl": "https://fal.ai/models/meta/muse-video-2/video-to-video/api"
+  },
+  {
+    "id": "fal/muse-video-2-extend-video",
+    "provider": "fal",
+    "displayName": "Muse Video 2 Extend Video (fal)",
+    "description": "Meta's Muse Video 2 on fal continues a clip of 4 s or more with 4 to 30 s of new 720p footage and audio, from a prompt and up to 20 reference images.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "maxRefImages": 20,
+    "refRoles": [
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 20
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 32000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue, at least 4 s and up to 50 MB; its last 30 s are read."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 5,
+        "min": 4,
+        "max": 30,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.8,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.08
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "source_seconds",
+              "is": "range",
+              "lte": 30
+            }
+          ],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.08,
+            "list": "source_seconds"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "source_seconds",
+              "is": "range",
+              "gt": 30
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 2.4
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend"
+    ],
+    "referenceUrl": "https://fal.ai/models/meta/muse-video-2/continue-video/api"
   },
   {
     "id": "fal/nano-banana-2",
@@ -98868,6 +101448,177 @@ export const MODELS: ModelEntry[] = [
       "premium"
     ],
     "referenceUrl": "https://platform.vidu.com/docs/api-reference/video-models/vidu-q4-preview/image-to-video"
+  },
+  {
+    "id": "xai/grok-imagine-edit-video",
+    "provider": "xai",
+    "displayName": "Grok Imagine Edit Video",
+    "description": "xAI's Grok Imagine changes what a prompt names in a clip of up to 8.7 s and keeps the rest, at the clip's own size up to 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "video_edit",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to edit, up to 8.7 s and 50 MB."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.3,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "source_megapixels",
+              "is": "range",
+              "gt": 0.42
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.01,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit"
+    ],
+    "referenceUrl": "https://docs.grok.com/developers/model-capabilities/video/editing"
+  },
+  {
+    "id": "xai/grok-imagine-extend-video",
+    "provider": "xai",
+    "displayName": "Grok Imagine Extend Video",
+    "description": "xAI's Grok Imagine continues a clip of 2 to 15 s with 2 to 10 s of new footage, at the clip's own size up to 720p.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "extend",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The MP4 to continue, 2 to 15 s and up to 50 MB."
+      },
+      {
+        "name": "direction",
+        "kind": "string",
+        "enum": [
+          "forward"
+        ],
+        "default": "forward",
+        "label": "Direction",
+        "description": "Continues from the end of the source."
+      },
+      {
+        "name": "duration_seconds",
+        "kind": "int",
+        "default": 6,
+        "min": 2,
+        "max": 10,
+        "label": "Added (s)",
+        "description": "The length of the new footage."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.35,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.05
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "source_megapixels",
+              "is": "range",
+              "gt": 0.42
+            }
+          ],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.07
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.01,
+            "list": "source_seconds"
+          }
+        }
+      ]
+    },
+    "tags": [
+      "extend"
+    ],
+    "referenceUrl": "https://docs.grok.com/developers/model-capabilities/video/extension"
   },
   {
     "id": "xai/grok-imagine-image",

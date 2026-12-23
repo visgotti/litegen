@@ -1,0 +1,142 @@
+## bria/video/erase/prompt — active video-to-video (spec written for bria/bria_video_eraser/erase/prompt)
+{
+  "POST /bria/bria_video_eraser/erase/prompt (application/json)": {
+    "properties": {
+      "auto_trim": {
+        "default": true,
+        "type": "boolean"
+      },
+      "output_container_and_codec": {
+        "default": "mp4_h264",
+        "enum": [
+          "mp4_h265",
+          "mp4_h264",
+          "webm_vp9",
+          "gif",
+          "mov_h264",
+          "mov_h265",
+          "mov_proresks",
+          "mkv_h264",
+          "mkv_h265",
+          "mkv_vp9",
+          "mkv_mpeg4"
+        ],
+        "type": "string"
+      },
+      "preserve_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
+## luma/agent/ray/v3.2/reframe — active video-to-video (spec written for fal-ai/luma-agent/ray/v3.2/reframe)
+{
+  "POST /fal-ai/luma-agent/ray/v3.2/reframe (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "enum": [
+          "3:4",
+          "4:3",
+          "1:1",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "enum": [
+              "5s",
+              "10s"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "prompt": {
+        "maxLength": 6000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "540p",
+        "enum": [
+          "540p",
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "source_position": {
+        "anyOf": [
+          {
+            "properties": {
+              "h_norm": {
+                "exclusiveMinimum": 0,
+                "maximum": 2,
+                "type": "number"
+              },
+              "w_norm": {
+                "exclusiveMinimum": 0,
+                "maximum": 2,
+                "type": "number"
+              },
+              "x_norm": {
+                "maximum": 2,
+                "minimum": -2,
+                "type": "number"
+              },
+              "y_norm": {
+                "maximum": 2,
+                "minimum": -2,
+                "type": "number"
+              }
+            },
+            "required": [
+              "x_norm",
+              "y_norm",
+              "w_norm",
+              "h_norm"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "video_url": {
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url",
+      "aspect_ratio"
+    ],
+    "type": "object"
+  }
+}

@@ -11,7 +11,9 @@ class PriceRuleWhen:
     """Request facts the rule needs: a param (as sent, else its default), an
     `extra.<field>`, or a derived fact (the `views`, `added_views`,
     `keyframes`, `animations` and `references` counts, `duration_seconds`,
-    `megapixels`), each mapped to the value it must have, `"*"` for any
+    `megapixels`, and for a video operation its source clip's
+    `source_seconds`, `source_seconds_started` (rounded up) and
+    `source_megapixels`), each mapped to the value it must have, `"*"` for any
     value present, or a range a number must fall in, such as
     `{"gt": 1.048576, "lte": 4.194304}` (`gt`, `gte`, `lt`, `lte`).
 

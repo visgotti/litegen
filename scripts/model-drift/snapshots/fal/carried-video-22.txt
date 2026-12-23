@@ -1,3 +1,29 @@
+## blackforestlabs/flux-3/edit-video — active video-to-video (spec written for fal-ai/flux-3/edit-video)
+{
+  "POST /fal-ai/flux-3/edit-video (application/json)": {
+    "properties": {
+      "prompt": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": 2,
+        "maximum": 4,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "video_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "video_url"
+    ],
+    "type": "object"
+  }
+}
+
 ## fal-ai/kandinsky6-pro/image-to-video — active image-to-video
 {
   "POST /fal-ai/kandinsky6-pro/image-to-video (application/json)": {

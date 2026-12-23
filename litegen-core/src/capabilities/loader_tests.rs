@@ -1063,6 +1063,11 @@ models:
             ("video", "        - { per_second_usd: 0.1, multiply: 2 }", "one effect"),
             ("video", "        - { when: { resolution: 1080p } }", "one effect"),
             ("video", "        - { per_item_usd: 0.1 }", "per_item"),
+            ("video", "        - { add_per_item_usd: 0.1 }", "per_item"),
+            ("video", "        - { add_per_item_usd: 0.1, per_item_usd: 0.1, per_item: references }", "one effect"),
+            ("video", "        - { add_per_item_usd: -0.1, per_item: references }", "negative"),
+            ("video", "        - { add_per_item_usd: 0.1, per_item: source_seconds }", "source_video"),
+            ("video", "        - { when: { source_megapixels: { gt: 1 } }, usd: 1 }", "source_video"),
             ("video", "        - { when: { quality: hd }, multiply: 2 }", "quality"),
             ("video", "        - { when: { extra.tier: x }, multiply: 2 }", "extra.tier"),
             ("image", "        - { per_second_usd: 0.1 }", "per_second_usd"),
@@ -1351,6 +1356,7 @@ models:
             ("    task: retake", SRC, "time_range"),
             ("", SRC, "source_video"),
             ("    task: video_edit", "      source_video: { kind: source_video, formats: [] }", "formats"),
+            ("    task: video_edit", "      source_video: { kind: source_video, formats: [mp4], min_duration_s: 9, max_duration_s: 8 }", "min_duration_s"),
         ] {
             let err = row(task, params).unwrap_err().to_string();
             assert!(err.contains(needle), "{task} {params}: {err}");

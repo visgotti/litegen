@@ -239,6 +239,9 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
                 if s.formats.is_empty() {
                     return Err(bad(format!("model '{}' source_video declares no formats", m.id)));
                 }
+                if s.min_duration_s.zip(s.max_duration_s).is_some_and(|(min, max)| min > max) {
+                    return Err(bad(format!("model '{}' source_video min_duration_s is over its max_duration_s", m.id)));
+                }
                 if task == ModelTask::Extend && s.extend_output.is_none() {
                     return Err(bad(format!("model '{}' is an extend model: say its extend_output (full | added)", m.id)));
                 }
@@ -475,11 +478,18 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         if rule.effects() != 1 {
             return Err(bad(format!("model '{}' pricing rule {:?} must name exactly one effect", m.id, rule)));
         }
-        if rule.per_item_usd.is_some() != rule.per_item.is_some() {
-            return Err(bad(format!("model '{}' pricing rule: per_item_usd and per_item go together", m.id)));
+        if (rule.per_item_usd.is_some() || rule.add_per_item_usd.is_some()) != rule.per_item.is_some() {
+            return Err(bad(format!("model '{}' pricing rule: per_item_usd or add_per_item_usd and per_item go together", m.id)));
         }
-        if let Some(list) = rule.per_item.as_deref().filter(|l| !super::pricing::DERIVED_FACTS.contains(l)) {
-            return Err(bad(format!("model '{}' pricing rule counts '{list}', which is not a list litegen counts", m.id)));
+        // The source clip's facts are only a video operation's.
+        if let Some(fact) = rule.when.keys().map(String::as_str).chain(rule.per_item.as_deref()).find(|f| super::pricing::SOURCE_FACTS.contains(f)) {
+            if !m.params.contains_key("source_video") {
+                return Err(bad(format!("model '{}' pricing rule reads '{fact}', but the model takes no source_video", m.id)));
+            }
+        }
+        let derived = |fact: &str| super::pricing::DERIVED_FACTS.contains(&fact) || super::pricing::SOURCE_FACTS.contains(&fact);
+        if let Some(list) = rule.per_item.as_deref().filter(|l| !derived(l)) {
+            return Err(bad(format!("model '{}' pricing rule counts '{list}', which is not a fact litegen counts", m.id)));
         }
         if rule.per_second_usd.is_some() && m.media_type != MediaType::Video {
             return Err(bad(format!("model '{}' pricing rule: per_second_usd is for video models", m.id)));
@@ -492,7 +502,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
                 return Err(bad(format!("model '{}' pricing rule: {field} is for image models", m.id)));
             }
         }
-        if [rule.usd, rule.per_second_usd, rule.per_megapixel_usd, rule.per_item_usd, rule.multiply].iter().flatten().any(|v| *v < 0.0)
+        if [rule.usd, rule.per_second_usd, rule.per_megapixel_usd, rule.per_item_usd, rule.add_per_item_usd, rule.multiply].iter().flatten().any(|v| *v < 0.0)
             || rule.multiply_per_megapixel_above.is_some_and(|v| v <= 0.0)
         {
             return Err(bad(format!("model '{}' pricing rule has a negative price or factor", m.id)));
@@ -508,7 +518,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
                 }
             }
             let known = m.params.contains_key(fact)
-                || super::pricing::DERIVED_FACTS.contains(&fact.as_str())
+                || derived(fact)
                 || fact.strip_prefix("extra.").is_some_and(|f| m.extra_allowlist.iter().any(|a| a == f))
                 || fact
                     .strip_prefix("references.")

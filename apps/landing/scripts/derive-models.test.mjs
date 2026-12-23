@@ -212,6 +212,7 @@ test('every rule shape the catalog uses keeps its condition and its one effect',
       { when: [{ fact: 'duration_seconds', is: 'eq', value: 5 }], effect: { kind: 'usd', value: 0.1 } }],
     [{ when: { references: { gte: 1 } }, per_megapixel_usd: 0.01 },
       { when: [{ fact: 'references', is: 'range', gte: 1 }], effect: { kind: 'perMegapixel', value: 0.01 } }],
+    [{ add_per_item_usd: 0.01, per_item: 'source_seconds' }, { when: [], effect: { kind: 'addPerItem', value: 0.01, list: 'source_seconds' } }],
     [{ add_usd: -0.01 },
       { when: [], effect: { kind: 'addUsd', value: -0.01 } }],
   ];
@@ -229,6 +230,7 @@ test('a price rule the page cannot word stops the derivation', () => {
   assert.throws(() => deriveModel(row({ when: { audio: true } })), /x\/y.*effect/);
   assert.throws(() => deriveModel(row({ usd: 0.1, add_usd: 0.2 })), /x\/y.*effect/);
   assert.throws(() => deriveModel(row({ per_item_usd: 0.06 })), /x\/y.*effect/);
+  assert.throws(() => deriveModel(row({ add_per_item_usd: 0.06 })), /x\/y.*effect/);
   // A range bound pricing.rs does not know, and a condition value it cannot match.
   assert.throws(() => deriveModel(row({ when: { megapixels: { above: 1 } }, usd: 0.1 })), /x\/y.*megapixels/);
   assert.throws(() => deriveModel(row({ when: { quality: ['high', 'hd'] }, usd: 0.1 })), /x\/y.*quality/);

@@ -65,7 +65,7 @@ export function referenceUrlOf(m) {
 
 /**
  * The effects a price rule may name, in the order `PriceRule::apply` tries
- * them (pricing.rs:147-165), each with the kind the page words it as. The
+ * them (pricing.rs), each with the kind the page words it as. The
  * catalog loader allows exactly one per rule.
  */
 const PRICE_EFFECTS = [
@@ -73,6 +73,7 @@ const PRICE_EFFECTS = [
   ['per_second_usd', 'perSecond'],
   ['per_megapixel_usd', 'perMegapixel'],
   ['per_item_usd', 'perItem'],
+  ['add_per_item_usd', 'addPerItem'],
   ['multiply', 'multiply'],
   ['multiply_per_megapixel_above', 'multiplyPerMegapixelAbove'],
   ['add_usd', 'addUsd'],
@@ -81,8 +82,11 @@ const PRICE_EFFECTS = [
 /** The bounds a range condition may name (pricing.rs `RANGE_BOUNDS`). */
 export const RANGE_BOUNDS = ['gt', 'gte', 'lt', 'lte'];
 
-/** Facts `PriceFacts::new` sets for every request, sent or not. */
-const ALWAYS_PRESENT_FACTS = ['duration_seconds', 'megapixels'];
+/** The effects that count a fact, which `per_item` names. */
+const COUNTING = ['perItem', 'addPerItem'];
+
+/** Facts `PriceFacts::new` sets for every request, sent or not (the source's, for every operation). */
+const ALWAYS_PRESENT_FACTS = ['duration_seconds', 'megapixels', 'source_seconds', 'source_seconds_started', 'source_megapixels'];
 
 /** Whether a param gives a price fact when the request leaves it out (pricing.rs `param_default`). */
 function hasDefaultFact(spec) {
@@ -151,7 +155,7 @@ function priceRuleOf(rule, m) {
     fields.some((f) => !known.has(f)) ||
     effects.length !== 1 ||
     typeof rule[effects[0][0]] !== 'number' ||
-    (effects[0][1] === 'perItem') !== (typeof rule.per_item === 'string')
+    COUNTING.includes(effects[0][1]) !== (typeof rule.per_item === 'string')
   ) {
     throw new Error(`${m.id}: a price rule needs exactly one effect the page can word: ${JSON.stringify(rule)}`);
   }
@@ -160,7 +164,7 @@ function priceRuleOf(rule, m) {
     throw new Error(`${m.id}: a price rule's when must map facts to values: ${JSON.stringify(rule)}`);
   }
   const [field, kind] = effects[0];
-  const effect = kind === 'perItem' ? { kind, value: rule[field], list: rule.per_item } : { kind, value: rule[field] };
+  const effect = COUNTING.includes(kind) ? { kind, value: rule[field], list: rule.per_item } : { kind, value: rule[field] };
   return { when: Object.entries(when).map(([fact, want]) => priceConditionOf(fact, want, m)), effect };
 }
 
@@ -580,7 +584,7 @@ export type PriceCondition =
 /** A rule's one effect: a price or a rate replaces the price so far; the rest adjust it. */
 export type PriceEffect =
   | { kind: 'usd' | 'perSecond' | 'perMegapixel' | 'multiply' | 'multiplyPerMegapixelAbove' | 'addUsd'; value: number }
-  | { kind: 'perItem'; value: number; list: string };
+  | { kind: 'perItem' | 'addPerItem'; value: number; list: string };
 
 export interface PriceRuleEntry {
   /** Every condition must hold; none means the rule always applies. */

@@ -4,17 +4,20 @@
 //  - models: the image and video models, each with its prices, from a script
 //    every docs page carries (`globalThis.__XAI_PUBLIC_MODELS__`), one entry a
 //    model and region. The .md twins show only each model's lowest price.
-//  - openapi: index: the request schemas of the three calls the adapters make,
+//  - openapi: index: the request schemas of the five calls the adapters make,
 //    and every image and video endpoint, so a new one shows up. `model` is a
 //    free string there, so the rows are pinned to it (`typingsFrom`); it lacks
 //    `quality`, `last_frame` and `generate_audio`, which only the guides have.
 //  - video-table: the video overview's table of what each model takes.
 //  - video-limits: the reference-to-video guide's limits: how many images,
 //    voices and keyframes, how long, and how far apart.
+//  - video-editing, video-extension: each guide's table of what the clip it is
+//    given may be, and what it makes of it.
 //  - release-notes: index: the entries about Grok Imagine.
 //  - guides: index: the docs index's pages about images and video.
 // Mapping mirrors `vendor_model` in litegen-core/src/providers/image/xai.rs
-// (strip `xai/`).
+// (strip `xai/`), and `clip_endpoint` in video/xai.rs: one model edits and
+// extends.
 import { openapiExcerpt } from '../extract.mjs';
 
 const MODELS = {
@@ -23,9 +26,14 @@ const MODELS = {
   'xai/grok-imagine-video-1.5': 'grok-imagine-video-1.5',
   'xai/grok-imagine-video-1.5-lite': 'grok-imagine-video-1.5-lite',
   'xai/grok-imagine-video': 'grok-imagine-video',
+  'xai/grok-imagine-edit-video': 'grok-imagine-video',
+  'xai/grok-imagine-extend-video': 'grok-imagine-video',
 };
 
-const ENDPOINTS = ['/v1/images/generations', '/v1/images/edits', '/v1/videos/generations'];
+const ENDPOINTS = ['/v1/images/generations', '/v1/images/edits', '/v1/videos/generations', '/v1/videos/edits', '/v1/videos/extensions'];
+
+/** The guide a clip row's limits come from, by row. */
+const GUIDES = { 'xai/grok-imagine-edit-video': 'video-editing', 'xai/grok-imagine-extend-video': 'video-extension' };
 
 /** Every image and video model of every region, from the page's own code. */
 function mediaModels(html) {
@@ -100,7 +108,7 @@ const mediaEndpoints = (spec) =>
 export default {
   provider: 'xai',
   models: MODELS,
-  typingsFrom: Object.fromEntries(Object.entries(MODELS).map(([row, id]) => [row, id.includes('video') ? ['openapi', 'video-table'] : ['openapi']])),
+  typingsFrom: Object.fromEntries(Object.entries(MODELS).map(([row, id]) => [row, id.includes('video') ? ['openapi', GUIDES[row] ?? 'video-table'] : ['openapi']])),
   sources: [
     {
       key: 'models',
@@ -137,6 +145,17 @@ export default {
           .map((rows) => rows.join('\n'))
           .join('\n\n') + '\n',
     },
+    ...['editing', 'extension'].map((guide) => ({
+      key: `video-${guide}`,
+      url: `https://docs.grok.com/developers/model-capabilities/video/${guide}.md`,
+      expect: 'text',
+      extract: /`(grok-imagine-[a-z0-9.-]+)`/g,
+      snapshot: (md) => {
+        const [table] = tables(md).filter(([header]) => /Requirement/.test(header));
+        if (!table) throw new Error(`no requirements table: the ${guide} guide was restructured`);
+        return table.join('\n') + '\n';
+      },
+    })),
     {
       key: 'release-notes',
       index: true,

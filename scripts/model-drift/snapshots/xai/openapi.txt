@@ -361,6 +361,221 @@ GET /v1/videos/{request_id}
     },
     "type": "object"
   },
+  "POST /v1/videos/edits (application/json)": {
+    "properties": {
+      "model": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "output": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "properties": {
+              "upload_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "upload_url"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "storage_options": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "properties": {
+              "expires_after": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "filename": {
+                "type": "string"
+              },
+              "public_url": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "oneOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "properties": {
+                          "expires_after": {
+                            "format": "int64",
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "filename"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "user": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "video": {
+        "properties": {
+          "file_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "required": [
+      "prompt",
+      "video"
+    ],
+    "type": "object"
+  },
+  "POST /v1/videos/extensions (application/json)": {
+    "properties": {
+      "duration": {
+        "format": "int32",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "model": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "output": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "properties": {
+              "upload_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "upload_url"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "storage_options": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "properties": {
+              "expires_after": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "filename": {
+                "type": "string"
+              },
+              "public_url": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "oneOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "properties": {
+                          "expires_after": {
+                            "format": "int64",
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "filename"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "video": {
+        "properties": {
+          "file_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "required": [
+      "prompt",
+      "video"
+    ],
+    "type": "object"
+  },
   "POST /v1/videos/generations (application/json)": {
     "properties": {
       "aspect_ratio": {
