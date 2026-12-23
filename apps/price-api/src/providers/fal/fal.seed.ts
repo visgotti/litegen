@@ -1115,12 +1115,6 @@ export const seed: SeedModel[] = [
     prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.004 }],
   },
   {
-    id: "fal/recraft-v2",
-    displayName: "Recraft V2 (Fal)",
-    mediaType: MediaType.IMAGE,
-    prices: [{ unit: PriceUnit.PER_IMAGE, amountUsd: 0.022 }],
-  },
-  {
     id: "fal/recraft-v3",
     displayName: "Recraft V3 (Fal)",
     mediaType: MediaType.IMAGE,

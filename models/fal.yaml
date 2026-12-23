@@ -1072,48 +1072,6 @@ models:
       style_id: { kind: string }
     tags: [text-to-image, image-to-image, styled]
 
-  # Recraft V2 on fal. The registry's active id is fal-ai/recraft-20b, whose page
-  # 308-redirects to fal-ai/recraft/v2/text-to-image. The two take the same
-  # input field for field (prompt maxLength 1000, style, image_size, colors,
-  # style_id), and the adapter calls the listed id. fal removes that id on
-  # 2026-12-31: "Recraft 20b is being deprecated and will be sunset on Dec 31,
-  # 2026 … Stops on Dec 31, 2026 at 00:00 PT (08:00 UTC). Move to Recraft V4.1
-  # Text to Image." The V2 path is in no fal list and has no removal date of
-  # its own (2026-12-23), so the row retires with the id it calls.
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft-20b (2026-12-23)
-  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft/v2/text-to-image (2026-12-23)
-  # @see https://fal.ai/changelog.md (2026-12-23)
-  - id: fal/recraft-v2
-    provider: fal
-    media_type: image
-    deprecated_at: 2026-12-23
-    retires_at: 2026-12-31
-    replaced_by: fal/recraft-v4.1
-    display_name: Recraft V2 (Fal)
-    docs_url: https://fal.ai/models/fal-ai/recraft/v2/text-to-image/api
-    description: "DEPRECATED: 2026-12-31, fal removes Recraft V2; use fal/recraft-v4.1. Affordable raster or vector-style images."
-    # "Your request will cost $0.022 per image (or $0.044 if you are using a
-    # vector style)."
-    # @see https://fal.ai/models/fal-ai/recraft/v2/text-to-image/llms.txt (2026-12-23)
-    pricing:
-      base_cost_usd: 0.022
-      variable_pricing:
-        - { when: { style: vector_illustration }, multiply: 2 }
-    capabilities: { text_to_image: true }
-    prompt: { required: true, max_length: 1000 }
-    params:
-      style:
-        kind: string
-        enum_values: [realistic_image, digital_illustration, vector_illustration]
-      palette: { kind: palette, forced: false, max_colors: 10, label: Palette, description: "Colours to prefer, as #rrggbb (fal's colors)." }
-    # style_id: a Recraft style made from reference images.
-    extra_allowlist: [style_id]
-    extra_params:
-      # From fal's OpenAPI (fal-ai/recraft-20b in the fal/carried-image-*.txt drift
-      # snapshots: a uuid4 string).
-      style_id: { kind: string }
-    tags: [text-to-image, styled]
-
   # Recraft V4 and V4.1 on fal, carried as fal routes beside recraft/* (the
   # hub-route policy, 2026-11-04). Each endpoint takes prompt (maxLength
   # 10000), image_size, colors ([{r, g, b}]), background_color and

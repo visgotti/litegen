@@ -318,10 +318,6 @@ impl FalProvider {
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft/v4/text-to-image> (2026-11-04)
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft/v4.1/text-to-image> (2026-11-04)
             // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=recraft/v4.1/flash/text-to-image> (2026-11-04)
-            // Recraft V2 at the registry's listed id (its page redirects to
-            // fal-ai/recraft/v2/text-to-image, the same input).
-            // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/recraft-20b> (2026-11-04)
-            "recraft-v2" => "fal-ai/recraft-20b",
             "recraft-v4" => "fal-ai/recraft/v4/text-to-image",
             "recraft-v4-pro" => "fal-ai/recraft/v4/pro/text-to-image",
             "recraft-v4-vector" => "fal-ai/recraft/v4/text-to-vector",
@@ -2302,8 +2298,6 @@ mod tests {
             ("fal/recraft-v4.1-utility-pro", "fal-ai/recraft/v4.1/utility/pro/text-to-image"),
             ("fal/recraft-v4.1-flash", "recraft/v4.1/flash/text-to-image"),
             ("fal/recraft-v4.1-flash-v2", "recraft/v4.1/flash/v2/text-to-image"),
-            // V2 at the registry's listed id; its page redirects to fal-ai/recraft/v2/text-to-image.
-            ("fal/recraft-v2", "fal-ai/recraft-20b"),
         ];
         let server = MockServer::start().await;
         let uri = server.uri();

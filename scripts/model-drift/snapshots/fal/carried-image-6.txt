@@ -266,141 +266,6 @@
   }
 }
 
-## fal-ai/recraft-20b — active text-to-image · retires_at 2026-12-31T08:00:00.000Z · replacement fal-ai/recraft/v4.1/text-to-image
-{
-  "POST /fal-ai/recraft-20b (application/json)": {
-    "properties": {
-      "colors": {
-        "default": [],
-        "items": {
-          "properties": {
-            "b": {
-              "default": 0,
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
-            },
-            "g": {
-              "default": 0,
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
-            },
-            "r": {
-              "default": 0,
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "type": "object"
-        },
-        "type": "array"
-      },
-      "enable_safety_checker": {
-        "default": false,
-        "type": "boolean"
-      },
-      "image_size": {
-        "anyOf": [
-          {
-            "properties": {
-              "height": {
-                "default": 512,
-                "exclusiveMinimum": 0,
-                "maximum": 14142,
-                "type": "integer"
-              },
-              "width": {
-                "default": 512,
-                "exclusiveMinimum": 0,
-                "maximum": 14142,
-                "type": "integer"
-              }
-            },
-            "type": "object"
-          },
-          {
-            "enum": [
-              "square_hd",
-              "square",
-              "portrait_4_3",
-              "portrait_16_9",
-              "landscape_4_3",
-              "landscape_16_9"
-            ],
-            "type": "string"
-          }
-        ],
-        "default": "square_hd"
-      },
-      "prompt": {
-        "maxLength": 1000,
-        "minLength": 1,
-        "type": "string"
-      },
-      "style": {
-        "default": "realistic_image",
-        "enum": [
-          "any",
-          "realistic_image",
-          "digital_illustration",
-          "vector_illustration",
-          "realistic_image/b_and_w",
-          "realistic_image/enterprise",
-          "realistic_image/hard_flash",
-          "realistic_image/hdr",
-          "realistic_image/motion_blur",
-          "realistic_image/natural_light",
-          "realistic_image/studio_portrait",
-          "digital_illustration/2d_art_poster",
-          "digital_illustration/2d_art_poster_2",
-          "digital_illustration/3d",
-          "digital_illustration/80s",
-          "digital_illustration/engraving_color",
-          "digital_illustration/glow",
-          "digital_illustration/grain",
-          "digital_illustration/hand_drawn",
-          "digital_illustration/hand_drawn_outline",
-          "digital_illustration/handmade_3d",
-          "digital_illustration/infantile_sketch",
-          "digital_illustration/kawaii",
-          "digital_illustration/pixel_art",
-          "digital_illustration/psychedelic",
-          "digital_illustration/seamless",
-          "digital_illustration/voxel",
-          "digital_illustration/watercolor",
-          "vector_illustration/cartoon",
-          "vector_illustration/doodle_line_art",
-          "vector_illustration/engraving",
-          "vector_illustration/flat_2",
-          "vector_illustration/kawaii",
-          "vector_illustration/line_art",
-          "vector_illustration/line_circuit",
-          "vector_illustration/linocut",
-          "vector_illustration/seamless"
-        ],
-        "type": "string"
-      },
-      "style_id": {
-        "anyOf": [
-          {
-            "format": "uuid4",
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      }
-    },
-    "required": [
-      "prompt"
-    ],
-    "type": "object"
-  }
-}
-
 ## fal-ai/recraft/v3/image-to-image — active image-to-image
 {
   "POST /fal-ai/recraft/v3/image-to-image (application/json)": {
@@ -1088,6 +953,35 @@
     },
     "required": [
       "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## google/virtual-try-on — active image-to-image (spec written for fal-ai/google-virtual-try-on)
+{
+  "POST /fal-ai/google-virtual-try-on (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "num_images": {
+        "default": 1,
+        "maximum": 4,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "person_image_url": {
+        "type": "string"
+      },
+      "product_image_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "person_image_url",
+      "product_image_url"
     ],
     "type": "object"
   }

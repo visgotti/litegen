@@ -306,35 +306,6 @@
   }
 }
 
-## google/virtual-try-on — active image-to-image (spec written for fal-ai/google-virtual-try-on)
-{
-  "POST /fal-ai/google-virtual-try-on (application/json)": {
-    "properties": {
-      "enable_safety_checker": {
-        "default": true,
-        "type": "boolean"
-      },
-      "num_images": {
-        "default": 1,
-        "maximum": 4,
-        "minimum": 1,
-        "type": "integer"
-      },
-      "person_image_url": {
-        "type": "string"
-      },
-      "product_image_url": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "person_image_url",
-      "product_image_url"
-    ],
-    "type": "object"
-  }
-}
-
 ## pixelcut/background-removal — active image-to-image (spec written for Pixelcut/background-removal)
 {
   "POST /Pixelcut/background-removal (application/json)": {

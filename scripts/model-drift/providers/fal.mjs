@@ -76,8 +76,9 @@ const IMAGE = {
   'fal/sdxl': 'fal-ai/fast-sdxl',
   // Renamed from fal-ai/recraft-v3 (no longer in the model registry; its page 308-redirects here).
   'fal/recraft-v3': ['fal-ai/recraft/v3/text-to-image', 'fal-ai/recraft/v3/image-to-image'],
-  // Recraft V2 (the listed fal-ai/recraft-20b) and V4 / V4.1 (2026-11-04).
-  'fal/recraft-v2': 'fal-ai/recraft-20b',
+  // In the place Recraft V2 had until 2026-12-23, so the chunks below keep their ids.
+  'fal/google-virtual-try-on': 'google/virtual-try-on',
+  // Recraft V4 and V4.1 (2026-11-04).
   'fal/recraft-v4': 'fal-ai/recraft/v4/text-to-image',
   'fal/recraft-v4-pro': 'fal-ai/recraft/v4/pro/text-to-image',
   'fal/recraft-v4-vector': 'fal-ai/recraft/v4/text-to-vector',
@@ -191,7 +192,6 @@ const IMAGE = {
   'fal/ideogram-replace-background': 'fal-ai/ideogram/v3/replace-background',
   'fal/pixelcut-remove-background': 'pixelcut/background-removal',
   'fal/pixelcut-expand': 'pixelcut/expand',
-  'fal/google-virtual-try-on': 'google/virtual-try-on',
 };
 const VIDEO = {
   'fal/video': ['fal-ai/ltx-video', 'fal-ai/ltx-video/image-to-video'],
@@ -737,9 +737,12 @@ export default {
         /^fal-ai\/(?:fast-fooocus-sdxl|fast-lightning-sdxl|fast-sdxl-controlnet-canny|sdxl-controlnet-union)(?:\/|$)|^fal-ai\/fast-sdxl\/|^fal-ai\/stable-diffusion-v(?:15|3-medium|35-large)(?:\/|$)/,
       reason: 'skipped 2026-09-11: SDXL and SD 1.5/3/3.5 variants',
     },
-    // Recraft V2 (the listed fal-ai/recraft-20b), V3 with its image-to-image
-    // twin, V4, V4.1, the V4 style endpoints, vectorize and upscale are carried
-    // since 2026-11-04.
+    // Recraft V3 with its image-to-image twin, V4, V4.1, the V4 style endpoints,
+    // vectorize and upscale are carried since 2026-11-04.
+    {
+      id: 'fal-ai/recraft-20b',
+      reason: 'Recraft V2, carried as fal/recraft-v2 until 2026-12-23: fal stops serving it on 2026-12-31 and names Recraft V4.1 its successor',
+    },
     {
       pattern: /^(?:recraft\/v4(?:\/pro)?|fal-ai\/recraft\/v3)\/create-style$/,
       reason: 'answers a style_id, not an image: the id goes to the carried style rows as extra.style_id (2026-11-04)',

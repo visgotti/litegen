@@ -124,6 +124,10 @@ fn no_retired_model_ids_are_advertised() {
         // @see https://fal.ai/models/fal-ai/stable-diffusion-v35-medium/llms.txt (HTTP 404, 2026-11-16)
         ("fal/auraflow", "fal removed fal-ai/aura-flow (deprecated 2026-10-27) from its registry and docs by 2026-11-16; no successor named"),
         ("fal/sd35-medium", "fal removed fal-ai/stable-diffusion-v35-medium from its registry and docs by 2026-11-16; no successor named"),
+        // Removed on 2026-12-23, ahead of fal's date: "Recraft 20b is being deprecated and will be sunset on Dec 31,
+        // 2026 … Stops on Dec 31, 2026 at 00:00 PT (08:00 UTC). Move to Recraft V4.1 Text to Image."
+        // @see https://fal.ai/changelog.md (2026-12-23)
+        ("fal/recraft-v2", "fal removes fal-ai/recraft-20b 2026-12-31; successor fal/recraft-v4.1"),
         // Stability AI: "As of December 10, 2026, at 11:59 PM EST, we've retired our
         // image, 3D and legacy APIs … every endpoint under `/v2beta/stable-image` …
         // Requests to these endpoints no longer succeed." Each v2beta route answers 410
@@ -188,9 +192,6 @@ const SCHEDULED_SHUTDOWNS: &[(&str, &str, &str)] = &[
     // `gpt-image-2`, `gpt-image-2-2026-04-21` | Deprecated | `gpt-image-2.6-sunburst` or `gpt-image-2.6-flare` |
     // Nov 10, 2026 |".
     ("openai/gpt-image-2", "2027-02-10", "OpenAI shuts down gpt-image-2; successor openai/gpt-image-2.6-sunburst or openai/gpt-image-2.6-flare"),
-    // @see https://fal.ai/changelog.md (2026-12-23): "Recraft 20b is being deprecated and will be sunset on Dec 31,
-    // 2026 … Stops on Dec 31, 2026 at 00:00 PT (08:00 UTC). Move to Recraft V4.1 Text to Image."
-    ("fal/recraft-v2", "2026-12-31", "fal removes fal-ai/recraft-20b; successor fal/recraft-v4.1"),
     // @see https://api.fal.ai/v1/models?endpoint_id=fal-ai/hunyuan-3d/v3.1/pro/image-to-3d (2026-12-23):
     // `"retires_at":"2027-02-08T08:00:00.000Z"`, `"replacement":"hunyuan-3d/v3.6/image-to-3d"`.
     ("fal/hunyuan3d-v3.1-pro", "2027-02-08", "fal retires fal-ai/hunyuan-3d/v3.1/pro/image-to-3d; successor fal/hunyuan3d-v3.6"),
@@ -2295,7 +2296,8 @@ fn every_allowlisted_extra_is_typed_or_named_untyped() {
     // 2026-12-23, edits and extensions of a clip: +19 typed: keep_audio on fal's five Kling edits and hdr on 4.0's;
     // hdr on HappyWan Prime's two there; safety_tolerance on FLUX's edit, there and at BFL; audio_setting on HappyHorse's;
     // preserve_audio on Bria's eraser; user on xAI's edit; watermark on Alibaba's four and dynamic_range on Prime's two.
-    assert_eq!((typed, untyped), (208 + 3 - 2 + 10 - 1 + 38 + 15 + 29 + 9 + 16 + 70 + 27 + 22 + 115 + 25 - 3 - 1 + 5 + 31 + 29 + 6 + 20 + 65 + 41 + 19, 47 + 1 - 3 + 14 + 1 + 2 - 4 + 1), "typed and untyped allowlist entries");
+    // 2026-12-23: −1 typed for the retired fal/recraft-v2 (style_id).
+    assert_eq!((typed, untyped), (208 + 3 - 2 + 10 - 1 + 38 + 15 + 29 + 9 + 16 + 70 + 27 + 22 + 115 + 25 - 3 - 1 + 5 + 31 + 29 + 6 + 20 + 65 + 41 + 19 - 1, 47 + 1 - 3 + 14 + 1 + 2 - 4 + 1), "typed and untyped allowlist entries");
 }
 
 /// Every model says what it does: an agent chooses from `list_models` by its
@@ -8559,15 +8561,6 @@ fn fal_recraft_v4_rows_are_carried_with_fals_contract() {
         assert!(!m.params.contains_key("seed") && !m.params.contains_key("style"), "{id}: fal takes neither");
         assert_eq!(m.tags.iter().any(|t| t == "vector"), vector, "{id}");
     }
-    // Recraft V2 (fal-ai/recraft-20b 308-redirects to fal-ai/recraft/v2/text-to-image):
-    // "$0.022 per image (or $0.044 if you are using a vector style)", prompt maxLength
-    // 1000, the three base styles, as fal/recraft-v3.
-    let v2 = reg.get("fal/recraft-v2").expect("fal/recraft-v2 missing");
-    assert!((v2.pricing.base_cost_usd - 0.022).abs() < 1e-9);
-    assert!(v2.pricing.variable_pricing.iter().any(|r| r.when.get("style") == Some(&serde_json::json!("vector_illustration")) && r.multiply == Some(2.0)));
-    assert_eq!(enum_values(&reg, "fal/recraft-v2", "style"), ["realistic_image", "digital_illustration", "vector_illustration"]);
-    assert_eq!(v2.prompt.max_length, Some(1000));
-    assert!(matches!(v2.params.get("palette"), Some(ParamSpec::Palette(p)) if p.max_colors == 10));
 }
 
 /// The rest of Recraft on fal (2026-11-04):
