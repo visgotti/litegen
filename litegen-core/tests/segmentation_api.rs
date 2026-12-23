@@ -4,6 +4,7 @@
 //! litegen measured around it. A request the model cannot serve is refused
 //! before anything is billed.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -110,7 +111,6 @@ async fn a_segmentation_is_charged_the_rows_price() {
 
 #[tokio::test]
 async fn a_request_the_model_cannot_serve_is_refused_before_anything_is_billed() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let at = "/v1/images/segmentations";
     let model = "mock/segment-image";

@@ -11,8 +11,8 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures::StreamExt;
+use litegen::db::prelude::*;
 use litegen::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
-use litegen::db::DatabaseStore;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use tower::ServiceExt;

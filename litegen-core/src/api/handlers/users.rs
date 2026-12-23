@@ -1124,6 +1124,7 @@ pub async fn issue_password_reset(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::prelude::*;
     use axum::{
         body::Body,
         http::{Request, StatusCode},

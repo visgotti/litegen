@@ -75,7 +75,7 @@ impl OutboxOutcome {
     }
 }
 
-/// An attempt of an outbox delivery, as [`DatabaseStore::finish_webhook_attempt`]
+/// An attempt of an outbox delivery, as [`WebhookStore::finish_webhook_attempt`]
 /// records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxAttempt<'a> {
@@ -89,7 +89,7 @@ pub struct OutboxAttempt<'a> {
 }
 
 /// What asking for a delivery to be sent again found
-/// ([`DatabaseStore::redeliver_webhook_delivery`]).
+/// ([`WebhookStore::redeliver_webhook_delivery`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Redelivery {
     /// It had ended (`delivered` or `failed`): it is due again now, a fresh
@@ -123,7 +123,7 @@ pub(crate) fn redelivery_refused(record: Option<OutboxRecord>, cooldown: chrono:
 }
 
 /// What one purge of the webhook log deleted
-/// ([`DatabaseStore::purge_webhook_log`]).
+/// ([`WebhookStore::purge_webhook_log`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WebhookLogPurged {
     /// Outbox deliveries that had ended.

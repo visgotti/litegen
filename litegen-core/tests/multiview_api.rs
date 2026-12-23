@@ -4,6 +4,7 @@
 //! camera's position around +Y, measured from the subject's front (+Z) towards
 //! +X: front 0, left 90, back 180, right 270.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -158,7 +159,6 @@ async fn views_reach_rodin_on_fal_front_first_and_at_most_five() {
 
 #[tokio::test]
 async fn views_a_multiview_model_cannot_take_are_refused_before_billing() {
-    use litegen::db::DatabaseStore;
     let server = MockServer::start().await;
     let (app, db) = app_with_fal(&server).await;
     for (model, refs, code) in [

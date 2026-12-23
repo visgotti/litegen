@@ -1,6 +1,7 @@
 //! Native pixel art (PixelGenie L16): models that draw at native size, a
 //! `palette` they keep to, and `directions` returned one labelled image each.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -64,7 +65,6 @@ async fn eight_directions_come_back_as_eight_labelled_images() {
 
 #[tokio::test]
 async fn a_palette_or_direction_count_the_model_cannot_take_is_refused_before_billing() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let many: Vec<String> = (0..65).map(|i| format!("#{:06x}", i)).collect();
     for (body, code) in [

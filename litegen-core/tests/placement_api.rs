@@ -3,6 +3,7 @@
 //! applies to any mesh it delivers as one root-node transform, so skins and
 //! clips are unchanged.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -118,7 +119,6 @@ async fn height_m_scales_a_rigged_animated_mesh_without_touching_its_skin_or_cli
 
 #[tokio::test]
 async fn placement_is_offered_on_every_3d_model_and_a_height_must_be_one() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     // mock/mesh-3d declares no height_m: litegen places the mesh itself.
     let done = finished(&app, json!({ "model": "mock/mesh-3d", "prompt": "a crate", "height_m": 3.0 })).await;

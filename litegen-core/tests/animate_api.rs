@@ -7,6 +7,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use litegen::db::prelude::*;
 use litegen::providers::model3d::humanoid::{MOCK_JOINTS, VRM_JOINTS};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -185,7 +186,6 @@ async fn the_animated_mesh_faces_where_its_source_did() {
 
 #[tokio::test]
 async fn an_unrigged_source_is_refused_before_anything_is_billed() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let mesh = finished(&app, json!({ "model": "mock/mesh-3d", "prompt": "a crate" })).await;
     let (status, body) = post(&app, json!({
@@ -247,7 +247,6 @@ fn walk() -> Value {
 
 /// A generation's row metadata, as recorded.
 async fn row_metadata(db: &litegen::db::SqliteDatabase, generation: &str) -> Value {
-    use litegen::db::DatabaseStore;
     db.get_generation(generation).await.unwrap().unwrap().metadata.unwrap()
 }
 
@@ -349,7 +348,6 @@ async fn a_vrm_rig_named_by_the_vendor_stays_vrm() {
 /// no client polls is delivered in its rig's naming too.
 #[tokio::test]
 async fn the_poller_delivers_the_inherited_naming() {
-    use litegen::db::DatabaseStore;
     let dir = tempfile::tempdir().unwrap().keep();
     let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db.clone(), &dir).await;
@@ -383,7 +381,6 @@ async fn the_poller_delivers_the_inherited_naming() {
 /// that does not read, passes nothing on, and the animation goes ahead.
 #[tokio::test]
 async fn a_chain_from_a_row_without_a_plan_inherits_nothing() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     // A label, and the damage it does to the rig row's metadata.
     type Damage = (&'static str, fn(&mut Value));

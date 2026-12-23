@@ -12,6 +12,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
+use litegen::db::prelude::*;
 use litegen::config::Mode;
 use litegen::db::sqlite::SqliteDatabase;
 use serde_json::{json, Value};
@@ -198,7 +199,6 @@ async fn removal_from_another_org_keeps_the_sessions() {
         created_at: now,
         updated_at: now,
     };
-    use litegen::db::DatabaseStore;
     db.create_organization(&side).await.unwrap();
     db.add_org_member(&side.id, &owner_id, litegen::types::Role::Owner).await.unwrap();
     db.add_org_member(&side.id, &user_id, litegen::types::Role::Member).await.unwrap();
@@ -705,7 +705,6 @@ async fn invitations_an_admin_demoted_on_the_users_page_sent_end_with_their_admi
 /// PATCH can be sent again whole.
 #[tokio::test]
 async fn a_deactivation_whose_invitations_cannot_be_revoked_changes_nothing() {
-    use litegen::db::DatabaseStore;
     let (app, db, raw, _dir) = app_on_file().await;
     let owner = owner(&app).await;
     let (_member, org_id, member_id) = member(&app, &owner).await;

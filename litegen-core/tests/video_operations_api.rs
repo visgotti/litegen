@@ -3,6 +3,7 @@
 //! stretches came from the source and which were generated, and frames
 //! outside the generated window are the source's own.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use image::AnimationDecoder;
@@ -116,7 +117,6 @@ async fn a_retake_regenerates_only_its_window() {
 
 #[tokio::test]
 async fn an_operation_the_source_or_model_cannot_serve_is_refused_before_billing() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let src = source(&app).await;
     let logged = db.get_request_logs(1, 100).await.unwrap().0.len();
@@ -170,7 +170,6 @@ async fn a_whole_clip_edit_regenerates_every_frame_of_its_source() {
 /// billed.
 #[tokio::test]
 async fn a_model_that_edits_only_its_own_generations_refuses_any_other_source() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let logged = db.get_request_logs(1, 100).await.unwrap().0.len();
     for source_video in [

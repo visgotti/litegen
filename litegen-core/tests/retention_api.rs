@@ -7,6 +7,7 @@ mod harness;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use litegen::db::prelude::*;
 use litegen::access::present::Presenting;
 use litegen::api::middleware::{AppState, DEFAULT_APP_ID};
 use litegen::db::sqlite::SqliteDatabase;
@@ -216,7 +217,6 @@ async fn app_with_retention(app: &Router, name: &str, days: u32) -> String {
 /// A finished mesh of `app_id` (a request makes only the default app's), kept
 /// in litegen's store. Returns its file.
 async fn kept_mesh_of(state: &Arc<AppState>, db: &SqliteDatabase, dir: &std::path::Path, app_id: &str, id: &str) -> std::path::PathBuf {
-    use litegen::db::DatabaseStore;
     let url = state
         .router
         .model3d_store
@@ -257,7 +257,6 @@ async fn a_pass_whose_deletes_fail_is_tried_once_while_another_works_off_its_bac
     for id in &ids {
         assert!(generation(&app, id).await["files_deleted_at"].is_string(), "{id} was swept");
     }
-    use litegen::db::DatabaseStore;
     assert!(db.get_generation(stuck).await.unwrap().unwrap().files_deleted_at.is_none(), "the refused row is not marked");
 }
 
@@ -318,7 +317,6 @@ async fn a_backlog_is_swept_in_batches() {
 async fn kept_false_assets_are_not_deleted_anywhere() {
     let (app, state, db, _dir) = app().await;
     set_retention(&app, 1.into()).await;
-    use litegen::db::DatabaseStore;
     let id = "litegen-vid-retention-vendor";
     db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
     let meta = serde_json::json!({ "keep_outputs": false, "assets": [{ "index": 0, "kind": "video", "format": "mp4", "url": "https://cdn.vendor.example/v.mp4", "kept": false }] });
@@ -443,7 +441,6 @@ async fn deleting_an_app_deletes_its_files_in_litegens_store() {
         .put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary")
         .await
         .unwrap();
-    use litegen::db::DatabaseStore;
     db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(&app_id)).await.unwrap();
     let meta = serde_json::json!({ "assets": [{ "index": 0, "kind": "mesh", "format": "glb", "url": url }] });
     db.update_generation_if_active(id, "completed", 100, Some(&url), None, Some(chrono::Utc::now()), Some(&meta)).await.unwrap();

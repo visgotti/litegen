@@ -26,7 +26,75 @@ pub use webhooks::*;
 /// Trait defining the database operations. Implementations exist for SQLite and PostgreSQL.
 #[async_trait]
 #[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
-pub trait DatabaseStore: Send + Sync {
+pub trait DatabaseStore: GenerationStore + IdempotencyStore + RequestLogStore + StatsStore + AuditStore + ApiKeyStore + WebhookStore + AccountStore + OrgStore + FileStore + Send + Sync {
+    /// The active key with hash `key_hash`, and where the person who made it
+    /// stands in the key's org ([`KeyOwner`]): what authenticating a key
+    /// needs, in one statement where the store can (review 2026-11-11, P14).
+    /// A key with no org counts as `null_org`'s (`None`: no org at all, so an
+    /// owned key with no org is [`KeyOwner::Gone`]). This default runs the
+    /// three lookups it replaces.
+    async fn lookup_api_key_with_owner(&self, key_hash: &str, null_org: Option<&str>) -> Result<Option<(ApiKey, KeyOwner)>, sqlx::Error> {
+        key_owner_by_lookups(self, key_hash, null_org).await
+    }
+
+    /// Whether the database takes one writer at a time (SQLite), so a long
+    /// run of writes holds up every other: the retention sweep's purges of
+    /// the request log and the webhook log then wait between their batches
+    /// (`proxy::retention::SINGLE_WRITER_PAUSE`). Postgres locks only the rows
+    /// a write touches.
+    fn single_writer(&self) -> bool {
+        false
+    }
+
+    // ─── Management ─────────────────────────────────────────────────────
+
+    /// The management-API store (limits, end users, spend, runtime config),
+    /// when this backend has one. Test doubles keep the `None` default and the
+    /// management endpoints answer 501 against them.
+    fn management(&self) -> Option<&dyn crate::management::store::ManagementStore> {
+        None
+    }
+
+    /// The MCP OAuth store (clients, requests, grants, tokens), when this
+    /// backend has one. Test doubles keep the `None` default, and MCP then
+    /// offers no OAuth.
+    fn mcp_oauth(&self) -> Option<&dyn crate::mcp::oauth::store::McpOAuthStore> {
+        None
+    }
+
+    /// Where billed requests record what they reserve (migration 030), when
+    /// this backend keeps it. Test doubles keep the `None` default, and their
+    /// requests reserve unrecorded, as before 030.
+    fn reservations(&self) -> Option<&dyn crate::management::reservations::ReservationStore> {
+        None
+    }
+
+    // ─── Liveness ───────────────────────────────────────────────────────
+
+    /// Liveness ping: execute `SELECT 1`. Returns Ok(()) if DB is reachable.
+    /// Default impl returns Ok(()) (for mock/test implementations).
+    async fn ping(&self) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+
+    // ─── Server secrets ─────────────────────────────────────────────────
+
+    /// The server secret `name`: stored from `generate()` if nobody has stored
+    /// one yet, and the same stored value ever after, whichever replica asks
+    /// and however many ask at once (the first write wins; `generate` runs on
+    /// every call, and its output is dropped when a value is already stored).
+    ///
+    /// The default makes a new value on every call, which is all a test double
+    /// needs. A production store must override it, or every replica keeps its
+    /// own secret.
+    async fn server_secret(&self, _name: &str, generate: &(dyn Fn() -> String + Send + Sync)) -> Result<String, sqlx::Error> {
+        Ok(generate())
+    }
+}
+
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait GenerationStore: Send + Sync {
     // ─── Generations ────────────────────────────────────────────────────────────
 
     /// Insert a new generation row when a video generation is submitted.
@@ -215,44 +283,6 @@ pub trait DatabaseStore: Send + Sync {
         self.update_generation_metadata(id, &merge_metadata(g.metadata.as_ref(), &patch)).await
     }
 
-    // ─── Idempotency keys ───────────────────────────────────────────────
-
-    /// Claim `key` for the request hashing to `request_hash`, within `scope`
-    /// (the owner: one org, app and key), the record held by `held_by` for
-    /// `lease` from the database's now, which the request renews while it
-    /// runs (migration 030). The first caller gets `Started` and then calls
-    /// [`idempotency_complete_held`](Self::idempotency_complete_held) or
-    /// [`idempotency_release_held`](Self::idempotency_release_held). Records
-    /// older than [`IDEMPOTENCY_TTL`] are forgotten, and so is a record in
-    /// progress whose lease lapsed, or, with no lease (an older replica's),
-    /// one older than [`IDEMPOTENCY_IN_PROGRESS_STALE`]. The default (test
-    /// doubles) keeps nothing.
-    async fn idempotency_begin_held(
-        &self,
-        _scope: &str,
-        _key: &str,
-        _request_hash: &str,
-        _held_by: &str,
-        _lease: chrono::Duration,
-    ) -> Result<IdempotencyBegin, sqlx::Error> {
-        Ok(IdempotencyBegin::Started)
-    }
-
-    /// Store the response of the request that holds `key` as `held_by`, only
-    /// while it still holds it: once its lease lapsed and a retry took the
-    /// key over, the first request's response is not stored over the retry's
-    /// record. The default (test doubles) keeps nothing.
-    async fn idempotency_complete_held(&self, _scope: &str, _key: &str, _held_by: &str, _response: &StoredResponse) -> Result<(), sqlx::Error> {
-        Ok(())
-    }
-
-    /// Forget `key`, which its request (`held_by`) was refused before it ran
-    /// anything, only while that request still holds it, so a retry's record
-    /// is not deleted. The default (test doubles) keeps nothing.
-    async fn idempotency_release_held(&self, _scope: &str, _key: &str, _held_by: &str) -> Result<(), sqlx::Error> {
-        Ok(())
-    }
-
     /// Fetch a generation by its local ID.
     async fn get_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error>;
 
@@ -356,6 +386,103 @@ pub trait DatabaseStore: Send + Sync {
     /// Returns the updated row, or `None` if the id doesn't exist or isn't cancellable.
     async fn cancel_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error>;
 
+    /// Say that request `request_id` was answered from the cache (migration
+    /// 036): its log row's `cache_hit`.
+    async fn mark_cache_hit(&self, _request_id: &str) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+
+    // ─── Tenant-scoped reads ────────────────────────────────────────────
+
+    async fn list_generations_for_tenant(
+        &self,
+        _org_id: &str,
+        _app_id: Option<&str>,
+        _page: u32,
+        _per_page: u32,
+    ) -> Result<Vec<Generation>, sqlx::Error> {
+        Ok(vec![])
+    }
+
+    async fn count_generations_for_tenant(
+        &self,
+        _org_id: &str,
+        _app_id: Option<&str>,
+    ) -> Result<i64, sqlx::Error> {
+        Ok(0)
+    }
+
+    /// The org's generations still `pending` or `processing` (with `app_id`,
+    /// one app's): the jobs deleting it would leave running (SEC-INMEM).
+    async fn list_active_generations_for_tenant(
+        &self,
+        _org_id: &str,
+        _app_id: Option<&str>,
+    ) -> Result<Vec<Generation>, sqlx::Error> {
+        Ok(vec![])
+    }
+
+    /// Paginated generations owned by a specific set of API keys within a tenant,
+    /// filtered and counted at the DB layer. Returns `(rows, total_matching)` so
+    /// a read-own member sees their complete history — not just whichever of
+    /// their rows happen to fall inside a truncated in-memory window.
+    async fn list_generations_for_owner(
+        &self,
+        _org_id: &str,
+        _app_id: Option<&str>,
+        _key_ids: &[Uuid],
+        _page: u32,
+        _per_page: u32,
+    ) -> Result<(Vec<Generation>, u64), sqlx::Error> {
+        Ok((Vec::new(), 0))
+    }
+}
+
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait IdempotencyStore: Send + Sync {
+    // ─── Idempotency keys ───────────────────────────────────────────────
+
+    /// Claim `key` for the request hashing to `request_hash`, within `scope`
+    /// (the owner: one org, app and key), the record held by `held_by` for
+    /// `lease` from the database's now, which the request renews while it
+    /// runs (migration 030). The first caller gets `Started` and then calls
+    /// [`idempotency_complete_held`](Self::idempotency_complete_held) or
+    /// [`idempotency_release_held`](Self::idempotency_release_held). Records
+    /// older than [`IDEMPOTENCY_TTL`] are forgotten, and so is a record in
+    /// progress whose lease lapsed, or, with no lease (an older replica's),
+    /// one older than [`IDEMPOTENCY_IN_PROGRESS_STALE`]. The default (test
+    /// doubles) keeps nothing.
+    async fn idempotency_begin_held(
+        &self,
+        _scope: &str,
+        _key: &str,
+        _request_hash: &str,
+        _held_by: &str,
+        _lease: chrono::Duration,
+    ) -> Result<IdempotencyBegin, sqlx::Error> {
+        Ok(IdempotencyBegin::Started)
+    }
+
+    /// Store the response of the request that holds `key` as `held_by`, only
+    /// while it still holds it: once its lease lapsed and a retry took the
+    /// key over, the first request's response is not stored over the retry's
+    /// record. The default (test doubles) keeps nothing.
+    async fn idempotency_complete_held(&self, _scope: &str, _key: &str, _held_by: &str, _response: &StoredResponse) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+
+    /// Forget `key`, which its request (`held_by`) was refused before it ran
+    /// anything, only while that request still holds it, so a retry's record
+    /// is not deleted. The default (test doubles) keeps nothing.
+    async fn idempotency_release_held(&self, _scope: &str, _key: &str, _held_by: &str) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait RequestLogStore: Send + Sync {
     // ─── Request Logs ───────────────────────────────────────────────────
 
     /// `org_id`/`app_id` stamp the tenant; pass `None` when there is no tenant context.
@@ -411,6 +538,170 @@ pub trait DatabaseStore: Send + Sync {
         per_page: u32,
     ) -> Result<(Vec<RequestLog>, u64), sqlx::Error>;
 
+    /// Delete up to `limit` request artifacts (`request_artifacts`: a
+    /// request's prompt, params and output) made before `before`, the oldest
+    /// first: one batch of the retention sweep's purge of the request log
+    /// (`logs.artifact_retention_days`). Their log rows stay. Returns how many
+    /// it deleted.
+    async fn purge_request_artifacts(&self, _before: chrono::DateTime<chrono::Utc>, _limit: u32) -> Result<u64, sqlx::Error> {
+        Ok(0)
+    }
+
+    /// Delete up to `limit` request log rows made before `before`, the oldest
+    /// first, each with its spend tags (`request_log_tags`): one batch of the
+    /// retention sweep's purge of the request log (`logs.retention_days`).
+    /// Never a generation row, though an async job's log row has its id.
+    /// Returns how many log rows it deleted.
+    async fn purge_request_logs(&self, _before: chrono::DateTime<chrono::Utc>, _limit: u32) -> Result<u64, sqlx::Error> {
+        Ok(0)
+    }
+
+    // ─── Request Artifacts ──────────────────────────────────────────────
+
+    /// Store a request artifact (fire-and-forget; spawned async).
+    /// Default impl is a no-op so test mocks don't break.
+    async fn insert_request_artifact(&self, _a: &RequestArtifact) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+
+    /// Look up a request artifact by its request_id.
+    /// Default impl returns None (for mock/test implementations).
+    async fn get_request_artifact(&self, _request_id: &str) -> Result<Option<RequestArtifact>, sqlx::Error> {
+        Ok(None)
+    }
+
+    async fn get_request_logs_for_tenant(
+        &self,
+        _org_id: &str,
+        _app_id: Option<&str>,
+        _page: u32,
+        _per_page: u32,
+    ) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
+        Ok((Vec::new(), 0))
+    }
+
+    /// Tenant-scoped, filtered, paginated request logs — filtered and counted at
+    /// the DB so a filtered or deep-page query returns the true matching set and
+    /// total, not a slice of a truncated in-memory window. `from`/`to` are bound
+    /// as real timestamps (correct on Postgres TIMESTAMPTZ; lexicographic on the
+    /// fixed-width SQLite text column).
+    async fn get_request_logs_for_tenant_filtered(
+        &self,
+        _org_id: &str,
+        _app_id: Option<&str>,
+        _filter: &RequestLogFilter<'_>,
+        _page: u32,
+        _per_page: u32,
+    ) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
+        Ok((Vec::new(), 0))
+    }
+}
+
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait StatsStore: Send + Sync {
+    // ─── Stats ──────────────────────────────────────────────────────────
+
+    // superseded by get_stats_for_tenant for the API (kept for tests/back-compat)
+    async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error>;
+
+    /// Tenant-scoped aggregate stats: same shape as `get_stats` but restricted to
+    /// `org_id` (and `app_id` when `Some`), and to requests whose `metadata`
+    /// holds every `(key, value)` pair given (L17). Default impl returns empty
+    /// stats so mock/test implementations still compile.
+    async fn get_stats_for_tenant(
+        &self,
+        _org_id: &str,
+        _app_id: Option<&str>,
+        _metadata: &[(String, String)],
+    ) -> Result<ProxyStats, sqlx::Error> {
+        Ok(ProxyStats {
+            total_requests: 0,
+            successful_requests: 0,
+            failed_requests: 0,
+            total_cost_usd: 0.0,
+            avg_latency_ms: 0.0,
+            requests_per_minute: 0.0,
+            models_used: Vec::new(),
+            providers_used: Vec::new(),
+            latency_percentiles: LatencyPercentiles {
+                p50_ms: 0.0,
+                p95_ms: 0.0,
+                p99_ms: 0.0,
+                sample_count: 0,
+                window_minutes: 60,
+            },
+        })
+    }
+
+    /// Compute latency percentiles (p50/p95/p99) for completed requests in the
+    /// last `since_minutes` minutes.  Capped at 10 000 samples.
+    /// Default impl returns zeroed percentiles (for mock/test implementations).
+    async fn latency_percentiles(&self, since_minutes: i64) -> Result<LatencyPercentiles, sqlx::Error> {
+        Ok(LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: since_minutes })
+    }
+}
+
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait AuditStore: Send + Sync {
+    // ─── Audit Log ──────────────────────────────────────────────────────
+
+    /// Insert a single audit log entry, under the org it names; `org_id` None
+    /// files it under no org. The server picks the org (`api::audit::audit_org`).
+    /// Default impl is a no-op (for mock/test implementations).
+    async fn insert_audit_log(&self, _entry: &AuditLogEntry) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+
+    /// Move the audit entries filed under `org_id` that the master key wrote
+    /// (no `actor_key_id`, `actor_label` `"master-key"`, as every audit writer
+    /// records it) for one of `actions` to no org (`org_id` NULL). Returns
+    /// how many moved; a second call moves none. The hosted start-up step
+    /// `api::audit::move_operator_entries_out_of_the_default_org`.
+    /// Default impl moves nothing (for mock/test implementations).
+    async fn move_master_key_audit_entries_to_no_org(&self, _org_id: &str, _actions: &[&str]) -> Result<u64, sqlx::Error> {
+        Ok(0)
+    }
+
+    /// Paginated list of audit log entries with optional filters.
+    /// Returns `(entries, total_count)`.
+    /// Default impl returns an empty list (for mock/test implementations).
+    async fn list_audit_log(
+        &self,
+        _filter: &AuditLogFilter,
+        _page: u32,
+        _per_page: u32,
+    ) -> Result<(Vec<AuditLogEntry>, i64), sqlx::Error> {
+        Ok((Vec::new(), 0))
+    }
+
+    async fn list_audit_log_for_tenant(
+        &self,
+        _org_id: &str,
+        _page: u32,
+        _per_page: u32,
+    ) -> Result<(Vec<AuditLogEntry>, i64), sqlx::Error> {
+        Ok((Vec::new(), 0))
+    }
+
+    /// Tenant-scoped, filtered, paginated audit log (see
+    /// `get_request_logs_for_tenant_filtered`): the entries filed under one
+    /// org, or under none ([`AuditLogOrg`]).
+    async fn list_audit_log_for_tenant_filtered(
+        &self,
+        _org: AuditLogOrg<'_>,
+        _filter: &TenantAuditFilter<'_>,
+        _page: u32,
+        _per_page: u32,
+    ) -> Result<(Vec<AuditLogEntry>, u64), sqlx::Error> {
+        Ok((Vec::new(), 0))
+    }
+}
+
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait ApiKeyStore: Send + Sync {
     // ─── API Keys ───────────────────────────────────────────────────────
 
     async fn create_api_key(
@@ -434,16 +725,6 @@ pub trait DatabaseStore: Send + Sync {
 
     /// Look up a key by its SHA-256 hash. Only returns active, non-expired keys.
     async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error>;
-
-    /// The active key with hash `key_hash`, and where the person who made it
-    /// stands in the key's org ([`KeyOwner`]): what authenticating a key
-    /// needs, in one statement where the store can (review 2026-11-11, P14).
-    /// A key with no org counts as `null_org`'s (`None`: no org at all, so an
-    /// owned key with no org is [`KeyOwner::Gone`]). This default runs the
-    /// three lookups it replaces.
-    async fn lookup_api_key_with_owner(&self, key_hash: &str, null_org: Option<&str>) -> Result<Option<(ApiKey, KeyOwner)>, sqlx::Error> {
-        key_owner_by_lookups(self, key_hash, null_org).await
-    }
 
     /// Atomically add `cost_usd` to `tokens_used`.
     /// Returns the new `tokens_used` value.
@@ -510,78 +791,33 @@ pub trait DatabaseStore: Send + Sync {
         Ok(None)
     }
 
-    // ─── Stats ──────────────────────────────────────────────────────────
+    // ─── API Keys (tenant-scoped create / list) ─────────────────────────
 
-    // superseded by get_stats_for_tenant for the API (kept for tests/back-compat)
-    async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error>;
-
-    /// Tenant-scoped aggregate stats: same shape as `get_stats` but restricted to
-    /// `org_id` (and `app_id` when `Some`), and to requests whose `metadata`
-    /// holds every `(key, value)` pair given (L17). Default impl returns empty
-    /// stats so mock/test implementations still compile.
-    async fn get_stats_for_tenant(
+    async fn create_api_key_scoped(
         &self,
         _org_id: &str,
-        _app_id: Option<&str>,
-        _metadata: &[(String, String)],
-    ) -> Result<ProxyStats, sqlx::Error> {
-        Ok(ProxyStats {
-            total_requests: 0,
-            successful_requests: 0,
-            failed_requests: 0,
-            total_cost_usd: 0.0,
-            avg_latency_ms: 0.0,
-            requests_per_minute: 0.0,
-            models_used: Vec::new(),
-            providers_used: Vec::new(),
-            latency_percentiles: LatencyPercentiles {
-                p50_ms: 0.0,
-                p95_ms: 0.0,
-                p99_ms: 0.0,
-                sample_count: 0,
-                window_minutes: 60,
-            },
-        })
+        _app_id: &str,
+        _public_id: &str,
+        _name: &str,
+        _key_hash: &str,
+        _key_prefix: &str,
+        _token_quota: Option<f64>,
+        _rpm_limit: Option<u32>,
+        _scopes: &str,
+        _webhook_url: Option<&str>,
+        _expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<ApiKey, sqlx::Error> {
+        Err(sqlx::Error::RowNotFound)
     }
 
-    /// Compute latency percentiles (p50/p95/p99) for completed requests in the
-    /// last `since_minutes` minutes.  Capped at 10 000 samples.
-    /// Default impl returns zeroed percentiles (for mock/test implementations).
-    async fn latency_percentiles(&self, since_minutes: i64) -> Result<LatencyPercentiles, sqlx::Error> {
-        Ok(LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: since_minutes })
+    async fn list_api_keys_for_app(&self, _app_id: &str) -> Result<Vec<ApiKey>, sqlx::Error> {
+        Ok(vec![])
     }
+}
 
-    // ─── Audit Log ──────────────────────────────────────────────────────
-
-    /// Insert a single audit log entry, under the org it names; `org_id` None
-    /// files it under no org. The server picks the org (`api::audit::audit_org`).
-    /// Default impl is a no-op (for mock/test implementations).
-    async fn insert_audit_log(&self, _entry: &AuditLogEntry) -> Result<(), sqlx::Error> {
-        Ok(())
-    }
-
-    /// Move the audit entries filed under `org_id` that the master key wrote
-    /// (no `actor_key_id`, `actor_label` `"master-key"`, as every audit writer
-    /// records it) for one of `actions` to no org (`org_id` NULL). Returns
-    /// how many moved; a second call moves none. The hosted start-up step
-    /// `api::audit::move_operator_entries_out_of_the_default_org`.
-    /// Default impl moves nothing (for mock/test implementations).
-    async fn move_master_key_audit_entries_to_no_org(&self, _org_id: &str, _actions: &[&str]) -> Result<u64, sqlx::Error> {
-        Ok(0)
-    }
-
-    /// Paginated list of audit log entries with optional filters.
-    /// Returns `(entries, total_count)`.
-    /// Default impl returns an empty list (for mock/test implementations).
-    async fn list_audit_log(
-        &self,
-        _filter: &AuditLogFilter,
-        _page: u32,
-        _per_page: u32,
-    ) -> Result<(Vec<AuditLogEntry>, i64), sqlx::Error> {
-        Ok((Vec::new(), 0))
-    }
-
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait WebhookStore: Send + Sync {
     // ─── Webhook Delivery Log ────────────────────────────────────────────
 
     /// Record one webhook delivery attempt.
@@ -706,79 +942,11 @@ pub trait DatabaseStore: Send + Sync {
     async fn purge_webhook_log(&self, _days: u32, _limit: u32) -> Result<WebhookLogPurged, sqlx::Error> {
         Ok(WebhookLogPurged::default())
     }
+}
 
-    /// Delete up to `limit` request artifacts (`request_artifacts`: a
-    /// request's prompt, params and output) made before `before`, the oldest
-    /// first: one batch of the retention sweep's purge of the request log
-    /// (`logs.artifact_retention_days`). Their log rows stay. Returns how many
-    /// it deleted.
-    async fn purge_request_artifacts(&self, _before: chrono::DateTime<chrono::Utc>, _limit: u32) -> Result<u64, sqlx::Error> {
-        Ok(0)
-    }
-
-    /// Delete up to `limit` request log rows made before `before`, the oldest
-    /// first, each with its spend tags (`request_log_tags`): one batch of the
-    /// retention sweep's purge of the request log (`logs.retention_days`).
-    /// Never a generation row, though an async job's log row has its id.
-    /// Returns how many log rows it deleted.
-    async fn purge_request_logs(&self, _before: chrono::DateTime<chrono::Utc>, _limit: u32) -> Result<u64, sqlx::Error> {
-        Ok(0)
-    }
-
-    /// Whether the database takes one writer at a time (SQLite), so a long
-    /// run of writes holds up every other: the retention sweep's purges of
-    /// the request log and the webhook log then wait between their batches
-    /// (`proxy::retention::SINGLE_WRITER_PAUSE`). Postgres locks only the rows
-    /// a write touches.
-    fn single_writer(&self) -> bool {
-        false
-    }
-
-    // ─── Request Artifacts ──────────────────────────────────────────────
-
-    /// Store a request artifact (fire-and-forget; spawned async).
-    /// Default impl is a no-op so test mocks don't break.
-    async fn insert_request_artifact(&self, _a: &RequestArtifact) -> Result<(), sqlx::Error> {
-        Ok(())
-    }
-
-    /// Look up a request artifact by its request_id.
-    /// Default impl returns None (for mock/test implementations).
-    async fn get_request_artifact(&self, _request_id: &str) -> Result<Option<RequestArtifact>, sqlx::Error> {
-        Ok(None)
-    }
-
-    // ─── Management ─────────────────────────────────────────────────────
-
-    /// The management-API store (limits, end users, spend, runtime config),
-    /// when this backend has one. Test doubles keep the `None` default and the
-    /// management endpoints answer 501 against them.
-    fn management(&self) -> Option<&dyn crate::management::store::ManagementStore> {
-        None
-    }
-
-    /// The MCP OAuth store (clients, requests, grants, tokens), when this
-    /// backend has one. Test doubles keep the `None` default, and MCP then
-    /// offers no OAuth.
-    fn mcp_oauth(&self) -> Option<&dyn crate::mcp::oauth::store::McpOAuthStore> {
-        None
-    }
-
-    /// Where billed requests record what they reserve (migration 030), when
-    /// this backend keeps it. Test doubles keep the `None` default, and their
-    /// requests reserve unrecorded, as before 030.
-    fn reservations(&self) -> Option<&dyn crate::management::reservations::ReservationStore> {
-        None
-    }
-
-    // ─── Liveness ───────────────────────────────────────────────────────
-
-    /// Liveness ping: execute `SELECT 1`. Returns Ok(()) if DB is reachable.
-    /// Default impl returns Ok(()) (for mock/test implementations).
-    async fn ping(&self) -> Result<(), sqlx::Error> {
-        Ok(())
-    }
-
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait AccountStore: Send + Sync {
     // ─── Users ──────────────────────────────────────────────────────────
 
     async fn create_user(&self, _user: &User) -> Result<(), sqlx::Error> {
@@ -1097,56 +1265,6 @@ pub trait DatabaseStore: Send + Sync {
         Ok(vec![])
     }
 
-    // ─── Organizations ──────────────────────────────────────────────────
-    // Default impls return empty/Ok/None/false so mock/test implementations
-    // (and backends not yet migrated) still compile.
-
-    async fn create_organization(&self, _o: &Organization) -> Result<(), sqlx::Error> {
-        Ok(())
-    }
-
-    /// `org`, its Owner's membership and its first `app`, made together,
-    /// with the Owner's account too when `owner` is [`OrgOwner::New`] (a
-    /// hosted signup): a failed write leaves none of them. This default
-    /// takes the steps one at a time.
-    async fn create_org_with_owner(&self, org: &Organization, app: &Application, owner: OrgOwner<'_>) -> Result<(), sqlx::Error> {
-        if let OrgOwner::New(user) = owner {
-            self.create_user(user).await?;
-        }
-        self.create_organization(org).await?;
-        self.add_org_member(&org.id, owner.user_id(), Role::Owner).await?;
-        self.create_application(app).await?;
-        Ok(())
-    }
-
-    async fn get_organization(&self, _id: &str) -> Result<Option<Organization>, sqlx::Error> {
-        Ok(None)
-    }
-
-    async fn get_org_by_slug(&self, _slug: &str) -> Result<Option<Organization>, sqlx::Error> {
-        Ok(None)
-    }
-
-    /// Organizations the user belongs to, paired with their role in each.
-    async fn list_orgs_for_user(
-        &self,
-        _user_id: &str,
-    ) -> Result<Vec<(Organization, Role)>, sqlx::Error> {
-        Ok(vec![])
-    }
-
-    async fn update_organization(
-        &self,
-        _id: &str,
-        _name: Option<&str>,
-    ) -> Result<Option<Organization>, sqlx::Error> {
-        Ok(None)
-    }
-
-    async fn delete_organization(&self, _id: &str) -> Result<bool, sqlx::Error> {
-        Ok(false)
-    }
-
     // ─── Members ────────────────────────────────────────────────────────
 
     async fn add_org_member(
@@ -1206,6 +1324,60 @@ pub trait DatabaseStore: Send + Sync {
         _new_owner_user_id: &str,
     ) -> Result<(), sqlx::Error> {
         Err(sqlx::Error::Protocol("transfer_deployment_owner is not implemented by this store".into()))
+    }
+}
+
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait OrgStore: AccountStore + Send + Sync {
+    // ─── Organizations ──────────────────────────────────────────────────
+    // Default impls return empty/Ok/None/false so mock/test implementations
+    // (and backends not yet migrated) still compile.
+
+    async fn create_organization(&self, _o: &Organization) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+
+    /// `org`, its Owner's membership and its first `app`, made together,
+    /// with the Owner's account too when `owner` is [`OrgOwner::New`] (a
+    /// hosted signup): a failed write leaves none of them. This default
+    /// takes the steps one at a time.
+    async fn create_org_with_owner(&self, org: &Organization, app: &Application, owner: OrgOwner<'_>) -> Result<(), sqlx::Error> {
+        if let OrgOwner::New(user) = owner {
+            self.create_user(user).await?;
+        }
+        self.create_organization(org).await?;
+        self.add_org_member(&org.id, owner.user_id(), Role::Owner).await?;
+        self.create_application(app).await?;
+        Ok(())
+    }
+
+    async fn get_organization(&self, _id: &str) -> Result<Option<Organization>, sqlx::Error> {
+        Ok(None)
+    }
+
+    async fn get_org_by_slug(&self, _slug: &str) -> Result<Option<Organization>, sqlx::Error> {
+        Ok(None)
+    }
+
+    /// Organizations the user belongs to, paired with their role in each.
+    async fn list_orgs_for_user(
+        &self,
+        _user_id: &str,
+    ) -> Result<Vec<(Organization, Role)>, sqlx::Error> {
+        Ok(vec![])
+    }
+
+    async fn update_organization(
+        &self,
+        _id: &str,
+        _name: Option<&str>,
+    ) -> Result<Option<Organization>, sqlx::Error> {
+        Ok(None)
+    }
+
+    async fn delete_organization(&self, _id: &str) -> Result<bool, sqlx::Error> {
+        Ok(false)
     }
 
     // ─── Applications ───────────────────────────────────────────────────
@@ -1271,6 +1443,41 @@ pub trait DatabaseStore: Send + Sync {
         Ok(false)
     }
 
+    // ─── Model Allowlists ───────────────────────────────────────────────────────
+
+    async fn get_org_allowed_models(&self, _org_id: &str) -> Result<Vec<String>, sqlx::Error> {
+        Ok(vec![])
+    }
+
+    async fn set_org_allowed_models(
+        &self,
+        _org_id: &str,
+        _models: &[String],
+    ) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+
+    /// Returns `(mode, model_ids)`. `mode` defaults to `"all"` if no row exists.
+    async fn get_app_model_access(
+        &self,
+        _app_id: &str,
+    ) -> Result<(String, Vec<String>), sqlx::Error> {
+        Ok(("all".to_string(), vec![]))
+    }
+
+    async fn set_app_model_access(
+        &self,
+        _app_id: &str,
+        _mode: &str,
+        _models: &[String],
+    ) -> Result<(), sqlx::Error> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+#[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
+pub trait FileStore: GenerationStore + Send + Sync {
     // ─── Per-app BYO storage config ─────────────────────────────────────
 
     async fn upsert_app_storage(&self, _input: &AppStorageUpsert) -> Result<(), sqlx::Error> {
@@ -1419,12 +1626,6 @@ pub trait DatabaseStore: Send + Sync {
         false
     }
 
-    /// Say that request `request_id` was answered from the cache (migration
-    /// 036): its log row's `cache_hit`.
-    async fn mark_cache_hit(&self, _request_id: &str) -> Result<(), sqlx::Error> {
-        Ok(())
-    }
-
     // ─── Revoked links ──────────────────────────────────────────────────
 
     /// Refuse every link litegen signed before `at` in a scope: `gateway`
@@ -1438,166 +1639,5 @@ pub trait DatabaseStore: Send + Sync {
     /// the gateway's, its app's (when it has one) and its own.
     async fn links_revoked_at(&self, _app_id: Option<&str>, _generation_id: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
         Ok(None)
-    }
-
-    // ─── Server secrets ─────────────────────────────────────────────────
-
-    /// The server secret `name`: stored from `generate()` if nobody has stored
-    /// one yet, and the same stored value ever after, whichever replica asks
-    /// and however many ask at once (the first write wins; `generate` runs on
-    /// every call, and its output is dropped when a value is already stored).
-    ///
-    /// The default makes a new value on every call, which is all a test double
-    /// needs. A production store must override it, or every replica keeps its
-    /// own secret.
-    async fn server_secret(&self, _name: &str, generate: &(dyn Fn() -> String + Send + Sync)) -> Result<String, sqlx::Error> {
-        Ok(generate())
-    }
-
-    // ─── Model Allowlists ───────────────────────────────────────────────────────
-
-    async fn get_org_allowed_models(&self, _org_id: &str) -> Result<Vec<String>, sqlx::Error> {
-        Ok(vec![])
-    }
-
-    async fn set_org_allowed_models(
-        &self,
-        _org_id: &str,
-        _models: &[String],
-    ) -> Result<(), sqlx::Error> {
-        Ok(())
-    }
-
-    /// Returns `(mode, model_ids)`. `mode` defaults to `"all"` if no row exists.
-    async fn get_app_model_access(
-        &self,
-        _app_id: &str,
-    ) -> Result<(String, Vec<String>), sqlx::Error> {
-        Ok(("all".to_string(), vec![]))
-    }
-
-    async fn set_app_model_access(
-        &self,
-        _app_id: &str,
-        _mode: &str,
-        _models: &[String],
-    ) -> Result<(), sqlx::Error> {
-        Ok(())
-    }
-
-    // ─── API Keys (tenant-scoped create / list) ─────────────────────────
-
-    async fn create_api_key_scoped(
-        &self,
-        _org_id: &str,
-        _app_id: &str,
-        _public_id: &str,
-        _name: &str,
-        _key_hash: &str,
-        _key_prefix: &str,
-        _token_quota: Option<f64>,
-        _rpm_limit: Option<u32>,
-        _scopes: &str,
-        _webhook_url: Option<&str>,
-        _expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<ApiKey, sqlx::Error> {
-        Err(sqlx::Error::RowNotFound)
-    }
-
-    async fn list_api_keys_for_app(&self, _app_id: &str) -> Result<Vec<ApiKey>, sqlx::Error> {
-        Ok(vec![])
-    }
-
-    // ─── Tenant-scoped reads ────────────────────────────────────────────
-
-    async fn list_generations_for_tenant(
-        &self,
-        _org_id: &str,
-        _app_id: Option<&str>,
-        _page: u32,
-        _per_page: u32,
-    ) -> Result<Vec<Generation>, sqlx::Error> {
-        Ok(vec![])
-    }
-
-    async fn count_generations_for_tenant(
-        &self,
-        _org_id: &str,
-        _app_id: Option<&str>,
-    ) -> Result<i64, sqlx::Error> {
-        Ok(0)
-    }
-
-    /// The org's generations still `pending` or `processing` (with `app_id`,
-    /// one app's): the jobs deleting it would leave running (SEC-INMEM).
-    async fn list_active_generations_for_tenant(
-        &self,
-        _org_id: &str,
-        _app_id: Option<&str>,
-    ) -> Result<Vec<Generation>, sqlx::Error> {
-        Ok(vec![])
-    }
-
-    async fn get_request_logs_for_tenant(
-        &self,
-        _org_id: &str,
-        _app_id: Option<&str>,
-        _page: u32,
-        _per_page: u32,
-    ) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
-        Ok((Vec::new(), 0))
-    }
-
-    async fn list_audit_log_for_tenant(
-        &self,
-        _org_id: &str,
-        _page: u32,
-        _per_page: u32,
-    ) -> Result<(Vec<AuditLogEntry>, i64), sqlx::Error> {
-        Ok((Vec::new(), 0))
-    }
-
-    /// Tenant-scoped, filtered, paginated request logs — filtered and counted at
-    /// the DB so a filtered or deep-page query returns the true matching set and
-    /// total, not a slice of a truncated in-memory window. `from`/`to` are bound
-    /// as real timestamps (correct on Postgres TIMESTAMPTZ; lexicographic on the
-    /// fixed-width SQLite text column).
-    async fn get_request_logs_for_tenant_filtered(
-        &self,
-        _org_id: &str,
-        _app_id: Option<&str>,
-        _filter: &RequestLogFilter<'_>,
-        _page: u32,
-        _per_page: u32,
-    ) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
-        Ok((Vec::new(), 0))
-    }
-
-    /// Tenant-scoped, filtered, paginated audit log (see
-    /// `get_request_logs_for_tenant_filtered`): the entries filed under one
-    /// org, or under none ([`AuditLogOrg`]).
-    async fn list_audit_log_for_tenant_filtered(
-        &self,
-        _org: AuditLogOrg<'_>,
-        _filter: &TenantAuditFilter<'_>,
-        _page: u32,
-        _per_page: u32,
-    ) -> Result<(Vec<AuditLogEntry>, u64), sqlx::Error> {
-        Ok((Vec::new(), 0))
-    }
-
-    /// Paginated generations owned by a specific set of API keys within a tenant,
-    /// filtered and counted at the DB layer. Returns `(rows, total_matching)` so
-    /// a read-own member sees their complete history — not just whichever of
-    /// their rows happen to fall inside a truncated in-memory window.
-    async fn list_generations_for_owner(
-        &self,
-        _org_id: &str,
-        _app_id: Option<&str>,
-        _key_ids: &[Uuid],
-        _page: u32,
-        _per_page: u32,
-    ) -> Result<(Vec<Generation>, u64), sqlx::Error> {
-        Ok((Vec::new(), 0))
     }
 }

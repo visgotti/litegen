@@ -91,7 +91,7 @@ pub(in crate::api::handlers) async fn settle_quota(state: &AppState, mut hold: Q
 mod quota_hold_tests {
     use super::*;
     use crate::db::sqlite::SqliteDatabase;
-    use crate::db::DatabaseStore;
+    use crate::db::prelude::*;
 
     async fn tokens_used(db: &SqliteDatabase, key: &uuid::Uuid) -> f64 {
         db.get_api_key(key).await.unwrap().unwrap().tokens_used

@@ -2,6 +2,7 @@
 //! submitted like any 3D job, each delivered with what litegen measured — the
 //! texture maps, the triangle count, and the parts.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
@@ -76,7 +77,6 @@ async fn texturing_paints_the_source_and_the_manifest_names_its_maps() {
 
 #[tokio::test]
 async fn a_texture_request_says_what_to_paint_and_asks_a_size_the_model_makes() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let src = source(&app).await;
     let logged = db.get_request_logs(1, 100).await.unwrap().0.len();

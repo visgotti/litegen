@@ -3,6 +3,7 @@
 //! and the charge alike, so a request away from the default costs what the
 //! vendor will bill for it — before, during and after.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
@@ -140,7 +141,6 @@ async fn a_ratio_an_image_overrides_is_refused_before_it_is_quoted() {
 /// generation reserved, before its adapter refused it.
 #[tokio::test]
 async fn a_text_to_video_request_with_no_prompt_is_refused_before_it_is_quoted_or_reserved() {
-    use litegen::db::DatabaseStore;
     let dir = tempfile::tempdir().unwrap().keep();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["runway", "tokenhub"] {
@@ -211,7 +211,6 @@ const LAST_FRAME_NEEDS_A_FIRST: &[(&str, bool, &str)] = &[
 #[tokio::test]
 async fn a_last_frame_without_a_first_is_refused_before_it_is_quoted_or_reserved() {
     use base64::Engine;
-    use litegen::db::DatabaseStore;
     let configured = ["bytedance", "fal", "ideogram", "kling", "pixverse", "runway", "tokenhub", "vidu", "luma", "minimax"];
     let dir = tempfile::tempdir().unwrap().keep();
     let (app, db) = harness::app_with(&dir, |cfg| {
@@ -278,7 +277,6 @@ async fn a_last_frame_without_a_first_is_refused_before_it_is_quoted_or_reserved
 #[tokio::test]
 async fn a_reference_that_needs_a_first_frame_is_refused_without_one_before_it_is_quoted_or_reserved() {
     use base64::Engine;
-    use litegen::db::DatabaseStore;
     let mut models_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     models_dir.pop();
     models_dir.push("models");
@@ -341,7 +339,6 @@ async fn a_reference_that_needs_a_first_frame_is_refused_without_one_before_it_i
 /// is quoted.
 #[tokio::test]
 async fn a_request_the_vendor_refuses_across_two_fields_is_refused_at_the_quote_in_its_words() {
-    use litegen::db::DatabaseStore;
     let dir = tempfile::tempdir().unwrap().keep();
     let (app, db) = harness::app_with(&dir, |cfg| {
         cfg.providers.insert("tokenhub".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
@@ -368,7 +365,6 @@ async fn a_request_the_vendor_refuses_across_two_fields_is_refused_at_the_quote_
 #[tokio::test]
 async fn a_direct_vendors_two_field_rule_is_refused_at_the_quote_in_its_words() {
     use base64::Engine;
-    use litegen::db::DatabaseStore;
     let dir = tempfile::tempdir().unwrap().keep();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["kling", "luma", "pixverse", "minimax", "bedrock"] {
@@ -427,7 +423,6 @@ async fn a_direct_vendors_two_field_rule_is_refused_at_the_quote_in_its_words() 
 #[tokio::test]
 async fn a_rule_of_the_endpoint_the_images_choose_is_refused_at_the_quote_in_its_words() {
     use base64::Engine;
-    use litegen::db::DatabaseStore;
     let dir = tempfile::tempdir().unwrap().keep();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["vidu", "fal", "ideogram"] {
@@ -517,7 +512,6 @@ async fn a_rule_of_the_endpoint_the_images_choose_is_refused_at_the_quote_in_its
 #[tokio::test]
 async fn an_image_rule_the_catalog_cant_say_is_refused_at_the_quote_in_its_words() {
     use base64::Engine;
-    use litegen::db::DatabaseStore;
     let dir = tempfile::tempdir().unwrap().keep();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["tokenhub", "kling", "hunyuan", "ideogram", "runway", "stability", "fal", "bfl"] {
@@ -639,7 +633,6 @@ async fn an_image_rule_the_catalog_cant_say_is_refused_at_the_quote_in_its_words
 #[tokio::test]
 async fn a_frame_with_a_reference_is_refused_before_it_is_quoted_or_reserved() {
     use base64::Engine;
-    use litegen::db::DatabaseStore;
     let dir = tempfile::tempdir().unwrap().keep();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["vidu", "tokenhub"] {

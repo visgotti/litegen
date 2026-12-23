@@ -2,6 +2,7 @@
 //! request (never reference bytes), and a submit whose row could not be
 //! written fails instead of answering with an id nothing can poll.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -52,7 +53,6 @@ async fn a_video_submit_whose_row_cannot_be_written_fails() {
 /// running: its log row says failed, and nothing tracks the job any more.
 #[tokio::test]
 async fn an_unrecorded_video_job_is_logged_failed_and_let_go() {
-    use litegen::db::DatabaseStore;
     let (app, db, raw, _dir) = app_on_file().await;
     refuse_generation_inserts(&raw).await;
     let (status, body) = post(&app, "/v1/videos/generations", &json!({ "model": "mock/video-gen", "prompt": "a wave" })).await;
@@ -66,7 +66,6 @@ async fn an_unrecorded_video_job_is_logged_failed_and_let_go() {
 
 #[tokio::test]
 async fn an_unrecorded_3d_job_is_logged_failed() {
-    use litegen::db::DatabaseStore;
     let (app, db, raw, _dir) = app_on_file().await;
     refuse_generation_inserts(&raw).await;
     let (status, body) = post(&app, "/v1/models3d/generations", &json!({ "model": "mock/mesh-3d", "prompt": "a chair" })).await;
@@ -129,7 +128,6 @@ async fn a_video_id_answers_on_the_very_next_request() {
 
 #[tokio::test]
 async fn the_row_records_the_request_but_never_reference_bytes() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let png = litegen::providers::image::mock::MockProvider::placeholder_png();
     let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
@@ -239,7 +237,6 @@ async fn signed_up(app: &axum::Router, email: &str, org_name: &str) -> (String, 
 /// instead of polling it and handing it to whoever asked.
 #[tokio::test]
 async fn a_job_whose_org_another_replica_deleted_answers_no_one_here() {
-    use litegen::db::DatabaseStore;
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(litegen::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_in(db.clone(), dir.path(), |_| {}, Some("test-master-key"), litegen::config::Mode::Hosted).await;

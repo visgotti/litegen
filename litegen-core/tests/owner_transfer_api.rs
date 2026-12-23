@@ -13,10 +13,10 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
+use litegen::db::prelude::*;
 use litegen::api::middleware::DEFAULT_ORG_ID;
 use litegen::config::Mode;
 use litegen::db::sqlite::SqliteDatabase;
-use litegen::db::DatabaseStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 

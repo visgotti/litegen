@@ -3,6 +3,7 @@
 //! it at an unguessable litegen URL that answers for an hour and outlives the
 //! request; one that takes `data:` URIs keeps getting them.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -69,7 +70,6 @@ async fn a_url_only_vendor_fetches_the_upload_from_an_unguessable_litegen_url() 
 
 #[tokio::test]
 async fn with_no_public_address_a_url_only_vendor_is_refused_before_billing() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await; // http://127.0.0.1:…
     let (status, resp) = post(&app, "/v1/images/generations", with_ref("mock/url-only-image", &png())).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");

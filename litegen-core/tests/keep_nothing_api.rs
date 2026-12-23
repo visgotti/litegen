@@ -7,6 +7,7 @@ mod harness;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use litegen::db::prelude::*;
 use litegen::api::middleware::DEFAULT_APP_ID;
 use litegen::proxy::storage::{ImageStore, ImageStoreError};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -378,7 +379,6 @@ async fn a_3d_job_that_keeps_nothing_hands_out_the_vendors_files() {
 /// writes nothing.
 #[tokio::test]
 async fn a_3d_job_the_poller_finishes_keeping_nothing_hands_out_the_vendors_files() {
-    use litegen::db::DatabaseStore;
     let dir = tempfile::tempdir().expect("asset dir").keep();
     let db = Arc::new(litegen::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_in(db.clone(), &dir, |_| {}, Some(MASTER), litegen::config::Mode::SingleTenant).await;
@@ -409,7 +409,6 @@ async fn a_3d_job_the_poller_finishes_keeping_nothing_hands_out_the_vendors_file
 /// A finished video of the default app whose file litegen did not keep: the
 /// vendor's link is `vendor_url`.
 async fn kept_nothing_video(db: &litegen::db::sqlite::SqliteDatabase, id: &str, vendor_url: &str) {
-    use litegen::db::DatabaseStore;
     db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
     let meta = serde_json::json!({
         "keep_outputs": false,
@@ -527,7 +526,6 @@ async fn a_vendor_link_to_a_private_address_is_not_fetched() {
 /// A finished 3D generation of the default app whose mesh litegen did not
 /// keep: the vendor's link is `vendor_url`.
 async fn kept_nothing_mesh(db: &litegen::db::sqlite::SqliteDatabase, id: &str, vendor_url: &str) {
-    use litegen::db::DatabaseStore;
     db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
     let meta = serde_json::json!({
         "keep_outputs": false,

@@ -1,6 +1,7 @@
 //! Integration-style tests for the org/app/member/provider-credential endpoints.
 //! Use a real in-memory SqliteDatabase + the actual router in hosted mode.
 
+use crate::db::prelude::*;
 use std::sync::Arc;
 
 use axum::{

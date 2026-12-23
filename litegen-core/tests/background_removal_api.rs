@@ -2,6 +2,7 @@
 //! `POST /v1/images/generations` with only an `init` image — and return an
 //! RGBA PNG; the listing says which models do it.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -70,7 +71,6 @@ async fn the_flat_background_comes_off_and_the_subject_stays_exactly() {
 
 #[tokio::test]
 async fn a_background_removal_model_takes_only_an_image_and_says_so_before_billing() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let model = "mock/remove-background";
     for (body, code) in [

@@ -186,7 +186,7 @@ pub async fn record_files_of_a_vanished_generation(
 ///
 /// It looks the tenant up, except for a request that made no generation on a
 /// database whose keys tie every row a request writes to its tenant
-/// ([`DatabaseStore::request_rows_reference_their_tenant`]: Postgres). There
+/// ([`FileStore::request_rows_reference_their_tenant`]: Postgres). There
 /// a row written after the delete is refused, one written before it is
 /// deleted with it, and one written while it runs makes it start again and
 /// take it, so the lookup could only find nothing to do. A request that made
@@ -290,6 +290,7 @@ pub fn spawn_tenant_file_deleter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::prelude::*;
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -571,6 +572,7 @@ mod after_the_delete_tests {
     use crate::api::middleware::{AppState, KeyContext, DEFAULT_APP_ID};
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::DatabaseStore;
+    use crate::db::prelude::*;
     use crate::proxy::storage::{ImageStorage, ImageStoreError, LocalModel3dStorage};
     use crate::types::*;
 
@@ -814,100 +816,162 @@ mod after_the_delete_tests {
     }
 
     #[async_trait::async_trait]
-    impl DatabaseStore for Held {
-        async fn delete_application(&self, id: &str) -> Result<bool, sqlx::Error> {
-            self.hold(self.inner.delete_application(id)).await
-        }
-        async fn delete_organization(&self, id: &str) -> Result<bool, sqlx::Error> {
-            self.hold(self.inner.delete_organization(id)).await
-        }
-        async fn log_request(
-            &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
-            error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> {
-            self.hold(self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id)).await
-        }
-        async fn get_application(&self, id: &str) -> Result<Option<Application>, sqlx::Error> {
-            self.inner.get_application(id).await
-        }
-        async fn get_organization(&self, id: &str) -> Result<Option<Organization>, sqlx::Error> {
-            self.inner.get_organization(id).await
-        }
+    impl GenerationStore for Held {
         async fn list_active_generations_for_tenant(&self, org_id: &str, app_id: Option<&str>) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_active_generations_for_tenant(org_id, app_id).await
         }
-        async fn insert_request_artifact(&self, a: &RequestArtifact) -> Result<(), sqlx::Error> {
-            self.inner.insert_request_artifact(a).await
-        }
+
         async fn insert_generation(
             &self, id: &str, key_id: Option<&uuid::Uuid>, model: &str, provider: &str, media_type: &str,
             provider_job_id: Option<&str>, cost_usd: f64, org_id: Option<&str>, app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.insert_generation(id, key_id, model, provider, media_type, provider_job_id, cost_usd, org_id, app_id).await
         }
+
         async fn update_generation_status(
             &self, id: &str, status: &str, progress: i32, result_url: Option<&str>, error: Option<&str>,
             completed_at: Option<chrono::DateTime<chrono::Utc>>,
         ) -> Result<(), sqlx::Error> {
             self.inner.update_generation_status(id, status, progress, result_url, error, completed_at).await
         }
+
         async fn update_generation_metadata(&self, id: &str, metadata: &serde_json::Value) -> Result<(), sqlx::Error> {
             self.inner.update_generation_metadata(id, metadata).await
         }
-        async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
-            self.inner.update_request_log_status(id, status, error).await
-        }
+
         async fn get_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
             self.inner.get_generation(id).await
         }
+
         async fn list_active_generations(&self, limit: u32) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_active_generations(limit).await
         }
+
         async fn list_generations(&self, key_id: Option<&uuid::Uuid>, page: u32, per_page: u32) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_generations(key_id, page, per_page).await
         }
+
         async fn count_generations(&self, key_id: Option<&uuid::Uuid>) -> Result<i64, sqlx::Error> {
             self.inner.count_generations(key_id).await
         }
+
         async fn cancel_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
             self.inner.cancel_generation(id).await
         }
+    }
+
+    #[async_trait::async_trait]
+    impl IdempotencyStore for Held {
+    }
+
+    #[async_trait::async_trait]
+    impl RequestLogStore for Held {
+        async fn log_request(
+            &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
+            error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
+        ) -> Result<(), sqlx::Error> {
+            self.hold(self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id)).await
+        }
+
+        async fn insert_request_artifact(&self, a: &RequestArtifact) -> Result<(), sqlx::Error> {
+            self.inner.insert_request_artifact(a).await
+        }
+
+        async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
+            self.inner.update_request_log_status(id, status, error).await
+        }
+
         async fn get_request_logs(&self, page: u32, per_page: u32) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
             self.inner.get_request_logs(page, per_page).await
         }
+
         async fn get_request_logs_filtered(&self, filters: &LogFilters, page: u32, per_page: u32) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
             self.inner.get_request_logs_filtered(filters, page, per_page).await
         }
+    }
+
+    #[async_trait::async_trait]
+    impl StatsStore for Held {
+        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
+            self.inner.get_stats().await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AuditStore for Held {
+    }
+
+    #[async_trait::async_trait]
+    impl ApiKeyStore for Held {
         async fn create_api_key(
             &self, name: &str, key_hash: &str, key_prefix: &str, token_quota: Option<f64>, rpm_limit: Option<u32>, scopes: &str,
             webhook_url: Option<&str>,
         ) -> Result<ApiKey, sqlx::Error> {
             self.inner.create_api_key(name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url).await
         }
+
         async fn get_api_key(&self, id: &uuid::Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.get_api_key(id).await
         }
+
         async fn update_api_key(&self, id: &uuid::Uuid, req: &UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.update_api_key(id, req).await
         }
+
         async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.lookup_api_key_by_hash(key_hash).await
         }
+
         async fn atomic_charge_tokens(&self, id: &uuid::Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
             self.inner.atomic_charge_tokens(id, cost_usd).await
         }
+
         async fn validate_api_key(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.validate_api_key(key_hash).await
         }
+
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
             self.inner.list_api_keys().await
         }
+
         async fn revoke_api_key(&self, id: &uuid::Uuid) -> Result<bool, sqlx::Error> {
             self.inner.revoke_api_key(id).await
         }
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            self.inner.get_stats().await
+    }
+
+    #[async_trait::async_trait]
+    impl WebhookStore for Held {
+    }
+
+    #[async_trait::async_trait]
+    impl AccountStore for Held {
+    }
+
+    #[async_trait::async_trait]
+    impl OrgStore for Held {
+        async fn delete_application(&self, id: &str) -> Result<bool, sqlx::Error> {
+            self.hold(self.inner.delete_application(id)).await
         }
+
+        async fn delete_organization(&self, id: &str) -> Result<bool, sqlx::Error> {
+            self.hold(self.inner.delete_organization(id)).await
+        }
+
+        async fn get_application(&self, id: &str) -> Result<Option<Application>, sqlx::Error> {
+            self.inner.get_application(id).await
+        }
+
+        async fn get_organization(&self, id: &str) -> Result<Option<Organization>, sqlx::Error> {
+            self.inner.get_organization(id).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl FileStore for Held {
+    }
+
+    #[async_trait::async_trait]
+    impl DatabaseStore for Held {
     }
 
     // ─── a job delivered after its app was deleted ──────────────────────
@@ -1474,99 +1538,159 @@ mod after_the_delete_tests {
     }
 
     #[async_trait::async_trait]
-    impl DatabaseStore for CountsTenantReads {
-        fn request_rows_reference_their_tenant(&self) -> bool {
-            self.inner.request_rows_reference_their_tenant()
-        }
-        async fn get_application(&self, id: &str) -> Result<Option<Application>, sqlx::Error> {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            self.inner.get_application(id).await
-        }
-        async fn get_organization(&self, id: &str) -> Result<Option<Organization>, sqlx::Error> {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            self.inner.get_organization(id).await
-        }
-        async fn forget_request_rows(&self, generation_id: Option<&str>, request_id: &str) -> Result<(), sqlx::Error> {
-            self.inner.forget_request_rows(generation_id, request_id).await
-        }
-        async fn record_tenant_file_deletions(&self, scope: &str, tenant_id: &str, generation_id: &str, urls: &[String]) -> Result<(), sqlx::Error> {
-            self.inner.record_tenant_file_deletions(scope, tenant_id, generation_id, urls).await
-        }
-        async fn log_request(
-            &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
-            error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> {
-            self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id).await
-        }
+    impl GenerationStore for CountsTenantReads {
         async fn insert_generation(
             &self, id: &str, key_id: Option<&uuid::Uuid>, model: &str, provider: &str, media_type: &str,
             provider_job_id: Option<&str>, cost_usd: f64, org_id: Option<&str>, app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.insert_generation(id, key_id, model, provider, media_type, provider_job_id, cost_usd, org_id, app_id).await
         }
+
         async fn update_generation_status(
             &self, id: &str, status: &str, progress: i32, result_url: Option<&str>, error: Option<&str>,
             completed_at: Option<chrono::DateTime<chrono::Utc>>,
         ) -> Result<(), sqlx::Error> {
             self.inner.update_generation_status(id, status, progress, result_url, error, completed_at).await
         }
+
         async fn update_generation_metadata(&self, id: &str, metadata: &serde_json::Value) -> Result<(), sqlx::Error> {
             self.inner.update_generation_metadata(id, metadata).await
         }
-        async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
-            self.inner.update_request_log_status(id, status, error).await
-        }
+
         async fn get_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
             self.inner.get_generation(id).await
         }
+
         async fn list_active_generations(&self, limit: u32) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_active_generations(limit).await
         }
+
         async fn list_generations(&self, key_id: Option<&uuid::Uuid>, page: u32, per_page: u32) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_generations(key_id, page, per_page).await
         }
+
         async fn count_generations(&self, key_id: Option<&uuid::Uuid>) -> Result<i64, sqlx::Error> {
             self.inner.count_generations(key_id).await
         }
+
         async fn cancel_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
             self.inner.cancel_generation(id).await
         }
+    }
+
+    #[async_trait::async_trait]
+    impl IdempotencyStore for CountsTenantReads {
+    }
+
+    #[async_trait::async_trait]
+    impl RequestLogStore for CountsTenantReads {
+        async fn log_request(
+            &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
+            error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
+        ) -> Result<(), sqlx::Error> {
+            self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id).await
+        }
+
+        async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
+            self.inner.update_request_log_status(id, status, error).await
+        }
+
         async fn get_request_logs(&self, page: u32, per_page: u32) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
             self.inner.get_request_logs(page, per_page).await
         }
+
         async fn get_request_logs_filtered(&self, filters: &LogFilters, page: u32, per_page: u32) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
             self.inner.get_request_logs_filtered(filters, page, per_page).await
         }
+    }
+
+    #[async_trait::async_trait]
+    impl StatsStore for CountsTenantReads {
+        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
+            self.inner.get_stats().await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AuditStore for CountsTenantReads {
+    }
+
+    #[async_trait::async_trait]
+    impl ApiKeyStore for CountsTenantReads {
         async fn create_api_key(
             &self, name: &str, key_hash: &str, key_prefix: &str, token_quota: Option<f64>, rpm_limit: Option<u32>, scopes: &str,
             webhook_url: Option<&str>,
         ) -> Result<ApiKey, sqlx::Error> {
             self.inner.create_api_key(name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url).await
         }
+
         async fn get_api_key(&self, id: &uuid::Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.get_api_key(id).await
         }
+
         async fn update_api_key(&self, id: &uuid::Uuid, req: &UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.update_api_key(id, req).await
         }
+
         async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.lookup_api_key_by_hash(key_hash).await
         }
+
         async fn atomic_charge_tokens(&self, id: &uuid::Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
             self.inner.atomic_charge_tokens(id, cost_usd).await
         }
+
         async fn validate_api_key(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.validate_api_key(key_hash).await
         }
+
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
             self.inner.list_api_keys().await
         }
+
         async fn revoke_api_key(&self, id: &uuid::Uuid) -> Result<bool, sqlx::Error> {
             self.inner.revoke_api_key(id).await
         }
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            self.inner.get_stats().await
+    }
+
+    #[async_trait::async_trait]
+    impl WebhookStore for CountsTenantReads {
+    }
+
+    #[async_trait::async_trait]
+    impl AccountStore for CountsTenantReads {
+    }
+
+    #[async_trait::async_trait]
+    impl OrgStore for CountsTenantReads {
+        async fn get_application(&self, id: &str) -> Result<Option<Application>, sqlx::Error> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.inner.get_application(id).await
         }
+
+        async fn get_organization(&self, id: &str) -> Result<Option<Organization>, sqlx::Error> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.inner.get_organization(id).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl FileStore for CountsTenantReads {
+        fn request_rows_reference_their_tenant(&self) -> bool {
+            self.inner.request_rows_reference_their_tenant()
+        }
+
+        async fn forget_request_rows(&self, generation_id: Option<&str>, request_id: &str) -> Result<(), sqlx::Error> {
+            self.inner.forget_request_rows(generation_id, request_id).await
+        }
+
+        async fn record_tenant_file_deletions(&self, scope: &str, tenant_id: &str, generation_id: &str, urls: &[String]) -> Result<(), sqlx::Error> {
+            self.inner.record_tenant_file_deletions(scope, tenant_id, generation_id, urls).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl DatabaseStore for CountsTenantReads {
     }
 
     /// A member's context in `org`'s `app`.

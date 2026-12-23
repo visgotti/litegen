@@ -3,6 +3,7 @@
 //! nothing; the same key with another body is a 409. And a vendor call that
 //! timed out is never sent again.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use serde_json::{json, Value};
@@ -26,13 +27,11 @@ fn replayed(h: &HeaderMap) -> bool {
 }
 
 async fn request_logs(db: &litegen::db::sqlite::SqliteDatabase) -> usize {
-    use litegen::db::DatabaseStore;
     db.get_request_logs(1, 1000).await.unwrap().0.len()
 }
 
 #[tokio::test]
 async fn a_repeated_3d_submit_returns_the_same_generation_and_bills_once() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let body = json!({ "model": "mock/mesh-3d", "prompt": "a red chair" });
     let (s1, h1, first) = post(&app, "/v1/models3d/generations", Some("pg-3d-1"), &body).await;
@@ -46,7 +45,6 @@ async fn a_repeated_3d_submit_returns_the_same_generation_and_bills_once() {
 
 #[tokio::test]
 async fn a_repeated_video_submit_returns_the_same_generation() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let body = json!({ "model": "mock/video-gen", "prompt": "a wave" });
     let (_, _, first) = post(&app, "/v1/videos/generations", Some("pg-vid-1"), &body).await;

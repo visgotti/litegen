@@ -5,8 +5,9 @@ mod harness; // see harness/mod.rs — real create_router + in-memory sqlite
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use litegen::db::prelude::*;
 use litegen::db::sqlite::SqliteDatabase;
-use litegen::db::{DatabaseStore, GenerationWrite};
+use litegen::db::GenerationWrite;
 use litegen::proxy::model3d_convert::{deliverable_formats, derivable_formats};
 use litegen::types::{GenerationStatus, MediaType, RequestLog};
 use serde_json::json;

@@ -14,8 +14,8 @@ mod harness;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use litegen::db::prelude::*;
 use litegen::api::middleware::DEFAULT_APP_ID;
-use litegen::db::DatabaseStore;
 use tower::ServiceExt;
 
 struct TestBucket {

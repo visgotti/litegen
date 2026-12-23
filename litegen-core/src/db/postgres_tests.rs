@@ -13,6 +13,7 @@
 //!       cargo test --lib db::postgres_tests
 //!   dropdb litegen_stats_test
 
+use crate::db::prelude::*;
 use super::{DatabaseStore, PostgresDatabase};
 use crate::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
 use uuid::Uuid;

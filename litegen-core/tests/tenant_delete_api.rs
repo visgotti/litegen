@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::Request;
+use litegen::db::prelude::*;
 use litegen::db::sqlite::SqliteDatabase;
-use litegen::db::DatabaseStore;
 use tower::ServiceExt;
 
 fn files_under(dir: &std::path::Path, id: &str) -> Vec<std::path::PathBuf> {

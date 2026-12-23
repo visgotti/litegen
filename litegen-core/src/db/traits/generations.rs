@@ -1,5 +1,5 @@
 /// Outcome of a guarded write through
-/// [`DatabaseStore::update_generation_if_active`].
+/// [`GenerationStore::update_generation_if_active`].
 ///
 /// The three cases are NOT interchangeable: two of them mean "nothing was
 /// written", but only one of them means somebody else is going to finish the
@@ -59,7 +59,7 @@ pub fn merge_metadata(existing: Option<&serde_json::Value>, patch: &serde_json::
 
 /// What `claim_generation_stage` records under `metadata.stage_claims.<stage>`,
 /// and `lease_generation_work` under `metadata.leases.<work>`. `at` is the
-/// database's clock ([`DatabaseStore::clock_now`]), never a replica's own:
+/// database's clock ([`GenerationStore::clock_now`]), never a replica's own:
 /// every replica judges the record on that one clock.
 pub fn stage_claim_record(claimant: &str, at: chrono::DateTime<chrono::Utc>) -> serde_json::Value {
     serde_json::json!({ "by": claimant, "at": at.to_rfc3339() })

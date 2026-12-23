@@ -5,7 +5,7 @@ pub const IDEMPOTENCY_TTL: chrono::Duration = chrono::Duration::hours(24);
 /// replica made during a rolling upgrade, or one left from before migration
 /// 030 (this version always writes a lease). A record still running past it
 /// belongs to a process that died, and the key is free again. A leased record
-/// ([`DatabaseStore::idempotency_begin_held`]) is free once its lease lapses
+/// ([`IdempotencyStore::idempotency_begin_held`]) is free once its lease lapses
 /// instead, and held for as long as its request renews it.
 pub const IDEMPOTENCY_IN_PROGRESS_STALE: chrono::Duration = chrono::Duration::minutes(15);
 

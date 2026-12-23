@@ -8,7 +8,7 @@ use crate::auth::tokens::{generate_csrf_token, generate_session_token};
 use crate::capabilities::CapabilityRegistry;
 use crate::config::{AppConfig, CacheGlobalConfig};
 use crate::db::sqlite::SqliteDatabase;
-use crate::db::DatabaseStore;
+use crate::db::prelude::*;
 use crate::proxy::cache::GenerationCache;
 use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
 use crate::proxy::registry::ProviderRegistry;

@@ -564,7 +564,7 @@ mod tests {
         let app = crate::api::middleware::DEFAULT_APP_ID;
         assert_eq!(resolve_policy(&db, &defaults, &gateway, Some(app)).await.mode, AccessMode::Signed);
         assert_eq!(resolve_policy(&db, &defaults, &gateway, None).await.mode, AccessMode::Signed);
-        crate::db::DatabaseStore::put_app_file_access(&db, &crate::types::AppFileAccessUpsert {
+        crate::db::FileStore::put_app_file_access(&db, &crate::types::AppFileAccessUpsert {
             app_id: app.into(),
             mode: Some("private".into()),
             owner_scope: None,

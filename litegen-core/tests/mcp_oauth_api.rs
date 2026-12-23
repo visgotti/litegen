@@ -6,6 +6,7 @@ mod mcp_support;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use litegen::db::prelude::*;
 use litegen::config::{AppConfig, Mode};
 use mcp_support::Mcp;
 use serde_json::{json, Value};
@@ -590,7 +591,6 @@ async fn member_cannot_approve_admin() {
     let member = mcp_support::oauth_session(&app).await;
     let (_, me) = consent(&app, &member, "GET", "/v1/auth/me", None).await;
     let member_id = me["id"].as_str().or_else(|| me["user"]["id"].as_str()).expect("user id").to_string();
-    use litegen::db::DatabaseStore;
     db.add_org_member(&org, &member_id, litegen::types::Role::Member).await.unwrap();
 
     let client = register(&app).await;
@@ -617,7 +617,6 @@ async fn a_viewer_may_approve_reading_but_not_generation() {
     let org = own_org(&app, &owner).await;
     let viewer = mcp_support::oauth_session(&app).await;
     let (viewer_id, _) = whoami(&app, &viewer).await;
-    use litegen::db::DatabaseStore;
     db.add_org_member(&org, &viewer_id, litegen::types::Role::Viewer).await.unwrap();
 
     // A viewer only reads (README: "cannot create or mutate"; review
@@ -886,7 +885,6 @@ async fn refresh_needs_a_live_membership() {
     let (_, refresh) = flow.tokens(&app, &["ai:read"]).await;
     let (_, me) = consent(&app, &flow.session, "GET", "/v1/auth/me", None).await;
     let user_id = me["id"].as_str().or_else(|| me["user"]["id"].as_str()).unwrap().to_string();
-    use litegen::db::DatabaseStore;
     db.update_user(&user_id, None, Some(false), None).await.unwrap();
     let (status, _, body) = form_post(&app, "/oauth/token", &refresh_with(&flow.client, &refresh)).await;
     assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_grant")), "a deactivated user's grant is dead: {body}");
@@ -1186,7 +1184,6 @@ async fn removed_member_stops_working() {
     let owner = Flow::new(&app).await;
     let member_session = mcp_support::oauth_session(&app).await;
     let (member_id, _) = whoami(&app, &member_session).await;
-    use litegen::db::DatabaseStore;
     db.add_org_member(&owner.org, &member_id, litegen::types::Role::Member).await.unwrap();
     let member = Flow { client: owner.client.clone(), session: member_session, org: owner.org.clone() };
     let (access, _) = member.tokens(&app, &["ai:read"]).await;
@@ -1207,7 +1204,6 @@ async fn deactivated_person_access_token_is_refused() {
     assert_eq!(mcp.rpc("tools/list", json!({})).await.status, StatusCode::OK);
 
     let (user_id, _) = whoami(&app, &flow.session).await;
-    use litegen::db::DatabaseStore;
     db.update_user(&user_id, None, Some(false), None).await.unwrap();
     let rpc = mcp.rpc("tools/list", json!({})).await;
     assert_eq!(rpc.status, StatusCode::UNAUTHORIZED, "{}", rpc.body);
@@ -1344,7 +1340,6 @@ async fn oauth_token_is_confined_to_its_org() {
     // The same person owns a second org.
     let elsewhere = Flow::new(&app).await;
     let (user_id, _) = whoami(&app, &flow.session).await;
-    use litegen::db::DatabaseStore;
     db.add_org_member(&elsewhere.org, &user_id, litegen::types::Role::Owner).await.unwrap();
 
     let (access, _) = flow.admin_tokens(&app, &["admin:read", "admin:write"]).await;
@@ -1376,7 +1371,6 @@ async fn get_current_user_shows_only_the_grants_org() {
     // The same person owns a second org, which the grant is not for.
     let elsewhere = Flow::new(&app).await;
     let (user_id, _) = whoami(&app, &flow.session).await;
-    use litegen::db::DatabaseStore;
     db.add_org_member(&elsewhere.org, &user_id, litegen::types::Role::Owner).await.unwrap();
 
     let (access, _) = flow.tokens(&app, &["ai:read"]).await;

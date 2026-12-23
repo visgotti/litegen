@@ -3,6 +3,7 @@
 //! vendor would refuse before anything is billed, converts it to a container
 //! the vendor takes, and records the lineage on the operation's row.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -33,7 +34,6 @@ async fn finished_mesh(app: &axum::Router) -> String {
 
 #[tokio::test]
 async fn a_rig_chained_by_generation_id_records_its_lineage() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let source = finished_mesh(&app).await;
     let source_row = db.get_generation(&source).await.unwrap().unwrap();
@@ -60,7 +60,6 @@ async fn a_rig_chained_by_generation_id_records_its_lineage() {
 /// chain of animations.
 #[tokio::test]
 async fn animating_an_animation_animates_its_rig() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let done = |body: Value| {
         let app = app.clone();
@@ -89,7 +88,6 @@ async fn animating_an_animation_animates_its_rig() {
 
 #[tokio::test]
 async fn a_source_another_org_owns_is_not_found() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     db.insert_generation("litegen-3d-theirs", None, "mock/mesh-3d", "mock", "model3d", Some("j"), 0.0, Some("another-org"), Some("another-app")).await.unwrap();
     let (status, body) = post(&app, json!({ "model": "mock/rig-3d", "source_model": { "type": "generation", "value": "litegen-3d-theirs" } })).await;
@@ -123,7 +121,6 @@ fn obj_with_triangles(n: usize) -> String {
 
 #[tokio::test]
 async fn a_refused_source_bills_nothing() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let obj = base64::engine::general_purpose::STANDARD.encode(obj_with_triangles(20_001));
     let (status, body) = post(&app, json!({ "model": "mock/rig-3d", "source_model": { "type": "base64", "value": obj, "format": "obj" } })).await;
@@ -135,7 +132,6 @@ async fn a_refused_source_bills_nothing() {
 
 #[tokio::test]
 async fn a_base64_source_in_another_container_reaches_a_glb_only_model_as_glb() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let cube = litegen::providers::model3d::glb::generate_cube_glb("a crate");
     let fbx = litegen::mesh::convert(&cube, litegen::mesh::MeshFormat::Glb, litegen::mesh::MeshFormat::Fbx).unwrap();
@@ -163,7 +159,6 @@ async fn a_base64_source_in_another_container_reaches_a_glb_only_model_as_glb() 
 /// animated.
 #[tokio::test]
 async fn a_draco_source_is_read_under_the_servers_draco_settings() {
-    use litegen::db::DatabaseStore;
     type Tweak = fn(&mut litegen::config::AppConfig);
     let draco = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../src/providers/model3d/mock_data/skinned.draco.glb"));
     let body = json!({
@@ -221,7 +216,6 @@ async fn a_stored_image_is_a_reference_by_its_generation_id() {
 
 #[tokio::test]
 async fn an_image_reference_another_org_owns_is_not_found() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     db.insert_generation("litegen-img-theirs", None, "mock/image-gen", "mock", "image", None, 0.0, Some("another-org"), Some("another-app")).await.unwrap();
     let (s, body) = post_to(&app, "/v1/images/generations", json!({

@@ -3,6 +3,7 @@
 //! canvas fractions; `mask_prompt` names the area an edit replaces instead of
 //! drawing it.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -78,7 +79,6 @@ async fn a_mask_named_in_text_edits_what_it_names() {
 
 #[tokio::test]
 async fn layouts_and_text_masks_a_model_cannot_take_are_refused_before_billing() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let item = |b: Value, kind: &str| json!({ "box": b, "kind": kind, "prompt": "x", "text": "x" });
     let unit = json!({ "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2 });

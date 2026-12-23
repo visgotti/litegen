@@ -7,6 +7,7 @@
 //! `scripts/mesh-verify` has its node dependencies (`npm ci` there) — by
 //! `@gltf-transform/core`, a reader litegen does not share code with.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use base64::Engine;
@@ -52,7 +53,6 @@ async fn get_bytes(app: &axum::Router, path: &str) -> Vec<u8> {
 /// Run one step: submit with `key`, poll to completion, then re-send the same
 /// request with the same key — which must answer the same id and bill nothing.
 async fn step(app: &axum::Router, db: &litegen::db::sqlite::SqliteDatabase, key: &str, body: Value) -> Value {
-    use litegen::db::DatabaseStore;
     let (status, _, sub) = post(app, key, &body).await;
     assert_eq!(status, StatusCode::OK, "{key}: {sub}");
     let id = sub["id"].as_str().unwrap().to_string();

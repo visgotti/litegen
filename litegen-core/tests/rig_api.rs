@@ -3,6 +3,7 @@
 //! vendor's free preflight refuses a mesh it cannot rig before anything is
 //! billed; the delivered mesh's manifest describes the skin it got.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -93,7 +94,6 @@ fn flat_quad_obj() -> String {
 
 #[tokio::test]
 async fn a_source_the_vendor_cannot_rig_is_refused_before_anything_is_billed() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let obj = base64::engine::general_purpose::STANDARD.encode(flat_quad_obj());
     let (status, body) = post(&app, json!({

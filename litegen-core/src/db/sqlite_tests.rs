@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use crate::db::prelude::*;
     use uuid::Uuid;
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::traits::DatabaseStore;

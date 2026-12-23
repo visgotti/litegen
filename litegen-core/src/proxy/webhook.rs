@@ -1173,6 +1173,7 @@ fn compute_signature(secret: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::prelude::*;
     use crate::util::ssrf::refused_by_the_guard;
     use crate::types::{Generation, GenerationStatus};
     use wiremock::matchers::{header_exists, method, path};
@@ -2019,120 +2020,184 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl DatabaseStore for CountingStore {
+    impl GenerationStore for CountingStore {
         async fn insert_generation(
             &self, id: &str, key_id: Option<&uuid::Uuid>, model: &str, provider: &str, media_type: &str,
             provider_job_id: Option<&str>, cost_usd: f64, org_id: Option<&str>, app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.insert_generation(id, key_id, model, provider, media_type, provider_job_id, cost_usd, org_id, app_id).await
         }
+
         async fn update_generation_status(
             &self, id: &str, status: &str, progress: i32, result_url: Option<&str>, error: Option<&str>,
             completed_at: Option<chrono::DateTime<chrono::Utc>>,
         ) -> Result<(), sqlx::Error> {
             self.inner.update_generation_status(id, status, progress, result_url, error, completed_at).await
         }
+
         async fn update_generation_metadata(&self, id: &str, metadata: &serde_json::Value) -> Result<(), sqlx::Error> {
             self.inner.update_generation_metadata(id, metadata).await
         }
+
         async fn get_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
             self.inner.get_generation(id).await
         }
+
         async fn list_active_generations(&self, limit: u32) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_active_generations(limit).await
         }
+
         async fn list_generations(&self, key_id: Option<&uuid::Uuid>, page: u32, per_page: u32) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_generations(key_id, page, per_page).await
         }
+
         async fn count_generations(&self, key_id: Option<&uuid::Uuid>) -> Result<i64, sqlx::Error> {
             self.inner.count_generations(key_id).await
         }
+
         async fn cancel_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
             self.inner.cancel_generation(id).await
         }
+    }
+
+    #[async_trait::async_trait]
+    impl IdempotencyStore for CountingStore {
+    }
+
+    #[async_trait::async_trait]
+    impl RequestLogStore for CountingStore {
         async fn log_request(
             &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
             error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id).await
         }
+
         async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
             self.inner.update_request_log_status(id, status, error).await
         }
+
         async fn get_request_logs(&self, page: u32, per_page: u32) -> Result<(Vec<crate::types::RequestLog>, u64), sqlx::Error> {
             self.inner.get_request_logs(page, per_page).await
         }
+
         async fn get_request_logs_filtered(
             &self, filters: &crate::types::LogFilters, page: u32, per_page: u32,
         ) -> Result<(Vec<crate::types::RequestLog>, u64), sqlx::Error> {
             self.inner.get_request_logs_filtered(filters, page, per_page).await
         }
+    }
+
+    #[async_trait::async_trait]
+    impl StatsStore for CountingStore {
+        async fn get_stats(&self) -> Result<crate::types::ProxyStats, sqlx::Error> {
+            self.inner.get_stats().await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AuditStore for CountingStore {
+    }
+
+    #[async_trait::async_trait]
+    impl ApiKeyStore for CountingStore {
         async fn create_api_key(
             &self, name: &str, key_hash: &str, key_prefix: &str, token_quota: Option<f64>, rpm_limit: Option<u32>, scopes: &str,
             webhook_url: Option<&str>,
         ) -> Result<crate::types::ApiKey, sqlx::Error> {
             self.inner.create_api_key(name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url).await
         }
+
         async fn get_api_key(&self, id: &uuid::Uuid) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
             let key = self.inner.get_api_key(id).await;
             self.key_read.notify_one();
             key
         }
+
         async fn update_api_key(&self, id: &uuid::Uuid, req: &crate::types::UpdateApiKeyRequest) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
             self.inner.update_api_key(id, req).await
         }
+
         async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
             self.inner.lookup_api_key_by_hash(key_hash).await
         }
+
         async fn atomic_charge_tokens(&self, id: &uuid::Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
             self.inner.atomic_charge_tokens(id, cost_usd).await
         }
+
         async fn validate_api_key(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
             self.inner.validate_api_key(key_hash).await
         }
+
         async fn list_api_keys(&self) -> Result<Vec<crate::types::ApiKey>, sqlx::Error> {
             self.inner.list_api_keys().await
         }
+
         async fn revoke_api_key(&self, id: &uuid::Uuid) -> Result<bool, sqlx::Error> {
             self.inner.revoke_api_key(id).await
         }
-        async fn get_stats(&self) -> Result<crate::types::ProxyStats, sqlx::Error> {
-            self.inner.get_stats().await
-        }
+    }
 
+    #[async_trait::async_trait]
+    impl WebhookStore for CountingStore {
         async fn insert_webhook_delivery(&self, delivery: &WebhookDelivery) -> Result<(), sqlx::Error> {
             self.inner.insert_webhook_delivery(delivery).await
         }
+
         fn keeps_webhook_outbox(&self) -> bool {
             self.inner.keeps_webhook_outbox()
         }
+
         async fn webhook_outbox_of(&self, generation_id: &str) -> Result<Option<crate::db::OutboxRecord>, sqlx::Error> {
             self.inner.webhook_outbox_of(generation_id).await
         }
+
         async fn claim_webhook_delivery_of(
             &self, generation_id: &str, claimant: &str, hold: chrono::Duration,
         ) -> Result<Option<crate::db::OutboxDelivery>, sqlx::Error> {
             self.claims_of.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.claim_webhook_delivery_of(generation_id, claimant, hold).await
         }
+
         async fn claim_due_webhook_deliveries(
             &self, claimant: &str, limit: u32, per_org: u32, hold: chrono::Duration,
         ) -> Result<Vec<crate::db::OutboxDelivery>, sqlx::Error> {
             self.claims_due.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.claim_due_webhook_deliveries(claimant, limit, per_org, hold).await
         }
+
         async fn renew_webhook_claims(&self, claimant: &str, ids: &[String], hold: chrono::Duration) -> Result<u64, sqlx::Error> {
             self.inner.renew_webhook_claims(claimant, ids, hold).await
         }
+
         async fn webhook_delivery_due(&self) -> Result<bool, sqlx::Error> {
             self.inner.webhook_delivery_due().await
         }
+
         async fn webhook_answered_for(&self, generation_id: &str) -> Result<bool, sqlx::Error> {
             self.inner.webhook_answered_for(generation_id).await
         }
+
         async fn finish_webhook_attempt(&self, id: &str, claimant: &str, attempt: &crate::db::OutboxAttempt<'_>) -> Result<bool, sqlx::Error> {
             self.inner.finish_webhook_attempt(id, claimant, attempt).await
         }
+    }
+
+    #[async_trait::async_trait]
+    impl AccountStore for CountingStore {
+    }
+
+    #[async_trait::async_trait]
+    impl OrgStore for CountingStore {
+    }
+
+    #[async_trait::async_trait]
+    impl FileStore for CountingStore {
+    }
+
+    #[async_trait::async_trait]
+    impl DatabaseStore for CountingStore {
     }
 
     /// An idle dispatcher writes nothing (review 2026-11-15 round 2, finding

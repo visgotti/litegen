@@ -10,7 +10,7 @@ pub struct TenantAuditFilter<'a> {
 }
 
 /// Whose entries an audit-log listing reads
-/// ([`DatabaseStore::list_audit_log_for_tenant_filtered`]).
+/// ([`AuditStore::list_audit_log_for_tenant_filtered`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditLogOrg<'a> {
     /// The entries filed under this org: what its members read.

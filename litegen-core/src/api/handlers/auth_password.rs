@@ -783,6 +783,7 @@ async fn audit_reset_confirmed(state: &AppState, user_id: &str, reactivated: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::prelude::*;
     use axum::{
         body::Body,
         http::Request,
@@ -1525,8 +1526,6 @@ mod tests {
         state.db.create_user(&user).await.unwrap();
     }
 
-    use crate::db::DatabaseStore as _;
-
     /// A store over SQLite that lets a reset commit right after
     /// `get_user_by_email` reads the account, as one landing between a
     /// login's read of the password hash and anything it reads after would.
@@ -1536,104 +1535,167 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::db::DatabaseStore for ResetAfterTheRead {
+    impl crate::db::GenerationStore for ResetAfterTheRead {
         async fn insert_generation(
             &self, id: &str, key_id: Option<&uuid::Uuid>, model: &str, provider: &str, media_type: &str,
             provider_job_id: Option<&str>, cost_usd: f64, org_id: Option<&str>, app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.insert_generation(id, key_id, model, provider, media_type, provider_job_id, cost_usd, org_id, app_id).await
         }
+
         async fn update_generation_status(
             &self, id: &str, status: &str, progress: i32, result_url: Option<&str>, error: Option<&str>,
             completed_at: Option<chrono::DateTime<chrono::Utc>>,
         ) -> Result<(), sqlx::Error> {
             self.inner.update_generation_status(id, status, progress, result_url, error, completed_at).await
         }
+
         async fn update_generation_metadata(&self, id: &str, metadata: &serde_json::Value) -> Result<(), sqlx::Error> {
             self.inner.update_generation_metadata(id, metadata).await
         }
+
         async fn list_generations(&self, key_id: Option<&uuid::Uuid>, page: u32, per_page: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> {
             self.inner.list_generations(key_id, page, per_page).await
         }
+
+        async fn get_generation(&self, id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
+            self.inner.get_generation(id).await
+        }
+
+        async fn list_active_generations(&self, limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> {
+            self.inner.list_active_generations(limit).await
+        }
+
+        async fn count_generations(&self, key_id: Option<&uuid::Uuid>) -> Result<i64, sqlx::Error> {
+            self.inner.count_generations(key_id).await
+        }
+
+        async fn cancel_generation(&self, id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
+            self.inner.cancel_generation(id).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::IdempotencyStore for ResetAfterTheRead {
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::RequestLogStore for ResetAfterTheRead {
         async fn log_request(
             &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
             error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id).await
         }
+
         async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
             self.inner.update_request_log_status(id, status, error).await
         }
+
         async fn get_request_logs(&self, page: u32, per_page: u32) -> Result<(Vec<crate::types::RequestLog>, u64), sqlx::Error> {
             self.inner.get_request_logs(page, per_page).await
         }
+
         async fn get_request_logs_filtered(&self, filters: &crate::types::LogFilters, page: u32, per_page: u32) -> Result<(Vec<crate::types::RequestLog>, u64), sqlx::Error> {
             self.inner.get_request_logs_filtered(filters, page, per_page).await
         }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::StatsStore for ResetAfterTheRead {
+        async fn get_stats(&self) -> Result<crate::types::ProxyStats, sqlx::Error> {
+            self.inner.get_stats().await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::AuditStore for ResetAfterTheRead {
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::ApiKeyStore for ResetAfterTheRead {
         async fn create_api_key(
             &self, name: &str, key_hash: &str, key_prefix: &str, token_quota: Option<f64>, rpm_limit: Option<u32>, scopes: &str, webhook_url: Option<&str>,
         ) -> Result<crate::types::ApiKey, sqlx::Error> {
             self.inner.create_api_key(name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url).await
         }
+
         async fn update_api_key(&self, id: &uuid::Uuid, req: &crate::types::UpdateApiKeyRequest) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
             self.inner.update_api_key(id, req).await
         }
+
         async fn atomic_charge_tokens(&self, id: &uuid::Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
             self.inner.atomic_charge_tokens(id, cost_usd).await
         }
+
+        async fn get_api_key(&self, id: &uuid::Uuid) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
+            self.inner.get_api_key(id).await
+        }
+
+        async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
+            self.inner.lookup_api_key_by_hash(key_hash).await
+        }
+
+        async fn validate_api_key(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
+            self.inner.validate_api_key(key_hash).await
+        }
+
+        async fn list_api_keys(&self) -> Result<Vec<crate::types::ApiKey>, sqlx::Error> {
+            self.inner.list_api_keys().await
+        }
+
+        async fn revoke_api_key(&self, id: &uuid::Uuid) -> Result<bool, sqlx::Error> {
+            self.inner.revoke_api_key(id).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::WebhookStore for ResetAfterTheRead {
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::AccountStore for ResetAfterTheRead {
         async fn get_user_by_email(&self, email: &str) -> Result<Option<User>, sqlx::Error> {
             let user = self.inner.get_user_by_email(email).await?;
             self.inner.confirm_password_reset(&self.token, "reset-hash", crate::config::Mode::SingleTenant).await?;
             Ok(user)
         }
+
         async fn sign_in_epoch(&self, user_id: &str) -> Result<Option<i64>, sqlx::Error> {
             self.inner.sign_in_epoch(user_id).await
         }
+
         async fn recent_failed_login_attempts(&self, email: &str, since: chrono::DateTime<chrono::Utc>) -> Result<Vec<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
             self.inner.recent_failed_login_attempts(email, since).await
         }
+
         async fn record_login_attempt(&self, email: &str, success: bool) -> Result<(), sqlx::Error> {
             self.inner.record_login_attempt(email, success).await
         }
+
         async fn touch_last_login(&self, id: &str) -> Result<(), sqlx::Error> {
             self.inner.touch_last_login(id).await
         }
+
         async fn create_session(&self, s: &crate::types::Session) -> Result<(), sqlx::Error> {
             self.inner.create_session(s).await
         }
+
         async fn create_session_at_epoch(&self, s: &crate::types::Session, epoch: i64) -> Result<(), sqlx::Error> {
             self.inner.create_session_at_epoch(s, epoch).await
         }
-        async fn get_generation(&self, id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
-            self.inner.get_generation(id).await
-        }
-        async fn list_active_generations(&self, limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> {
-            self.inner.list_active_generations(limit).await
-        }
-        async fn count_generations(&self, key_id: Option<&uuid::Uuid>) -> Result<i64, sqlx::Error> {
-            self.inner.count_generations(key_id).await
-        }
-        async fn cancel_generation(&self, id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
-            self.inner.cancel_generation(id).await
-        }
-        async fn get_api_key(&self, id: &uuid::Uuid) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
-            self.inner.get_api_key(id).await
-        }
-        async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
-            self.inner.lookup_api_key_by_hash(key_hash).await
-        }
-        async fn validate_api_key(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
-            self.inner.validate_api_key(key_hash).await
-        }
-        async fn list_api_keys(&self) -> Result<Vec<crate::types::ApiKey>, sqlx::Error> {
-            self.inner.list_api_keys().await
-        }
-        async fn revoke_api_key(&self, id: &uuid::Uuid) -> Result<bool, sqlx::Error> {
-            self.inner.revoke_api_key(id).await
-        }
-        async fn get_stats(&self) -> Result<crate::types::ProxyStats, sqlx::Error> {
-            self.inner.get_stats().await
-        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::OrgStore for ResetAfterTheRead {
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::FileStore for ResetAfterTheRead {
+    }
+
+    #[async_trait::async_trait]
+    impl crate::db::DatabaseStore for ResetAfterTheRead {
     }
 
     /// Review round 5, finding 2: login takes the account's sign-in epoch

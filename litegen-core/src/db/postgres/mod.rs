@@ -21,7 +21,7 @@ use crate::db::rows::{
     api_key_owner_from_row, generation_access_from_row, key_cols_of_k, session_user_from_row, ApiKeyOwnerRow,
     GenerationAccessRow, SessionUserRow, GENERATION_ACCESS_COLS, SESSION_USER_COLS,
 };
-use super::traits::DatabaseStore;
+use super::traits::{AccountStore, ApiKeyStore, AuditStore, DatabaseStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore};
 
 /// Full column list for api_keys selects (Postgres).
 const API_KEY_COLS: &str = "id, name, key_hash, key_prefix, created_at, expires_at, is_active, \
@@ -518,7 +518,7 @@ async fn insert_application<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>
     Ok(())
 }
 
-/// Claim an `Idempotency-Key` ([`DatabaseStore::idempotency_begin_held`]),
+/// Claim an `Idempotency-Key` ([`IdempotencyStore::idempotency_begin_held`]),
 /// the record held by `held_by` for `lease`. A record in progress is free once
 /// its lease lapsed; one with no lease (an older replica's, or one from before
 /// migration 030) once it is older than `IDEMPOTENCY_IN_PROGRESS_STALE`.
@@ -607,19 +607,7 @@ async fn begin_idempotency(
 }
 
 #[async_trait]
-impl DatabaseStore for PostgresDatabase {
-    fn management(&self) -> Option<&dyn crate::management::store::ManagementStore> {
-        Some(self)
-    }
-
-    fn mcp_oauth(&self) -> Option<&dyn crate::mcp::oauth::store::McpOAuthStore> {
-        Some(self)
-    }
-
-    fn reservations(&self) -> Option<&dyn crate::management::reservations::ReservationStore> {
-        Some(self)
-    }
-
+impl GenerationStore for PostgresDatabase {
     // ─── Generations ────────────────────────────────────────────────────────────
 
     async fn insert_generation(
@@ -694,45 +682,6 @@ impl DatabaseStore for PostgresDatabase {
         sqlx::query("UPDATE generations SET metadata = $1 WHERE id = $2")
             .bind(serde_json::to_string(metadata).unwrap_or_else(|_| "null".into()))
             .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    async fn idempotency_begin_held(
-        &self,
-        scope: &str,
-        key: &str,
-        request_hash: &str,
-        held_by: &str,
-        lease: chrono::Duration,
-    ) -> Result<crate::db::IdempotencyBegin, sqlx::Error> {
-        begin_idempotency(self, scope, key, request_hash, held_by, lease).await
-    }
-
-    async fn idempotency_complete_held(&self, scope: &str, key: &str, held_by: &str, response: &crate::db::StoredResponse) -> Result<(), sqlx::Error> {
-        // Only the record this request holds: after its lease lapsed, a
-        // retry's record has another holder.
-        sqlx::query(
-            "UPDATE idempotency_keys SET state = 'completed', response_status = $1, response_headers = $2, response_body = $3 \
-             WHERE scope = $4 AND idem_key = $5 AND held_by = $6",
-        )
-        .bind(i32::from(response.status))
-        .bind(serde_json::to_string(&response.headers).unwrap_or_else(|_| "[]".into()))
-        .bind(&response.body)
-        .bind(scope)
-        .bind(key)
-        .bind(held_by)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn idempotency_release_held(&self, scope: &str, key: &str, held_by: &str) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM idempotency_keys WHERE scope = $1 AND idem_key = $2 AND state = 'in_progress' AND held_by = $3")
-            .bind(scope)
-            .bind(key)
-            .bind(held_by)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -1100,6 +1049,185 @@ impl DatabaseStore for PostgresDatabase {
             .await
     }
 
+    async fn mark_cache_hit(&self, request_id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE request_logs SET cache_hit = TRUE WHERE id = $1").bind(request_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    // ─── Tenant-scoped reads ────────────────────────────────────────────
+
+    async fn list_active_generations_for_tenant(&self, org_id: &str, app_id: Option<&str>) -> Result<Vec<Generation>, sqlx::Error> {
+        let sql = format!(
+            "SELECT {} FROM generations WHERE org_id = $1 AND ($2::text IS NULL OR app_id = $2) \
+             AND status IN ('pending', 'processing') ORDER BY created_at ASC",
+            GENERATION_COLS
+        );
+        let rows = sqlx::query_as::<_, GenerationRow>(&sql)
+            .bind(org_id)
+            .bind(app_id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(generation_from_row).collect())
+    }
+
+    async fn list_generations_for_tenant(
+        &self,
+        org_id: &str,
+        app_id: Option<&str>,
+        page: u32,
+        per_page: u32,
+    ) -> Result<Vec<Generation>, sqlx::Error> {
+        let offset = crate::api::pagination::offset(page, per_page) as i64;
+        let rows = match app_id {
+            Some(app) => {
+                let sql = format!(
+                    "SELECT {} FROM generations WHERE org_id = $1 AND app_id = $2 \
+                     ORDER BY created_at DESC LIMIT $3 OFFSET $4",
+                    GENERATION_COLS
+                );
+                sqlx::query_as::<_, GenerationRow>(&sql)
+                    .bind(org_id)
+                    .bind(app)
+                    .bind(per_page as i64)
+                    .bind(offset)
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+            None => {
+                let sql = format!(
+                    "SELECT {} FROM generations WHERE org_id = $1 \
+                     ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+                    GENERATION_COLS
+                );
+                sqlx::query_as::<_, GenerationRow>(&sql)
+                    .bind(org_id)
+                    .bind(per_page as i64)
+                    .bind(offset)
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+        };
+        Ok(rows.into_iter().map(generation_from_row).collect())
+    }
+
+    async fn count_generations_for_tenant(
+        &self,
+        org_id: &str,
+        app_id: Option<&str>,
+    ) -> Result<i64, sqlx::Error> {
+        let row: (i64,) = match app_id {
+            Some(app) => sqlx::query_as(
+                "SELECT COUNT(*) FROM generations WHERE org_id = $1 AND app_id = $2",
+            )
+            .bind(org_id)
+            .bind(app)
+            .fetch_one(&self.pool)
+            .await?,
+            None => sqlx::query_as("SELECT COUNT(*) FROM generations WHERE org_id = $1")
+                .bind(org_id)
+                .fetch_one(&self.pool)
+                .await?,
+        };
+        Ok(row.0)
+    }
+
+    async fn list_generations_for_owner(
+        &self,
+        org_id: &str,
+        app_id: Option<&str>,
+        key_ids: &[Uuid],
+        page: u32,
+        per_page: u32,
+    ) -> Result<(Vec<Generation>, u64), sqlx::Error> {
+        if key_ids.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        use sqlx::QueryBuilder;
+
+        // COUNT of every matching row (not just the current page).
+        let mut cb = QueryBuilder::new("SELECT COUNT(*) FROM generations WHERE org_id = ");
+        cb.push_bind(org_id.to_string());
+        if let Some(app) = app_id {
+            cb.push(" AND app_id = ").push_bind(app.to_string());
+        }
+        cb.push(" AND key_id IN (");
+        {
+            let mut sep = cb.separated(", ");
+            for kid in key_ids {
+                sep.push_bind(kid.to_string());
+            }
+        }
+        cb.push(")");
+        let (total,): (i64,) = cb.build_query_as().fetch_one(&self.pool).await?;
+
+        // The requested page, filtered + ordered + limited at the DB.
+        let offset = crate::api::pagination::offset(page, per_page) as i64;
+        let mut qb = QueryBuilder::new(format!("SELECT {GENERATION_COLS} FROM generations WHERE org_id = "));
+        qb.push_bind(org_id.to_string());
+        if let Some(app) = app_id {
+            qb.push(" AND app_id = ").push_bind(app.to_string());
+        }
+        qb.push(" AND key_id IN (");
+        {
+            let mut sep = qb.separated(", ");
+            for kid in key_ids {
+                sep.push_bind(kid.to_string());
+            }
+        }
+        qb.push(") ORDER BY created_at DESC LIMIT ")
+            .push_bind(per_page as i64)
+            .push(" OFFSET ")
+            .push_bind(offset);
+        let rows: Vec<GenerationRow> = qb.build_query_as().fetch_all(&self.pool).await?;
+
+        Ok((rows.into_iter().map(generation_from_row).collect(), total as u64))
+    }
+}
+
+#[async_trait]
+impl IdempotencyStore for PostgresDatabase {
+    async fn idempotency_begin_held(
+        &self,
+        scope: &str,
+        key: &str,
+        request_hash: &str,
+        held_by: &str,
+        lease: chrono::Duration,
+    ) -> Result<crate::db::IdempotencyBegin, sqlx::Error> {
+        begin_idempotency(self, scope, key, request_hash, held_by, lease).await
+    }
+
+    async fn idempotency_complete_held(&self, scope: &str, key: &str, held_by: &str, response: &crate::db::StoredResponse) -> Result<(), sqlx::Error> {
+        // Only the record this request holds: after its lease lapsed, a
+        // retry's record has another holder.
+        sqlx::query(
+            "UPDATE idempotency_keys SET state = 'completed', response_status = $1, response_headers = $2, response_body = $3 \
+             WHERE scope = $4 AND idem_key = $5 AND held_by = $6",
+        )
+        .bind(i32::from(response.status))
+        .bind(serde_json::to_string(&response.headers).unwrap_or_else(|_| "[]".into()))
+        .bind(&response.body)
+        .bind(scope)
+        .bind(key)
+        .bind(held_by)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn idempotency_release_held(&self, scope: &str, key: &str, held_by: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM idempotency_keys WHERE scope = $1 AND idem_key = $2 AND state = 'in_progress' AND held_by = $3")
+            .bind(scope)
+            .bind(key)
+            .bind(held_by)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl RequestLogStore for PostgresDatabase {
     async fn log_request(
         &self,
         id: &str,
@@ -1276,242 +1404,178 @@ impl DatabaseStore for PostgresDatabase {
         Ok((logs, total.0 as u64))
     }
 
-    async fn create_api_key(
-        &self,
-        name: &str,
-        key_hash: &str,
-        key_prefix: &str,
-        token_quota: Option<f64>,
-        rpm_limit: Option<u32>,
-        scopes: &str,
-        webhook_url: Option<&str>,
-    ) -> Result<ApiKey, sqlx::Error> {
-        // "" is no webhook (review 2026-11-15 round 2, finding 4).
-        let webhook_url = webhook_url.filter(|u| !u.is_empty());
-        let id = Uuid::new_v4();
-        let now = chrono::Utc::now();
-        // Back-compat method: untenanted keys land in the default org/app so they
-        // remain visible to tenant-scoped listing in single-tenant mode.
-        let org_id = crate::api::middleware::DEFAULT_ORG_ID;
-        let app_id = crate::api::middleware::DEFAULT_APP_ID;
+    async fn purge_request_artifacts(&self, before: chrono::DateTime<chrono::Utc>, limit: u32) -> Result<u64, sqlx::Error> {
+        let done = sqlx::query(
+            "DELETE FROM request_artifacts WHERE request_id IN ( \
+                 SELECT request_id FROM request_artifacts WHERE created_at < $1 ORDER BY created_at LIMIT $2)",
+        )
+        .bind(before)
+        .bind(i64::from(limit))
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected())
+    }
 
+    async fn purge_request_logs(&self, before: chrono::DateTime<chrono::Utc>, limit: u32) -> Result<u64, sqlx::Error> {
+        // Their tags go by the foreign key (migration 037, ON DELETE CASCADE).
+        let done = sqlx::query(
+            "DELETE FROM request_logs WHERE id IN ( \
+                 SELECT id FROM request_logs WHERE created_at < $1 ORDER BY created_at LIMIT $2)",
+        )
+        .bind(before)
+        .bind(i64::from(limit))
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected())
+    }
+
+    async fn insert_request_artifact(&self, a: &RequestArtifact) -> Result<(), sqlx::Error> {
+        let params_str = a.params_json.as_ref().map(|v| v.to_string());
+        let refs_str = a.refs_meta_json.as_ref().map(|v| v.to_string());
         sqlx::query(
             r#"
-            INSERT INTO api_keys (id, name, key_hash, key_prefix, created_at, is_active, token_quota, tokens_used, rpm_limit, scopes, webhook_url, org_id, app_id)
-            VALUES ($1, $2, $3, $4, $5, TRUE, $6, 0, $7, $8, $9, $10, $11)
+            INSERT INTO request_artifacts
+                (request_id, media_type, prompt, negative_prompt, params_json, refs_meta_json,
+                 output_kind, output_value, output_mime, output_truncated, error_message, created_at,
+                 org_id, app_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(),
+                    COALESCE($12, $13), COALESCE($14, $15))
+            ON CONFLICT (request_id) DO UPDATE SET
+                output_kind = EXCLUDED.output_kind,
+                output_value = EXCLUDED.output_value,
+                output_mime = EXCLUDED.output_mime,
+                output_truncated = EXCLUDED.output_truncated,
+                error_message = EXCLUDED.error_message
             "#,
         )
-        .bind(id.to_string())
-        .bind(name)
-        .bind(key_hash)
-        .bind(key_prefix)
-        .bind(now)
-        .bind(token_quota)
-        .bind(rpm_limit.map(|v| v as i32))
-        .bind(scopes)
-        .bind(webhook_url)
-        .bind(org_id)
-        .bind(app_id)
+        .bind(&a.request_id)
+        .bind(&a.media_type)
+        .bind(&a.prompt)
+        .bind(&a.negative_prompt)
+        .bind(params_str.as_deref())
+        .bind(refs_str.as_deref())
+        .bind(&a.output_kind)
+        .bind(&a.output_value)
+        .bind(&a.output_mime)
+        .bind(a.output_truncated)
+        .bind(&a.error_message)
+        .bind(a.org_id.as_deref())
+        .bind(crate::api::middleware::DEFAULT_ORG_ID)
+        .bind(a.app_id.as_deref())
+        .bind(crate::api::middleware::DEFAULT_APP_ID)
         .execute(&self.pool)
         .await?;
-
-        Ok(ApiKey {
-            id,
-            name: name.to_string(),
-            key_hash: key_hash.to_string(),
-            key_prefix: key_prefix.to_string(),
-            created_at: now,
-            expires_at: None,
-            is_active: true,
-            token_quota,
-            tokens_used: 0.0,
-            rpm_limit,
-            scopes: scopes.to_string(),
-            webhook_url: webhook_url.map(|s| s.to_string()),
-            owner_user_id: None,
-            org_id: Some(org_id.to_string()),
-            app_id: Some(app_id.to_string()),
-            public_id: None,
-        })
-    }
-
-    async fn get_api_key(&self, id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
-        let sql = format!("SELECT {} FROM api_keys WHERE id = $1", API_KEY_COLS);
-        let row = sqlx::query_as::<_, ApiKeyRow>(&sql)
-            .bind(id.to_string())
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.map(api_key_from_row))
-    }
-
-    async fn update_api_key(
-        &self,
-        id: &Uuid,
-        req: &UpdateApiKeyRequest,
-    ) -> Result<Option<ApiKey>, sqlx::Error> {
-        // Build numbered SET clause for Postgres
-        let mut sets: Vec<String> = Vec::new();
-        let mut param_idx: usize = 1;
-
-        if req.name.is_some() { sets.push(format!("name = ${}", param_idx)); param_idx += 1; }
-        if req.token_quota.is_some() { sets.push(format!("token_quota = ${}", param_idx)); param_idx += 1; }
-        if req.rpm_limit.is_some() { sets.push(format!("rpm_limit = ${}", param_idx)); param_idx += 1; }
-        if req.scopes.is_some() { sets.push(format!("scopes = ${}", param_idx)); param_idx += 1; }
-        if req.webhook_url.is_some() { sets.push(format!("webhook_url = ${}", param_idx)); param_idx += 1; }
-        if req.expires_at.is_some() { sets.push(format!("expires_at = ${}", param_idx)); param_idx += 1; }
-        if req.is_active.is_some() { sets.push(format!("is_active = ${}", param_idx)); param_idx += 1; }
-
-        if sets.is_empty() {
-            return self.get_api_key(id).await;
-        }
-
-        let sql = format!("UPDATE api_keys SET {} WHERE id = ${}", sets.join(", "), param_idx);
-        let mut q = sqlx::query(&sql);
-        if let Some(ref v) = req.name { q = q.bind(v); }
-        if let Some(v) = req.token_quota { q = q.bind(v); }
-        if let Some(v) = req.rpm_limit { q = q.bind(v.map(|v| v as i32)); }
-        if let Some(ref v) = req.scopes { q = q.bind(v); }
-        if let Some(ref v) = req.webhook_url { q = q.bind(v.as_deref().filter(|u| !u.is_empty())); }
-        if let Some(v) = req.expires_at { q = q.bind(v); }
-        if let Some(v) = req.is_active { q = q.bind(v); }
-        q = q.bind(id.to_string());
-
-        let result = q.execute(&self.pool).await?;
-        if result.rows_affected() == 0 {
-            return Ok(None);
-        }
-        self.get_api_key(id).await
-    }
-
-    async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
-        let sql = format!(
-            "SELECT {} FROM api_keys WHERE key_hash = $1 AND is_active = TRUE",
-            API_KEY_COLS
-        );
-        let row = sqlx::query_as::<_, ApiKeyRow>(&sql)
-            .bind(key_hash)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.map(api_key_from_row))
-    }
-
-    /// One statement: the key, its maker's `is_active`, and the maker's role
-    /// in the key's org (`null_org` for a key with none).
-    async fn lookup_api_key_with_owner(&self, key_hash: &str, null_org: Option<&str>) -> Result<Option<(ApiKey, crate::db::KeyOwner)>, sqlx::Error> {
-        let sql = format!(
-            "SELECT {}, u.is_active AS owner_active, m.role AS owner_role FROM api_keys k \
-             LEFT JOIN users u ON u.id = k.owner_user_id \
-             LEFT JOIN organization_members m ON m.user_id = k.owner_user_id AND m.org_id = COALESCE(k.org_id, $2) \
-             WHERE k.key_hash = $1 AND k.is_active = TRUE",
-            key_cols_of_k()
-        );
-        let row = sqlx::query_as::<_, ApiKeyOwnerRow>(&sql)
-            .bind(key_hash)
-            .bind(null_org)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.map(api_key_owner_from_row))
-    }
-
-    async fn atomic_charge_tokens(
-        &self,
-        id: &Uuid,
-        cost_usd: f64,
-    ) -> Result<f64, sqlx::Error> {
-        // Single-statement UPDATE ... RETURNING is atomic in Postgres; no
-        // need for an explicit BEGIN/COMMIT around one query.
-        let row: Option<(f64,)> = sqlx::query_as(
-            "UPDATE api_keys SET tokens_used = tokens_used + $1 \
-             WHERE id = $2 RETURNING tokens_used"
-        )
-        .bind(cost_usd)
-        .bind(id.to_string())
-        .fetch_optional(&self.pool)
-        .await?;
-        row.map(|r| r.0).ok_or(sqlx::Error::RowNotFound)
-    }
-
-    async fn reserve_tokens(&self, id: &Uuid, amount: f64) -> Result<bool, sqlx::Error> {
-        let result = sqlx::query(
-            "UPDATE api_keys SET tokens_used = tokens_used + $1 \
-             WHERE id = $2 AND (token_quota IS NULL OR tokens_used + $1 <= token_quota)",
-        )
-        .bind(amount)
-        .bind(id.to_string())
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    async fn validate_api_key(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
-        self.lookup_api_key_by_hash(key_hash).await
-    }
-
-    async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
-        let sql = format!(
-            "SELECT {} FROM api_keys ORDER BY created_at DESC",
-            API_KEY_COLS
-        );
-        let rows = sqlx::query_as::<_, ApiKeyRow>(&sql)
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.into_iter().map(api_key_from_row).collect())
-    }
-
-    async fn list_api_keys_for_owner(&self, owner_user_id: &str) -> Result<Vec<ApiKey>, sqlx::Error> {
-        let sql = format!(
-            "SELECT {} FROM api_keys WHERE owner_user_id = $1 ORDER BY created_at DESC",
-            API_KEY_COLS
-        );
-        let rows = sqlx::query_as::<_, ApiKeyRow>(&sql)
-            .bind(owner_user_id)
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.into_iter().map(api_key_from_row).collect())
-    }
-
-    async fn set_api_key_owner(&self, id: &Uuid, owner_user_id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE api_keys SET owner_user_id = $1 WHERE id = $2")
-            .bind(owner_user_id)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
         Ok(())
     }
 
-    async fn revoke_api_key(&self, id: &Uuid) -> Result<bool, sqlx::Error> {
-        let result = sqlx::query("UPDATE api_keys SET is_active = FALSE WHERE id = $1")
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    async fn rotate_api_key(
-        &self,
-        id: &Uuid,
-        public_id: &str,
-        key_hash: &str,
-        key_prefix: &str,
-        owner: Option<&str>,
-    ) -> Result<Option<ApiKey>, sqlx::Error> {
-        let result = sqlx::query(
-            "UPDATE api_keys SET public_id = $1, key_hash = $2, key_prefix = $3, \
-             owner_user_id = COALESCE($4, owner_user_id) WHERE id = $5",
+    async fn get_request_artifact(&self, request_id: &str) -> Result<Option<RequestArtifact>, sqlx::Error> {
+        use crate::db::rows::{RequestArtifactRow, artifact_from_row};
+        let row = sqlx::query_as::<_, RequestArtifactRow>(
+            "SELECT request_id, media_type, prompt, negative_prompt, params_json, refs_meta_json, \
+             output_kind, output_value, output_mime, output_truncated, \
+             error_message, created_at, org_id, app_id \
+             FROM request_artifacts WHERE request_id = $1"
         )
-        .bind(public_id)
-        .bind(key_hash)
-        .bind(key_prefix)
-        .bind(owner)
-        .bind(id.to_string())
-        .execute(&self.pool)
+        .bind(request_id)
+        .fetch_optional(&self.pool)
         .await?;
-        if result.rows_affected() == 0 {
-            return Ok(None);
-        }
-        self.get_api_key(id).await
+        Ok(row.map(artifact_from_row))
     }
 
+    async fn get_request_logs_for_tenant(
+        &self,
+        org_id: &str,
+        app_id: Option<&str>,
+        page: u32,
+        per_page: u32,
+    ) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
+        let offset = crate::api::pagination::offset(page, per_page) as i64;
+        const COLS: &str = REQUEST_LOG_COLS;
+        let (total, rows) = match app_id {
+            Some(app) => {
+                let total: (i64,) = sqlx::query_as(
+                    "SELECT COUNT(*) FROM request_logs WHERE org_id = $1 AND app_id = $2",
+                )
+                .bind(org_id)
+                .bind(app)
+                .fetch_one(&self.pool)
+                .await?;
+                let sql = format!(
+                    "SELECT {COLS} FROM request_logs WHERE org_id = $1 AND app_id = $2 \
+                     ORDER BY created_at DESC LIMIT $3 OFFSET $4"
+                );
+                let rows = sqlx::query_as::<_, RequestLogRow>(&sql)
+                    .bind(org_id)
+                    .bind(app)
+                    .bind(per_page as i64)
+                    .bind(offset)
+                    .fetch_all(&self.pool)
+                    .await?;
+                (total, rows)
+            }
+            None => {
+                let total: (i64,) =
+                    sqlx::query_as("SELECT COUNT(*) FROM request_logs WHERE org_id = $1")
+                        .bind(org_id)
+                        .fetch_one(&self.pool)
+                        .await?;
+                let sql = format!(
+                    "SELECT {COLS} FROM request_logs WHERE org_id = $1 \
+                     ORDER BY created_at DESC LIMIT $2 OFFSET $3"
+                );
+                let rows = sqlx::query_as::<_, RequestLogRow>(&sql)
+                    .bind(org_id)
+                    .bind(per_page as i64)
+                    .bind(offset)
+                    .fetch_all(&self.pool)
+                    .await?;
+                (total, rows)
+            }
+        };
+        let logs = rows.into_iter().map(request_log_from_row).collect();
+        Ok((logs, total.0 as u64))
+    }
+
+    async fn get_request_logs_for_tenant_filtered(
+        &self,
+        org_id: &str,
+        app_id: Option<&str>,
+        filter: &crate::db::RequestLogFilter<'_>,
+        page: u32,
+        per_page: u32,
+    ) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
+        use sqlx::QueryBuilder;
+        // created_at is TIMESTAMPTZ, so bind the range as real timestamps (a
+        // string bind would fail the type check — see the TIMESTAMPTZ-vs-TEXT bug).
+        let mut cb = QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM request_logs WHERE org_id = ");
+        cb.push_bind(org_id.to_string());
+        if let Some(app) = app_id { cb.push(" AND app_id = ").push_bind(app.to_string()); }
+        if let Some(m) = filter.model { cb.push(" AND model = ").push_bind(m.to_string()); }
+        if let Some(p) = filter.provider { cb.push(" AND provider = ").push_bind(p.to_string()); }
+        if let Some(s) = filter.status { cb.push(" AND status = ").push_bind(s.to_string()); }
+        if let Some(f) = filter.from { cb.push(" AND created_at >= ").push_bind(f); }
+        if let Some(t) = filter.to { cb.push(" AND created_at <= ").push_bind(t); }
+        for (k, v) in filter.metadata { cb.push(" AND (metadata::jsonb ->> ").push_bind(k.clone()).push(") = ").push_bind(v.clone()); }
+        let (total,): (i64,) = cb.build_query_as().fetch_one(&self.pool).await?;
+
+        let offset = crate::api::pagination::offset(page, per_page) as i64;
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new(format!("SELECT {REQUEST_LOG_COLS} FROM request_logs WHERE org_id = "));
+        qb.push_bind(org_id.to_string());
+        if let Some(app) = app_id { qb.push(" AND app_id = ").push_bind(app.to_string()); }
+        if let Some(m) = filter.model { qb.push(" AND model = ").push_bind(m.to_string()); }
+        if let Some(p) = filter.provider { qb.push(" AND provider = ").push_bind(p.to_string()); }
+        if let Some(s) = filter.status { qb.push(" AND status = ").push_bind(s.to_string()); }
+        if let Some(f) = filter.from { qb.push(" AND created_at >= ").push_bind(f); }
+        if let Some(t) = filter.to { qb.push(" AND created_at <= ").push_bind(t); }
+        for (k, v) in filter.metadata { qb.push(" AND (metadata::jsonb ->> ").push_bind(k.clone()).push(") = ").push_bind(v.clone()); }
+        qb.push(" ORDER BY created_at DESC LIMIT ").push_bind(per_page as i64).push(" OFFSET ").push_bind(offset);
+        let rows: Vec<RequestLogRow> = qb.build_query_as().fetch_all(&self.pool).await?;
+        Ok((rows.into_iter().map(request_log_from_row).collect(), total as u64))
+    }
+}
+
+#[async_trait]
+impl StatsStore for PostgresDatabase {
     async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
         let totals: (i64, i64, i64, f64, f64) = sqlx::query_as(
             r#"
@@ -1673,7 +1737,10 @@ impl DatabaseStore for PostgresDatabase {
             window_minutes: since_minutes,
         })
     }
+}
 
+#[async_trait]
+impl AuditStore for PostgresDatabase {
     async fn insert_audit_log(&self, entry: &AuditLogEntry) -> Result<(), sqlx::Error> {
         // `org_id` as the server filed it (`api::audit::audit_org`): NULL is no org.
         sqlx::query(
@@ -1774,6 +1841,345 @@ impl DatabaseStore for PostgresDatabase {
         Ok((entries, total.0))
     }
 
+    async fn list_audit_log_for_tenant(
+        &self,
+        org_id: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<(Vec<AuditLogEntry>, i64), sqlx::Error> {
+        let offset = crate::api::pagination::offset(page, per_page) as i64;
+        let total: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM audit_log WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(&self.pool)
+            .await?;
+        let rows = sqlx::query_as::<_, AuditLogRow>(
+            "SELECT id, actor_key_id, actor_label, action, target_type, target_id, \
+             before_json, after_json, created_at, org_id FROM audit_log WHERE org_id = $1 \
+             ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(org_id)
+        .bind(per_page as i64)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
+        let entries = rows.into_iter().map(audit_log_from_row).collect();
+        Ok((entries, total.0))
+    }
+
+    async fn list_audit_log_for_tenant_filtered(
+        &self,
+        org: crate::db::AuditLogOrg<'_>,
+        filter: &crate::db::TenantAuditFilter<'_>,
+        page: u32,
+        per_page: u32,
+    ) -> Result<(Vec<AuditLogEntry>, u64), sqlx::Error> {
+        use sqlx::QueryBuilder;
+        const COLS: &str = "id, actor_key_id, actor_label, action, target_type, target_id, before_json, after_json, created_at, org_id";
+        // One org's entries, or those filed under no org (`org_id` NULL).
+        let mut cb = QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM audit_log WHERE org_id ");
+        match org {
+            crate::db::AuditLogOrg::Org(o) => cb.push("= ").push_bind(o.to_string()),
+            crate::db::AuditLogOrg::NoOrg => cb.push("IS NULL"),
+        };
+        if let Some(a) = filter.actor_key_id { cb.push(" AND actor_key_id = ").push_bind(a.to_string()); }
+        if let Some(a) = filter.action { cb.push(" AND action = ").push_bind(a.to_string()); }
+        if let Some(f) = filter.from { cb.push(" AND created_at >= ").push_bind(f); }
+        if let Some(t) = filter.to { cb.push(" AND created_at <= ").push_bind(t); }
+        let (total,): (i64,) = cb.build_query_as().fetch_one(&self.pool).await?;
+
+        let offset = crate::api::pagination::offset(page, per_page) as i64;
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new(format!("SELECT {COLS} FROM audit_log WHERE org_id "));
+        match org {
+            crate::db::AuditLogOrg::Org(o) => qb.push("= ").push_bind(o.to_string()),
+            crate::db::AuditLogOrg::NoOrg => qb.push("IS NULL"),
+        };
+        if let Some(a) = filter.actor_key_id { qb.push(" AND actor_key_id = ").push_bind(a.to_string()); }
+        if let Some(a) = filter.action { qb.push(" AND action = ").push_bind(a.to_string()); }
+        if let Some(f) = filter.from { qb.push(" AND created_at >= ").push_bind(f); }
+        if let Some(t) = filter.to { qb.push(" AND created_at <= ").push_bind(t); }
+        qb.push(" ORDER BY created_at DESC LIMIT ").push_bind(per_page as i64).push(" OFFSET ").push_bind(offset);
+        let rows: Vec<AuditLogRow> = qb.build_query_as().fetch_all(&self.pool).await?;
+        Ok((rows.into_iter().map(audit_log_from_row).collect(), total as u64))
+    }
+}
+
+#[async_trait]
+impl ApiKeyStore for PostgresDatabase {
+    async fn create_api_key(
+        &self,
+        name: &str,
+        key_hash: &str,
+        key_prefix: &str,
+        token_quota: Option<f64>,
+        rpm_limit: Option<u32>,
+        scopes: &str,
+        webhook_url: Option<&str>,
+    ) -> Result<ApiKey, sqlx::Error> {
+        // "" is no webhook (review 2026-11-15 round 2, finding 4).
+        let webhook_url = webhook_url.filter(|u| !u.is_empty());
+        let id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+        // Back-compat method: untenanted keys land in the default org/app so they
+        // remain visible to tenant-scoped listing in single-tenant mode.
+        let org_id = crate::api::middleware::DEFAULT_ORG_ID;
+        let app_id = crate::api::middleware::DEFAULT_APP_ID;
+
+        sqlx::query(
+            r#"
+            INSERT INTO api_keys (id, name, key_hash, key_prefix, created_at, is_active, token_quota, tokens_used, rpm_limit, scopes, webhook_url, org_id, app_id)
+            VALUES ($1, $2, $3, $4, $5, TRUE, $6, 0, $7, $8, $9, $10, $11)
+            "#,
+        )
+        .bind(id.to_string())
+        .bind(name)
+        .bind(key_hash)
+        .bind(key_prefix)
+        .bind(now)
+        .bind(token_quota)
+        .bind(rpm_limit.map(|v| v as i32))
+        .bind(scopes)
+        .bind(webhook_url)
+        .bind(org_id)
+        .bind(app_id)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(ApiKey {
+            id,
+            name: name.to_string(),
+            key_hash: key_hash.to_string(),
+            key_prefix: key_prefix.to_string(),
+            created_at: now,
+            expires_at: None,
+            is_active: true,
+            token_quota,
+            tokens_used: 0.0,
+            rpm_limit,
+            scopes: scopes.to_string(),
+            webhook_url: webhook_url.map(|s| s.to_string()),
+            owner_user_id: None,
+            org_id: Some(org_id.to_string()),
+            app_id: Some(app_id.to_string()),
+            public_id: None,
+        })
+    }
+
+    async fn get_api_key(&self, id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
+        let sql = format!("SELECT {} FROM api_keys WHERE id = $1", API_KEY_COLS);
+        let row = sqlx::query_as::<_, ApiKeyRow>(&sql)
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(api_key_from_row))
+    }
+
+    async fn update_api_key(
+        &self,
+        id: &Uuid,
+        req: &UpdateApiKeyRequest,
+    ) -> Result<Option<ApiKey>, sqlx::Error> {
+        // Build numbered SET clause for Postgres
+        let mut sets: Vec<String> = Vec::new();
+        let mut param_idx: usize = 1;
+
+        if req.name.is_some() { sets.push(format!("name = ${}", param_idx)); param_idx += 1; }
+        if req.token_quota.is_some() { sets.push(format!("token_quota = ${}", param_idx)); param_idx += 1; }
+        if req.rpm_limit.is_some() { sets.push(format!("rpm_limit = ${}", param_idx)); param_idx += 1; }
+        if req.scopes.is_some() { sets.push(format!("scopes = ${}", param_idx)); param_idx += 1; }
+        if req.webhook_url.is_some() { sets.push(format!("webhook_url = ${}", param_idx)); param_idx += 1; }
+        if req.expires_at.is_some() { sets.push(format!("expires_at = ${}", param_idx)); param_idx += 1; }
+        if req.is_active.is_some() { sets.push(format!("is_active = ${}", param_idx)); param_idx += 1; }
+
+        if sets.is_empty() {
+            return self.get_api_key(id).await;
+        }
+
+        let sql = format!("UPDATE api_keys SET {} WHERE id = ${}", sets.join(", "), param_idx);
+        let mut q = sqlx::query(&sql);
+        if let Some(ref v) = req.name { q = q.bind(v); }
+        if let Some(v) = req.token_quota { q = q.bind(v); }
+        if let Some(v) = req.rpm_limit { q = q.bind(v.map(|v| v as i32)); }
+        if let Some(ref v) = req.scopes { q = q.bind(v); }
+        if let Some(ref v) = req.webhook_url { q = q.bind(v.as_deref().filter(|u| !u.is_empty())); }
+        if let Some(v) = req.expires_at { q = q.bind(v); }
+        if let Some(v) = req.is_active { q = q.bind(v); }
+        q = q.bind(id.to_string());
+
+        let result = q.execute(&self.pool).await?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_api_key(id).await
+    }
+
+    async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
+        let sql = format!(
+            "SELECT {} FROM api_keys WHERE key_hash = $1 AND is_active = TRUE",
+            API_KEY_COLS
+        );
+        let row = sqlx::query_as::<_, ApiKeyRow>(&sql)
+            .bind(key_hash)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(api_key_from_row))
+    }
+
+    async fn atomic_charge_tokens(
+        &self,
+        id: &Uuid,
+        cost_usd: f64,
+    ) -> Result<f64, sqlx::Error> {
+        // Single-statement UPDATE ... RETURNING is atomic in Postgres; no
+        // need for an explicit BEGIN/COMMIT around one query.
+        let row: Option<(f64,)> = sqlx::query_as(
+            "UPDATE api_keys SET tokens_used = tokens_used + $1 \
+             WHERE id = $2 RETURNING tokens_used"
+        )
+        .bind(cost_usd)
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|r| r.0).ok_or(sqlx::Error::RowNotFound)
+    }
+
+    async fn reserve_tokens(&self, id: &Uuid, amount: f64) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE api_keys SET tokens_used = tokens_used + $1 \
+             WHERE id = $2 AND (token_quota IS NULL OR tokens_used + $1 <= token_quota)",
+        )
+        .bind(amount)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn validate_api_key(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
+        self.lookup_api_key_by_hash(key_hash).await
+    }
+
+    async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
+        let sql = format!(
+            "SELECT {} FROM api_keys ORDER BY created_at DESC",
+            API_KEY_COLS
+        );
+        let rows = sqlx::query_as::<_, ApiKeyRow>(&sql)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(api_key_from_row).collect())
+    }
+
+    async fn list_api_keys_for_owner(&self, owner_user_id: &str) -> Result<Vec<ApiKey>, sqlx::Error> {
+        let sql = format!(
+            "SELECT {} FROM api_keys WHERE owner_user_id = $1 ORDER BY created_at DESC",
+            API_KEY_COLS
+        );
+        let rows = sqlx::query_as::<_, ApiKeyRow>(&sql)
+            .bind(owner_user_id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(api_key_from_row).collect())
+    }
+
+    async fn set_api_key_owner(&self, id: &Uuid, owner_user_id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE api_keys SET owner_user_id = $1 WHERE id = $2")
+            .bind(owner_user_id)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn revoke_api_key(&self, id: &Uuid) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("UPDATE api_keys SET is_active = FALSE WHERE id = $1")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn rotate_api_key(
+        &self,
+        id: &Uuid,
+        public_id: &str,
+        key_hash: &str,
+        key_prefix: &str,
+        owner: Option<&str>,
+    ) -> Result<Option<ApiKey>, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE api_keys SET public_id = $1, key_hash = $2, key_prefix = $3, \
+             owner_user_id = COALESCE($4, owner_user_id) WHERE id = $5",
+        )
+        .bind(public_id)
+        .bind(key_hash)
+        .bind(key_prefix)
+        .bind(owner)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_api_key(id).await
+    }
+
+    // ─── API Keys (tenant-scoped) ───────────────────────────────────────
+
+    async fn create_api_key_scoped(
+        &self,
+        org_id: &str,
+        app_id: &str,
+        public_id: &str,
+        name: &str,
+        key_hash: &str,
+        key_prefix: &str,
+        token_quota: Option<f64>,
+        rpm_limit: Option<u32>,
+        scopes: &str,
+        webhook_url: Option<&str>,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<ApiKey, sqlx::Error> {
+        // "" is no webhook (review 2026-11-15 round 2, finding 4).
+        let webhook_url = webhook_url.filter(|u| !u.is_empty());
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO api_keys \
+                (id, org_id, app_id, public_id, name, key_hash, key_prefix, is_active, \
+                 tokens_used, token_quota, rpm_limit, scopes, webhook_url, expires_at, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 0, $8, $9, $10, $11, $12, NOW())",
+        )
+        .bind(id.to_string())
+        .bind(org_id)
+        .bind(app_id)
+        .bind(public_id)
+        .bind(name)
+        .bind(key_hash)
+        .bind(key_prefix)
+        .bind(token_quota)
+        .bind(rpm_limit.map(|v| v as i32))
+        .bind(scopes)
+        .bind(webhook_url)
+        .bind(expires_at)
+        .execute(&self.pool)
+        .await?;
+        self.get_api_key(&id).await?.ok_or(sqlx::Error::RowNotFound)
+    }
+
+    async fn list_api_keys_for_app(&self, app_id: &str) -> Result<Vec<ApiKey>, sqlx::Error> {
+        let sql = format!(
+            "SELECT {} FROM api_keys WHERE app_id = $1 ORDER BY created_at DESC",
+            API_KEY_COLS
+        );
+        let rows = sqlx::query_as::<_, ApiKeyRow>(&sql)
+            .bind(app_id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(api_key_from_row).collect())
+    }
+}
+
+#[async_trait]
+impl WebhookStore for PostgresDatabase {
     async fn insert_webhook_delivery(&self, delivery: &WebhookDelivery) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -2035,178 +2441,10 @@ impl DatabaseStore for PostgresDatabase {
         .rows_affected();
         Ok(crate::db::WebhookLogPurged { deliveries, attempts })
     }
+}
 
-    async fn purge_request_artifacts(&self, before: chrono::DateTime<chrono::Utc>, limit: u32) -> Result<u64, sqlx::Error> {
-        let done = sqlx::query(
-            "DELETE FROM request_artifacts WHERE request_id IN ( \
-                 SELECT request_id FROM request_artifacts WHERE created_at < $1 ORDER BY created_at LIMIT $2)",
-        )
-        .bind(before)
-        .bind(i64::from(limit))
-        .execute(&self.pool)
-        .await?;
-        Ok(done.rows_affected())
-    }
-
-    async fn purge_request_logs(&self, before: chrono::DateTime<chrono::Utc>, limit: u32) -> Result<u64, sqlx::Error> {
-        // Their tags go by the foreign key (migration 037, ON DELETE CASCADE).
-        let done = sqlx::query(
-            "DELETE FROM request_logs WHERE id IN ( \
-                 SELECT id FROM request_logs WHERE created_at < $1 ORDER BY created_at LIMIT $2)",
-        )
-        .bind(before)
-        .bind(i64::from(limit))
-        .execute(&self.pool)
-        .await?;
-        Ok(done.rows_affected())
-    }
-
-    // ─── A deleted org's or app's files (migration 031) ──────────────────
-
-    async fn claim_tenant_file_deletions(
-        &self,
-        of: Option<(&str, &str)>,
-        limit: u32,
-        hold: chrono::Duration,
-    ) -> Result<Vec<crate::db::TenantFileDeletion>, sqlx::Error> {
-        // The due rows are locked with SKIP LOCKED, so a row another claim is
-        // taking right now goes to nobody here, and the lock re-checks that
-        // each is still due, so one another claim took since this statement
-        // began is left out. Concurrent claims never wait on or share a row.
-        let (scope, tenant) = of.unzip();
-        let rows = sqlx::query_as::<_, crate::db::rows::TenantFileDeletionRow>(
-            "WITH due AS MATERIALIZED ( \
-                 SELECT id FROM tenant_file_deletions \
-                 WHERE next_attempt_at <= now() \
-                   AND ($1::text IS NULL OR (scope = $1 AND tenant_id = $2)) \
-                 ORDER BY next_attempt_at, id \
-                 LIMIT $4 \
-                 FOR UPDATE SKIP LOCKED \
-             ) \
-             UPDATE tenant_file_deletions t \
-             SET attempts = t.attempts + 1, next_attempt_at = now() + make_interval(secs => $3) \
-             FROM due \
-             WHERE t.id = due.id \
-             RETURNING t.id, t.scope, t.tenant_id, t.generation_id, t.url, t.attempts",
-        )
-        .bind(scope)
-        .bind(tenant)
-        .bind(hold.num_milliseconds() as f64 / 1000.0)
-        .bind(limit as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
-    }
-
-    async fn finish_tenant_file_deletion(&self, id: i64) -> Result<bool, sqlx::Error> {
-        let done = sqlx::query("DELETE FROM tenant_file_deletions WHERE id = $1").bind(id).execute(&self.pool).await?;
-        Ok(done.rows_affected() > 0)
-    }
-
-    async fn retry_tenant_file_deletion(&self, id: i64, attempts: i32, after: chrono::Duration, error: &str) -> Result<bool, sqlx::Error> {
-        let done = sqlx::query(
-            "UPDATE tenant_file_deletions SET next_attempt_at = now() + make_interval(secs => $3), last_error = $4 \
-             WHERE id = $1 AND attempts = $2",
-        )
-        .bind(id)
-        .bind(attempts)
-        .bind(after.num_milliseconds() as f64 / 1000.0)
-        .bind(error)
-        .execute(&self.pool)
-        .await?;
-        Ok(done.rows_affected() > 0)
-    }
-
-    async fn record_tenant_file_deletions(&self, scope: &str, tenant_id: &str, generation_id: &str, urls: &[String]) -> Result<(), sqlx::Error> {
-        let files: Vec<(String, String)> = urls.iter().map(|url| (generation_id.to_string(), url.clone())).collect();
-        let mut conn = self.pool.acquire().await?;
-        insert_tenant_files(&mut conn, scope, tenant_id, &files).await
-    }
-
-    async fn forget_request_rows(&self, generation_id: Option<&str>, request_id: &str) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        for stmt in [
-            "DELETE FROM request_artifacts WHERE request_id = $1",
-            "DELETE FROM request_log_tags WHERE request_id = $1",
-            "DELETE FROM request_logs WHERE id = $1",
-        ] {
-            sqlx::query(stmt).bind(request_id).execute(&mut *tx).await?;
-        }
-        if let Some(generation_id) = generation_id {
-            sqlx::query("DELETE FROM generations WHERE id = $1").bind(generation_id).execute(&mut *tx).await?;
-        }
-        tx.commit().await
-    }
-
-    /// request_logs, request_artifacts and generations reference their org
-    /// and app (migration 008), and request_log_tags its log row (037).
-    fn request_rows_reference_their_tenant(&self) -> bool {
-        true
-    }
-
-    async fn mark_cache_hit(&self, request_id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE request_logs SET cache_hit = TRUE WHERE id = $1").bind(request_id).execute(&self.pool).await?;
-        Ok(())
-    }
-
-    async fn ping(&self) -> Result<(), sqlx::Error> {
-        sqlx::query("SELECT 1").execute(&self.pool).await?;
-        Ok(())
-    }
-
-    async fn insert_request_artifact(&self, a: &RequestArtifact) -> Result<(), sqlx::Error> {
-        let params_str = a.params_json.as_ref().map(|v| v.to_string());
-        let refs_str = a.refs_meta_json.as_ref().map(|v| v.to_string());
-        sqlx::query(
-            r#"
-            INSERT INTO request_artifacts
-                (request_id, media_type, prompt, negative_prompt, params_json, refs_meta_json,
-                 output_kind, output_value, output_mime, output_truncated, error_message, created_at,
-                 org_id, app_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(),
-                    COALESCE($12, $13), COALESCE($14, $15))
-            ON CONFLICT (request_id) DO UPDATE SET
-                output_kind = EXCLUDED.output_kind,
-                output_value = EXCLUDED.output_value,
-                output_mime = EXCLUDED.output_mime,
-                output_truncated = EXCLUDED.output_truncated,
-                error_message = EXCLUDED.error_message
-            "#,
-        )
-        .bind(&a.request_id)
-        .bind(&a.media_type)
-        .bind(&a.prompt)
-        .bind(&a.negative_prompt)
-        .bind(params_str.as_deref())
-        .bind(refs_str.as_deref())
-        .bind(&a.output_kind)
-        .bind(&a.output_value)
-        .bind(&a.output_mime)
-        .bind(a.output_truncated)
-        .bind(&a.error_message)
-        .bind(a.org_id.as_deref())
-        .bind(crate::api::middleware::DEFAULT_ORG_ID)
-        .bind(a.app_id.as_deref())
-        .bind(crate::api::middleware::DEFAULT_APP_ID)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn get_request_artifact(&self, request_id: &str) -> Result<Option<RequestArtifact>, sqlx::Error> {
-        use crate::db::rows::{RequestArtifactRow, artifact_from_row};
-        let row = sqlx::query_as::<_, RequestArtifactRow>(
-            "SELECT request_id, media_type, prompt, negative_prompt, params_json, refs_meta_json, \
-             output_kind, output_value, output_mime, output_truncated, \
-             error_message, created_at, org_id, app_id \
-             FROM request_artifacts WHERE request_id = $1"
-        )
-        .bind(request_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(artifact_from_row))
-    }
-
+#[async_trait]
+impl AccountStore for PostgresDatabase {
     // ─── Users ──────────────────────────────────────────────────────────
 
     async fn create_user(&self, user: &User) -> Result<(), sqlx::Error> {
@@ -2891,100 +3129,6 @@ impl DatabaseStore for PostgresDatabase {
         Ok(rows.into_iter().map(|(t,)| t).collect())
     }
 
-    // ─── Organizations ──────────────────────────────────────────────────
-
-    async fn create_organization(&self, o: &Organization) -> Result<(), sqlx::Error> {
-        insert_organization(&self.pool, o).await
-    }
-
-    async fn create_org_with_owner(&self, org: &Organization, app: &Application, owner: crate::db::OrgOwner<'_>) -> Result<(), sqlx::Error> {
-        // One transaction: returning on an error before the commit rolls
-        // back whatever was written.
-        let mut tx = self.pool.begin().await?;
-        if let crate::db::OrgOwner::New(user) = owner {
-            insert_user(&mut *tx, user).await?;
-        }
-        insert_organization(&mut *tx, org).await?;
-        // Migrations 042/043's triggers delete unused reset links here (see 043's header).
-        sqlx::query(
-            "INSERT INTO organization_members (org_id, user_id, role, created_at) \
-             VALUES ($1, $2, $3, NOW())",
-        )
-        .bind(&org.id)
-        .bind(owner.user_id())
-        .bind(Role::Owner.as_str())
-        .execute(&mut *tx)
-        .await?;
-        insert_application(&mut *tx, app).await?;
-        tx.commit().await
-    }
-
-    async fn get_organization(&self, id: &str) -> Result<Option<Organization>, sqlx::Error> {
-        let row = sqlx::query_as::<_, OrganizationRow>(
-            "SELECT id, name, slug, plan, status, created_at, updated_at FROM organizations WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(organization_from_row))
-    }
-
-    async fn get_org_by_slug(&self, slug: &str) -> Result<Option<Organization>, sqlx::Error> {
-        let row = sqlx::query_as::<_, OrganizationRow>(
-            "SELECT id, name, slug, plan, status, created_at, updated_at FROM organizations WHERE slug = $1",
-        )
-        .bind(slug)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(organization_from_row))
-    }
-
-    async fn list_orgs_for_user(
-        &self,
-        user_id: &str,
-    ) -> Result<Vec<(Organization, Role)>, sqlx::Error> {
-        let rows = sqlx::query_as::<_, OrgWithRoleRow>(
-            "SELECT o.id, o.name, o.slug, o.plan, o.status, o.created_at, o.updated_at, m.role \
-             FROM organizations o \
-             JOIN organization_members m ON m.org_id = o.id \
-             WHERE m.user_id = $1 ORDER BY o.created_at ASC",
-        )
-        .bind(user_id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().map(org_with_role_from_row).collect())
-    }
-
-    async fn update_organization(
-        &self,
-        id: &str,
-        name: Option<&str>,
-    ) -> Result<Option<Organization>, sqlx::Error> {
-        if let Some(n) = name {
-            let result = sqlx::query(
-                "UPDATE organizations SET name = $1, updated_at = NOW() WHERE id = $2",
-            )
-            .bind(n)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-            if result.rows_affected() == 0 {
-                return Ok(None);
-            }
-        }
-        self.get_organization(id).await
-    }
-
-    async fn delete_organization(&self, id: &str) -> Result<bool, sqlx::Error> {
-        let mut tries = 1;
-        loop {
-            match self.delete_organization_once(id).await {
-                Err(e) if tries < TENANT_DELETE_TRIES && a_row_arrived(&e) => tries += 1,
-                done => return done,
-            }
-        }
-    }
-
     // ─── Members ────────────────────────────────────────────────────────
 
     async fn add_org_member(
@@ -3140,6 +3284,103 @@ impl DatabaseStore for PostgresDatabase {
             .await?;
         tx.commit().await
     }
+}
+
+#[async_trait]
+impl OrgStore for PostgresDatabase {
+    // ─── Organizations ──────────────────────────────────────────────────
+
+    async fn create_organization(&self, o: &Organization) -> Result<(), sqlx::Error> {
+        insert_organization(&self.pool, o).await
+    }
+
+    async fn create_org_with_owner(&self, org: &Organization, app: &Application, owner: crate::db::OrgOwner<'_>) -> Result<(), sqlx::Error> {
+        // One transaction: returning on an error before the commit rolls
+        // back whatever was written.
+        let mut tx = self.pool.begin().await?;
+        if let crate::db::OrgOwner::New(user) = owner {
+            insert_user(&mut *tx, user).await?;
+        }
+        insert_organization(&mut *tx, org).await?;
+        // Migrations 042/043's triggers delete unused reset links here (see 043's header).
+        sqlx::query(
+            "INSERT INTO organization_members (org_id, user_id, role, created_at) \
+             VALUES ($1, $2, $3, NOW())",
+        )
+        .bind(&org.id)
+        .bind(owner.user_id())
+        .bind(Role::Owner.as_str())
+        .execute(&mut *tx)
+        .await?;
+        insert_application(&mut *tx, app).await?;
+        tx.commit().await
+    }
+
+    async fn get_organization(&self, id: &str) -> Result<Option<Organization>, sqlx::Error> {
+        let row = sqlx::query_as::<_, OrganizationRow>(
+            "SELECT id, name, slug, plan, status, created_at, updated_at FROM organizations WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(organization_from_row))
+    }
+
+    async fn get_org_by_slug(&self, slug: &str) -> Result<Option<Organization>, sqlx::Error> {
+        let row = sqlx::query_as::<_, OrganizationRow>(
+            "SELECT id, name, slug, plan, status, created_at, updated_at FROM organizations WHERE slug = $1",
+        )
+        .bind(slug)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(organization_from_row))
+    }
+
+    async fn list_orgs_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<(Organization, Role)>, sqlx::Error> {
+        let rows = sqlx::query_as::<_, OrgWithRoleRow>(
+            "SELECT o.id, o.name, o.slug, o.plan, o.status, o.created_at, o.updated_at, m.role \
+             FROM organizations o \
+             JOIN organization_members m ON m.org_id = o.id \
+             WHERE m.user_id = $1 ORDER BY o.created_at ASC",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(org_with_role_from_row).collect())
+    }
+
+    async fn update_organization(
+        &self,
+        id: &str,
+        name: Option<&str>,
+    ) -> Result<Option<Organization>, sqlx::Error> {
+        if let Some(n) = name {
+            let result = sqlx::query(
+                "UPDATE organizations SET name = $1, updated_at = NOW() WHERE id = $2",
+            )
+            .bind(n)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+            if result.rows_affected() == 0 {
+                return Ok(None);
+            }
+        }
+        self.get_organization(id).await
+    }
+
+    async fn delete_organization(&self, id: &str) -> Result<bool, sqlx::Error> {
+        let mut tries = 1;
+        loop {
+            match self.delete_organization_once(id).await {
+                Err(e) if tries < TENANT_DELETE_TRIES && a_row_arrived(&e) => tries += 1,
+                done => return done,
+            }
+        }
+    }
 
     // ─── Applications ───────────────────────────────────────────────────
 
@@ -3273,6 +3514,170 @@ impl DatabaseStore for PostgresDatabase {
             .execute(&self.pool)
             .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    // ─── Model Allowlists ───────────────────────────────────────────────────────
+
+    async fn get_org_allowed_models(&self, org_id: &str) -> Result<Vec<String>, sqlx::Error> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT model_id FROM org_allowed_models WHERE org_id = $1 ORDER BY model_id")
+                .bind(org_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|(m,)| m).collect())
+    }
+
+    async fn set_org_allowed_models(
+        &self,
+        org_id: &str,
+        models: &[String],
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM org_allowed_models WHERE org_id = $1")
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await?;
+        for model_id in models {
+            sqlx::query("INSERT INTO org_allowed_models (org_id, model_id) VALUES ($1, $2)")
+                .bind(org_id)
+                .bind(model_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await
+    }
+
+    async fn get_app_model_access(
+        &self,
+        app_id: &str,
+    ) -> Result<(String, Vec<String>), sqlx::Error> {
+        let mode_row: Option<(String,)> =
+            sqlx::query_as("SELECT mode FROM app_model_access WHERE app_id = $1")
+                .bind(app_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let mode = mode_row.map(|(m,)| m).unwrap_or_else(|| "all".to_string());
+        let ids: Vec<(String,)> =
+            sqlx::query_as("SELECT model_id FROM app_model_access_ids WHERE app_id = $1 ORDER BY model_id")
+                .bind(app_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok((mode, ids.into_iter().map(|(m,)| m).collect()))
+    }
+
+    async fn set_app_model_access(
+        &self,
+        app_id: &str,
+        mode: &str,
+        models: &[String],
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO app_model_access (app_id, mode) VALUES ($1, $2) \
+             ON CONFLICT (app_id) DO UPDATE SET mode = EXCLUDED.mode",
+        )
+        .bind(app_id)
+        .bind(mode)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM app_model_access_ids WHERE app_id = $1")
+            .bind(app_id)
+            .execute(&mut *tx)
+            .await?;
+        for model_id in models {
+            sqlx::query("INSERT INTO app_model_access_ids (app_id, model_id) VALUES ($1, $2)")
+                .bind(app_id)
+                .bind(model_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await
+    }
+}
+
+#[async_trait]
+impl FileStore for PostgresDatabase {
+    // ─── A deleted org's or app's files (migration 031) ──────────────────
+
+    async fn claim_tenant_file_deletions(
+        &self,
+        of: Option<(&str, &str)>,
+        limit: u32,
+        hold: chrono::Duration,
+    ) -> Result<Vec<crate::db::TenantFileDeletion>, sqlx::Error> {
+        // The due rows are locked with SKIP LOCKED, so a row another claim is
+        // taking right now goes to nobody here, and the lock re-checks that
+        // each is still due, so one another claim took since this statement
+        // began is left out. Concurrent claims never wait on or share a row.
+        let (scope, tenant) = of.unzip();
+        let rows = sqlx::query_as::<_, crate::db::rows::TenantFileDeletionRow>(
+            "WITH due AS MATERIALIZED ( \
+                 SELECT id FROM tenant_file_deletions \
+                 WHERE next_attempt_at <= now() \
+                   AND ($1::text IS NULL OR (scope = $1 AND tenant_id = $2)) \
+                 ORDER BY next_attempt_at, id \
+                 LIMIT $4 \
+                 FOR UPDATE SKIP LOCKED \
+             ) \
+             UPDATE tenant_file_deletions t \
+             SET attempts = t.attempts + 1, next_attempt_at = now() + make_interval(secs => $3) \
+             FROM due \
+             WHERE t.id = due.id \
+             RETURNING t.id, t.scope, t.tenant_id, t.generation_id, t.url, t.attempts",
+        )
+        .bind(scope)
+        .bind(tenant)
+        .bind(hold.num_milliseconds() as f64 / 1000.0)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn finish_tenant_file_deletion(&self, id: i64) -> Result<bool, sqlx::Error> {
+        let done = sqlx::query("DELETE FROM tenant_file_deletions WHERE id = $1").bind(id).execute(&self.pool).await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn retry_tenant_file_deletion(&self, id: i64, attempts: i32, after: chrono::Duration, error: &str) -> Result<bool, sqlx::Error> {
+        let done = sqlx::query(
+            "UPDATE tenant_file_deletions SET next_attempt_at = now() + make_interval(secs => $3), last_error = $4 \
+             WHERE id = $1 AND attempts = $2",
+        )
+        .bind(id)
+        .bind(attempts)
+        .bind(after.num_milliseconds() as f64 / 1000.0)
+        .bind(error)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn record_tenant_file_deletions(&self, scope: &str, tenant_id: &str, generation_id: &str, urls: &[String]) -> Result<(), sqlx::Error> {
+        let files: Vec<(String, String)> = urls.iter().map(|url| (generation_id.to_string(), url.clone())).collect();
+        let mut conn = self.pool.acquire().await?;
+        insert_tenant_files(&mut conn, scope, tenant_id, &files).await
+    }
+
+    async fn forget_request_rows(&self, generation_id: Option<&str>, request_id: &str) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        for stmt in [
+            "DELETE FROM request_artifacts WHERE request_id = $1",
+            "DELETE FROM request_log_tags WHERE request_id = $1",
+            "DELETE FROM request_logs WHERE id = $1",
+        ] {
+            sqlx::query(stmt).bind(request_id).execute(&mut *tx).await?;
+        }
+        if let Some(generation_id) = generation_id {
+            sqlx::query("DELETE FROM generations WHERE id = $1").bind(generation_id).execute(&mut *tx).await?;
+        }
+        tx.commit().await
+    }
+
+    /// request_logs, request_artifacts and generations reference their org
+    /// and app (migration 008), and request_log_tags its log row (037).
+    fn request_rows_reference_their_tenant(&self) -> bool {
+        true
     }
 
     async fn upsert_app_storage(&self, input: &AppStorageUpsert) -> Result<(), sqlx::Error> {
@@ -3488,6 +3893,44 @@ impl DatabaseStore for PostgresDatabase {
             .await?;
         Ok(result.rows_affected() > 0)
     }
+}
+
+#[async_trait]
+impl DatabaseStore for PostgresDatabase {
+    fn management(&self) -> Option<&dyn crate::management::store::ManagementStore> {
+        Some(self)
+    }
+
+    fn mcp_oauth(&self) -> Option<&dyn crate::mcp::oauth::store::McpOAuthStore> {
+        Some(self)
+    }
+
+    fn reservations(&self) -> Option<&dyn crate::management::reservations::ReservationStore> {
+        Some(self)
+    }
+
+    /// One statement: the key, its maker's `is_active`, and the maker's role
+    /// in the key's org (`null_org` for a key with none).
+    async fn lookup_api_key_with_owner(&self, key_hash: &str, null_org: Option<&str>) -> Result<Option<(ApiKey, crate::db::KeyOwner)>, sqlx::Error> {
+        let sql = format!(
+            "SELECT {}, u.is_active AS owner_active, m.role AS owner_role FROM api_keys k \
+             LEFT JOIN users u ON u.id = k.owner_user_id \
+             LEFT JOIN organization_members m ON m.user_id = k.owner_user_id AND m.org_id = COALESCE(k.org_id, $2) \
+             WHERE k.key_hash = $1 AND k.is_active = TRUE",
+            key_cols_of_k()
+        );
+        let row = sqlx::query_as::<_, ApiKeyOwnerRow>(&sql)
+            .bind(key_hash)
+            .bind(null_org)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(api_key_owner_from_row))
+    }
+
+    async fn ping(&self) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
 
     // ─── Server secrets ─────────────────────────────────────────────────
 
@@ -3504,418 +3947,5 @@ impl DatabaseStore for PostgresDatabase {
             .bind(name)
             .fetch_one(&self.pool)
             .await
-    }
-
-    // ─── Model Allowlists ───────────────────────────────────────────────────────
-
-    async fn get_org_allowed_models(&self, org_id: &str) -> Result<Vec<String>, sqlx::Error> {
-        let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT model_id FROM org_allowed_models WHERE org_id = $1 ORDER BY model_id")
-                .bind(org_id)
-                .fetch_all(&self.pool)
-                .await?;
-        Ok(rows.into_iter().map(|(m,)| m).collect())
-    }
-
-    async fn set_org_allowed_models(
-        &self,
-        org_id: &str,
-        models: &[String],
-    ) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM org_allowed_models WHERE org_id = $1")
-            .bind(org_id)
-            .execute(&mut *tx)
-            .await?;
-        for model_id in models {
-            sqlx::query("INSERT INTO org_allowed_models (org_id, model_id) VALUES ($1, $2)")
-                .bind(org_id)
-                .bind(model_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await
-    }
-
-    async fn get_app_model_access(
-        &self,
-        app_id: &str,
-    ) -> Result<(String, Vec<String>), sqlx::Error> {
-        let mode_row: Option<(String,)> =
-            sqlx::query_as("SELECT mode FROM app_model_access WHERE app_id = $1")
-                .bind(app_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        let mode = mode_row.map(|(m,)| m).unwrap_or_else(|| "all".to_string());
-        let ids: Vec<(String,)> =
-            sqlx::query_as("SELECT model_id FROM app_model_access_ids WHERE app_id = $1 ORDER BY model_id")
-                .bind(app_id)
-                .fetch_all(&self.pool)
-                .await?;
-        Ok((mode, ids.into_iter().map(|(m,)| m).collect()))
-    }
-
-    async fn set_app_model_access(
-        &self,
-        app_id: &str,
-        mode: &str,
-        models: &[String],
-    ) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "INSERT INTO app_model_access (app_id, mode) VALUES ($1, $2) \
-             ON CONFLICT (app_id) DO UPDATE SET mode = EXCLUDED.mode",
-        )
-        .bind(app_id)
-        .bind(mode)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("DELETE FROM app_model_access_ids WHERE app_id = $1")
-            .bind(app_id)
-            .execute(&mut *tx)
-            .await?;
-        for model_id in models {
-            sqlx::query("INSERT INTO app_model_access_ids (app_id, model_id) VALUES ($1, $2)")
-                .bind(app_id)
-                .bind(model_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await
-    }
-
-    // ─── API Keys (tenant-scoped) ───────────────────────────────────────
-
-    async fn create_api_key_scoped(
-        &self,
-        org_id: &str,
-        app_id: &str,
-        public_id: &str,
-        name: &str,
-        key_hash: &str,
-        key_prefix: &str,
-        token_quota: Option<f64>,
-        rpm_limit: Option<u32>,
-        scopes: &str,
-        webhook_url: Option<&str>,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<ApiKey, sqlx::Error> {
-        // "" is no webhook (review 2026-11-15 round 2, finding 4).
-        let webhook_url = webhook_url.filter(|u| !u.is_empty());
-        let id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO api_keys \
-                (id, org_id, app_id, public_id, name, key_hash, key_prefix, is_active, \
-                 tokens_used, token_quota, rpm_limit, scopes, webhook_url, expires_at, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 0, $8, $9, $10, $11, $12, NOW())",
-        )
-        .bind(id.to_string())
-        .bind(org_id)
-        .bind(app_id)
-        .bind(public_id)
-        .bind(name)
-        .bind(key_hash)
-        .bind(key_prefix)
-        .bind(token_quota)
-        .bind(rpm_limit.map(|v| v as i32))
-        .bind(scopes)
-        .bind(webhook_url)
-        .bind(expires_at)
-        .execute(&self.pool)
-        .await?;
-        self.get_api_key(&id).await?.ok_or(sqlx::Error::RowNotFound)
-    }
-
-    async fn list_api_keys_for_app(&self, app_id: &str) -> Result<Vec<ApiKey>, sqlx::Error> {
-        let sql = format!(
-            "SELECT {} FROM api_keys WHERE app_id = $1 ORDER BY created_at DESC",
-            API_KEY_COLS
-        );
-        let rows = sqlx::query_as::<_, ApiKeyRow>(&sql)
-            .bind(app_id)
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.into_iter().map(api_key_from_row).collect())
-    }
-
-    // ─── Tenant-scoped reads ────────────────────────────────────────────
-
-    async fn list_active_generations_for_tenant(&self, org_id: &str, app_id: Option<&str>) -> Result<Vec<Generation>, sqlx::Error> {
-        let sql = format!(
-            "SELECT {} FROM generations WHERE org_id = $1 AND ($2::text IS NULL OR app_id = $2) \
-             AND status IN ('pending', 'processing') ORDER BY created_at ASC",
-            GENERATION_COLS
-        );
-        let rows = sqlx::query_as::<_, GenerationRow>(&sql)
-            .bind(org_id)
-            .bind(app_id)
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.into_iter().map(generation_from_row).collect())
-    }
-
-    async fn list_generations_for_tenant(
-        &self,
-        org_id: &str,
-        app_id: Option<&str>,
-        page: u32,
-        per_page: u32,
-    ) -> Result<Vec<Generation>, sqlx::Error> {
-        let offset = crate::api::pagination::offset(page, per_page) as i64;
-        let rows = match app_id {
-            Some(app) => {
-                let sql = format!(
-                    "SELECT {} FROM generations WHERE org_id = $1 AND app_id = $2 \
-                     ORDER BY created_at DESC LIMIT $3 OFFSET $4",
-                    GENERATION_COLS
-                );
-                sqlx::query_as::<_, GenerationRow>(&sql)
-                    .bind(org_id)
-                    .bind(app)
-                    .bind(per_page as i64)
-                    .bind(offset)
-                    .fetch_all(&self.pool)
-                    .await?
-            }
-            None => {
-                let sql = format!(
-                    "SELECT {} FROM generations WHERE org_id = $1 \
-                     ORDER BY created_at DESC LIMIT $2 OFFSET $3",
-                    GENERATION_COLS
-                );
-                sqlx::query_as::<_, GenerationRow>(&sql)
-                    .bind(org_id)
-                    .bind(per_page as i64)
-                    .bind(offset)
-                    .fetch_all(&self.pool)
-                    .await?
-            }
-        };
-        Ok(rows.into_iter().map(generation_from_row).collect())
-    }
-
-    async fn count_generations_for_tenant(
-        &self,
-        org_id: &str,
-        app_id: Option<&str>,
-    ) -> Result<i64, sqlx::Error> {
-        let row: (i64,) = match app_id {
-            Some(app) => sqlx::query_as(
-                "SELECT COUNT(*) FROM generations WHERE org_id = $1 AND app_id = $2",
-            )
-            .bind(org_id)
-            .bind(app)
-            .fetch_one(&self.pool)
-            .await?,
-            None => sqlx::query_as("SELECT COUNT(*) FROM generations WHERE org_id = $1")
-                .bind(org_id)
-                .fetch_one(&self.pool)
-                .await?,
-        };
-        Ok(row.0)
-    }
-
-    async fn list_generations_for_owner(
-        &self,
-        org_id: &str,
-        app_id: Option<&str>,
-        key_ids: &[Uuid],
-        page: u32,
-        per_page: u32,
-    ) -> Result<(Vec<Generation>, u64), sqlx::Error> {
-        if key_ids.is_empty() {
-            return Ok((Vec::new(), 0));
-        }
-        use sqlx::QueryBuilder;
-
-        // COUNT of every matching row (not just the current page).
-        let mut cb = QueryBuilder::new("SELECT COUNT(*) FROM generations WHERE org_id = ");
-        cb.push_bind(org_id.to_string());
-        if let Some(app) = app_id {
-            cb.push(" AND app_id = ").push_bind(app.to_string());
-        }
-        cb.push(" AND key_id IN (");
-        {
-            let mut sep = cb.separated(", ");
-            for kid in key_ids {
-                sep.push_bind(kid.to_string());
-            }
-        }
-        cb.push(")");
-        let (total,): (i64,) = cb.build_query_as().fetch_one(&self.pool).await?;
-
-        // The requested page, filtered + ordered + limited at the DB.
-        let offset = crate::api::pagination::offset(page, per_page) as i64;
-        let mut qb = QueryBuilder::new(format!("SELECT {GENERATION_COLS} FROM generations WHERE org_id = "));
-        qb.push_bind(org_id.to_string());
-        if let Some(app) = app_id {
-            qb.push(" AND app_id = ").push_bind(app.to_string());
-        }
-        qb.push(" AND key_id IN (");
-        {
-            let mut sep = qb.separated(", ");
-            for kid in key_ids {
-                sep.push_bind(kid.to_string());
-            }
-        }
-        qb.push(") ORDER BY created_at DESC LIMIT ")
-            .push_bind(per_page as i64)
-            .push(" OFFSET ")
-            .push_bind(offset);
-        let rows: Vec<GenerationRow> = qb.build_query_as().fetch_all(&self.pool).await?;
-
-        Ok((rows.into_iter().map(generation_from_row).collect(), total as u64))
-    }
-
-    async fn get_request_logs_for_tenant(
-        &self,
-        org_id: &str,
-        app_id: Option<&str>,
-        page: u32,
-        per_page: u32,
-    ) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
-        let offset = crate::api::pagination::offset(page, per_page) as i64;
-        const COLS: &str = REQUEST_LOG_COLS;
-        let (total, rows) = match app_id {
-            Some(app) => {
-                let total: (i64,) = sqlx::query_as(
-                    "SELECT COUNT(*) FROM request_logs WHERE org_id = $1 AND app_id = $2",
-                )
-                .bind(org_id)
-                .bind(app)
-                .fetch_one(&self.pool)
-                .await?;
-                let sql = format!(
-                    "SELECT {COLS} FROM request_logs WHERE org_id = $1 AND app_id = $2 \
-                     ORDER BY created_at DESC LIMIT $3 OFFSET $4"
-                );
-                let rows = sqlx::query_as::<_, RequestLogRow>(&sql)
-                    .bind(org_id)
-                    .bind(app)
-                    .bind(per_page as i64)
-                    .bind(offset)
-                    .fetch_all(&self.pool)
-                    .await?;
-                (total, rows)
-            }
-            None => {
-                let total: (i64,) =
-                    sqlx::query_as("SELECT COUNT(*) FROM request_logs WHERE org_id = $1")
-                        .bind(org_id)
-                        .fetch_one(&self.pool)
-                        .await?;
-                let sql = format!(
-                    "SELECT {COLS} FROM request_logs WHERE org_id = $1 \
-                     ORDER BY created_at DESC LIMIT $2 OFFSET $3"
-                );
-                let rows = sqlx::query_as::<_, RequestLogRow>(&sql)
-                    .bind(org_id)
-                    .bind(per_page as i64)
-                    .bind(offset)
-                    .fetch_all(&self.pool)
-                    .await?;
-                (total, rows)
-            }
-        };
-        let logs = rows.into_iter().map(request_log_from_row).collect();
-        Ok((logs, total.0 as u64))
-    }
-
-    async fn list_audit_log_for_tenant(
-        &self,
-        org_id: &str,
-        page: u32,
-        per_page: u32,
-    ) -> Result<(Vec<AuditLogEntry>, i64), sqlx::Error> {
-        let offset = crate::api::pagination::offset(page, per_page) as i64;
-        let total: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM audit_log WHERE org_id = $1")
-            .bind(org_id)
-            .fetch_one(&self.pool)
-            .await?;
-        let rows = sqlx::query_as::<_, AuditLogRow>(
-            "SELECT id, actor_key_id, actor_label, action, target_type, target_id, \
-             before_json, after_json, created_at, org_id FROM audit_log WHERE org_id = $1 \
-             ORDER BY created_at DESC LIMIT $2 OFFSET $3",
-        )
-        .bind(org_id)
-        .bind(per_page as i64)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await?;
-        let entries = rows.into_iter().map(audit_log_from_row).collect();
-        Ok((entries, total.0))
-    }
-
-    async fn get_request_logs_for_tenant_filtered(
-        &self,
-        org_id: &str,
-        app_id: Option<&str>,
-        filter: &crate::db::RequestLogFilter<'_>,
-        page: u32,
-        per_page: u32,
-    ) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
-        use sqlx::QueryBuilder;
-        // created_at is TIMESTAMPTZ, so bind the range as real timestamps (a
-        // string bind would fail the type check — see the TIMESTAMPTZ-vs-TEXT bug).
-        let mut cb = QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM request_logs WHERE org_id = ");
-        cb.push_bind(org_id.to_string());
-        if let Some(app) = app_id { cb.push(" AND app_id = ").push_bind(app.to_string()); }
-        if let Some(m) = filter.model { cb.push(" AND model = ").push_bind(m.to_string()); }
-        if let Some(p) = filter.provider { cb.push(" AND provider = ").push_bind(p.to_string()); }
-        if let Some(s) = filter.status { cb.push(" AND status = ").push_bind(s.to_string()); }
-        if let Some(f) = filter.from { cb.push(" AND created_at >= ").push_bind(f); }
-        if let Some(t) = filter.to { cb.push(" AND created_at <= ").push_bind(t); }
-        for (k, v) in filter.metadata { cb.push(" AND (metadata::jsonb ->> ").push_bind(k.clone()).push(") = ").push_bind(v.clone()); }
-        let (total,): (i64,) = cb.build_query_as().fetch_one(&self.pool).await?;
-
-        let offset = crate::api::pagination::offset(page, per_page) as i64;
-        let mut qb = QueryBuilder::<sqlx::Postgres>::new(format!("SELECT {REQUEST_LOG_COLS} FROM request_logs WHERE org_id = "));
-        qb.push_bind(org_id.to_string());
-        if let Some(app) = app_id { qb.push(" AND app_id = ").push_bind(app.to_string()); }
-        if let Some(m) = filter.model { qb.push(" AND model = ").push_bind(m.to_string()); }
-        if let Some(p) = filter.provider { qb.push(" AND provider = ").push_bind(p.to_string()); }
-        if let Some(s) = filter.status { qb.push(" AND status = ").push_bind(s.to_string()); }
-        if let Some(f) = filter.from { qb.push(" AND created_at >= ").push_bind(f); }
-        if let Some(t) = filter.to { qb.push(" AND created_at <= ").push_bind(t); }
-        for (k, v) in filter.metadata { qb.push(" AND (metadata::jsonb ->> ").push_bind(k.clone()).push(") = ").push_bind(v.clone()); }
-        qb.push(" ORDER BY created_at DESC LIMIT ").push_bind(per_page as i64).push(" OFFSET ").push_bind(offset);
-        let rows: Vec<RequestLogRow> = qb.build_query_as().fetch_all(&self.pool).await?;
-        Ok((rows.into_iter().map(request_log_from_row).collect(), total as u64))
-    }
-
-    async fn list_audit_log_for_tenant_filtered(
-        &self,
-        org: crate::db::AuditLogOrg<'_>,
-        filter: &crate::db::TenantAuditFilter<'_>,
-        page: u32,
-        per_page: u32,
-    ) -> Result<(Vec<AuditLogEntry>, u64), sqlx::Error> {
-        use sqlx::QueryBuilder;
-        const COLS: &str = "id, actor_key_id, actor_label, action, target_type, target_id, before_json, after_json, created_at, org_id";
-        // One org's entries, or those filed under no org (`org_id` NULL).
-        let mut cb = QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM audit_log WHERE org_id ");
-        match org {
-            crate::db::AuditLogOrg::Org(o) => cb.push("= ").push_bind(o.to_string()),
-            crate::db::AuditLogOrg::NoOrg => cb.push("IS NULL"),
-        };
-        if let Some(a) = filter.actor_key_id { cb.push(" AND actor_key_id = ").push_bind(a.to_string()); }
-        if let Some(a) = filter.action { cb.push(" AND action = ").push_bind(a.to_string()); }
-        if let Some(f) = filter.from { cb.push(" AND created_at >= ").push_bind(f); }
-        if let Some(t) = filter.to { cb.push(" AND created_at <= ").push_bind(t); }
-        let (total,): (i64,) = cb.build_query_as().fetch_one(&self.pool).await?;
-
-        let offset = crate::api::pagination::offset(page, per_page) as i64;
-        let mut qb = QueryBuilder::<sqlx::Postgres>::new(format!("SELECT {COLS} FROM audit_log WHERE org_id "));
-        match org {
-            crate::db::AuditLogOrg::Org(o) => qb.push("= ").push_bind(o.to_string()),
-            crate::db::AuditLogOrg::NoOrg => qb.push("IS NULL"),
-        };
-        if let Some(a) = filter.actor_key_id { qb.push(" AND actor_key_id = ").push_bind(a.to_string()); }
-        if let Some(a) = filter.action { qb.push(" AND action = ").push_bind(a.to_string()); }
-        if let Some(f) = filter.from { qb.push(" AND created_at >= ").push_bind(f); }
-        if let Some(t) = filter.to { qb.push(" AND created_at <= ").push_bind(t); }
-        qb.push(" ORDER BY created_at DESC LIMIT ").push_bind(per_page as i64).push(" OFFSET ").push_bind(offset);
-        let rows: Vec<AuditLogRow> = qb.build_query_as().fetch_all(&self.pool).await?;
-        Ok((rows.into_iter().map(audit_log_from_row).collect(), total as u64))
     }
 }

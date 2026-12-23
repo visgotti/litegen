@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use litegen::db::prelude::*;
 use litegen::db::sqlite::SqliteDatabase;
 use litegen::db::DatabaseStore;
 use serde_json::{json, Value};

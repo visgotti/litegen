@@ -14,7 +14,12 @@ pub use traits::{
 };
 pub use traits::{OutboxAttempt, OutboxDelivery, OutboxOutcome, OutboxRecord, Redelivery, WebhookLogPurged};
 pub use traits::TenantFileDeletion;
+pub use traits::{AccountStore, ApiKeyStore, AuditStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore};
 pub(crate) use traits::kept_file_urls;
+
+pub mod prelude {
+    pub use super::{AccountStore, ApiKeyStore, AuditStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore};
+}
 
 /// Connect to the appropriate database backend based on the URL scheme.
 ///

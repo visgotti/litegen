@@ -4,6 +4,7 @@
 //! inside it; a `background_swap` model puts the init's subject on a new
 //! background.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -88,7 +89,6 @@ async fn preserved_pixels_come_back_byte_identical_from_a_sloppy_vendor() {
 
 #[tokio::test]
 async fn preservation_the_request_cannot_honour_is_refused_before_billing() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let no_area = {
         let mut b = edit(json!({ "preserve_unmasked": true }));

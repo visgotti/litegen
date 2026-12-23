@@ -7,7 +7,7 @@ use crate::api::middleware::{auth_middleware, AppState, DEFAULT_ORG_ID, DEFAULT_
 use crate::capabilities::CapabilityRegistry;
 use crate::config::{AppConfig, CacheGlobalConfig, Mode};
 use crate::db::sqlite::SqliteDatabase;
-use crate::db::DatabaseStore;
+use crate::db::prelude::*;
 use crate::proxy::cache::GenerationCache;
 use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
 use crate::proxy::registry::ProviderRegistry;

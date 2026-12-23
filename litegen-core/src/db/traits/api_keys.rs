@@ -12,7 +12,7 @@ pub enum KeyOwner {
     Gone,
 }
 
-/// [`DatabaseStore::lookup_api_key_with_owner`] by its three lookups: the
+/// [`ApiKeyStore::lookup_api_key_with_owner`] by its three lookups: the
 /// key, its maker, and the maker's membership. The trait's default, and what
 /// the one-statement overrides must answer alike.
 pub async fn key_owner_by_lookups<D: DatabaseStore + ?Sized>(db: &D, key_hash: &str, null_org: Option<&str>) -> Result<Option<(ApiKey, KeyOwner)>, sqlx::Error> {

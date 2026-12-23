@@ -11,6 +11,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
+use litegen::db::prelude::*;
 use litegen::config::Mode;
 use litegen::db::sqlite::SqliteDatabase;
 use serde_json::{json, Value};
@@ -688,7 +689,6 @@ async fn app_over_db(db: &Arc<SqliteDatabase>, dir: &std::path::Path) -> Router 
 /// delivery's id.
 async fn ended_delivery(db: &SqliteDatabase, key_id: &str, outcome: litegen::db::OutboxOutcome) -> String {
     use litegen::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
-    use litegen::db::DatabaseStore;
     let generation = format!("g-{}", uuid::Uuid::new_v4().simple());
     let key = uuid::Uuid::parse_str(key_id).unwrap();
     db.insert_generation(&generation, Some(&key), "mock/video-gen", "mock", "video", Some("job"), 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
@@ -756,7 +756,7 @@ async fn an_ended_delivery_is_sent_again_under_its_id_once_asked() {
 /// a 400.
 #[tokio::test]
 async fn who_may_send_a_keys_delivery_again() {
-    use litegen::db::{DatabaseStore, OutboxOutcome};
+    use litegen::db::OutboxOutcome;
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let app = app_over_db(&db, dir.path()).await;

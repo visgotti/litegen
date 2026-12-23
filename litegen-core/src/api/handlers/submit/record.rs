@@ -199,7 +199,7 @@ mod request_record_tests {
 mod failed_row_tests {
     use super::*;
     use crate::db::sqlite::SqliteDatabase;
-    use crate::db::DatabaseStore;
+    use crate::db::prelude::*;
     use crate::proxy::router::{ProxyError, VendorError};
 
     /// The one request-log row `e` leaves when an image of `mock/image-gen`

@@ -2,6 +2,7 @@
 //! `region` box and `mask_grow_px`, checked against the init image and turned
 //! into each model's own form before anything is billed.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -77,7 +78,6 @@ fn assert_filled_exactly(out: &RgbaImage, init: &RgbaImage, inside: impl Fn(u32,
 
 #[tokio::test]
 async fn a_bad_edit_is_refused_before_anything_is_billed() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let init = init_img(64, 48);
     let mut translucent = mask_img(64, 48, (0, 0, 8, 8));
@@ -117,7 +117,6 @@ async fn post_to(app: &axum::Router, at: &str, body: Value) -> (StatusCode, Valu
 /// quoted; an `expand` that adds nothing was already refused by both.
 #[tokio::test]
 async fn the_quote_refuses_a_region_the_generation_refuses() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let init = init_img(64, 48);
     let region = |x: u32, y: u32, w: u32, h: u32| json!({ "region": { "x": x, "y": y, "w": w, "h": h } });
@@ -151,7 +150,6 @@ async fn the_quote_refuses_a_region_the_generation_refuses() {
 /// (param `expand`); with `expand` it is quoted.
 #[tokio::test]
 async fn an_outpaint_without_expand_is_refused_by_the_quote_and_the_generation() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let init = init_img(64, 48);
     let body = edit("mock/expand-image", &init, None, json!({}));

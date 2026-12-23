@@ -1,6 +1,6 @@
 use super::*;
 
-/// Who owns an org [`DatabaseStore::create_org_with_owner`] makes: an
+/// Who owns an org [`OrgStore::create_org_with_owner`] makes: an
 /// account that exists (`POST /v1/orgs`), or one made with it (a hosted
 /// signup, by password or OAuth).
 #[derive(Clone, Copy, Debug)]

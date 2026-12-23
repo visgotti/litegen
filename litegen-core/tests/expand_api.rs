@@ -3,6 +3,7 @@
 //! the result is the whole canvas with the source at (left, top), and every
 //! image reports the size it came back at.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -58,7 +59,6 @@ async fn the_canvas_grows_by_each_side_with_the_source_at_left_top() {
 
 #[tokio::test]
 async fn an_expansion_the_model_cannot_make_is_refused_before_billing() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let model = "mock/expand-image";
     for (body, code) in [

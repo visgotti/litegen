@@ -19,6 +19,7 @@ mod tests {
     use crate::capabilities::CapabilityRegistry;
     use crate::config::{AppConfig, CacheGlobalConfig};
     use crate::db::DatabaseStore;
+    use crate::db::prelude::*;
     use crate::proxy::cache::GenerationCache;
     use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
     use crate::proxy::registry::ProviderRegistry;
@@ -34,7 +35,7 @@ mod tests {
     struct NoopDb;
 
     #[async_trait::async_trait]
-    impl DatabaseStore for NoopDb {
+    impl GenerationStore for NoopDb {
         async fn insert_generation(
             &self, _id: &str, _key_id: Option<&uuid::Uuid>, _model: &str, _provider: &str,
             _media_type: &str, _provider_job_id: Option<&str>, _cost_usd: f64,
@@ -47,14 +48,25 @@ mod tests {
         ) -> Result<(), sqlx::Error> { Ok(()) }
 
         async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> { Ok(()) }
-        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
 
         async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
 
         async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
+
         async fn list_generations(&self, _key_id: Option<&Uuid>, _page: u32, _per_page: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
+
         async fn count_generations(&self, _key_id: Option<&Uuid>) -> Result<i64, sqlx::Error> { Ok(0) }
+
         async fn cancel_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
+    }
+
+    #[async_trait::async_trait]
+    impl IdempotencyStore for NoopDb {
+    }
+
+    #[async_trait::async_trait]
+    impl RequestLogStore for NoopDb {
+        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
 
         async fn log_request(
             &self,
@@ -83,7 +95,31 @@ mod tests {
 
         async fn get_request_logs_filtered(&self, _filters: &crate::types::LogFilters, _page: u32, _per_page: u32)
             -> Result<(Vec<RequestLog>, u64), sqlx::Error> { Ok((vec![], 0)) }
+    }
 
+    #[async_trait::async_trait]
+    impl StatsStore for NoopDb {
+        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
+            Ok(ProxyStats {
+                total_requests: 0,
+                successful_requests: 0,
+                failed_requests: 0,
+                total_cost_usd: 0.0,
+                avg_latency_ms: 0.0,
+                requests_per_minute: 0.0,
+                models_used: vec![],
+                providers_used: vec![],
+                latency_percentiles: LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: 60 },
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AuditStore for NoopDb {
+    }
+
+    #[async_trait::async_trait]
+    impl ApiKeyStore for NoopDb {
         async fn create_api_key(
             &self,
             name: &str,
@@ -136,20 +172,26 @@ mod tests {
         async fn revoke_api_key(&self, _id: &Uuid) -> Result<bool, sqlx::Error> {
             Ok(false)
         }
+    }
 
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            Ok(ProxyStats {
-                total_requests: 0,
-                successful_requests: 0,
-                failed_requests: 0,
-                total_cost_usd: 0.0,
-                avg_latency_ms: 0.0,
-                requests_per_minute: 0.0,
-                models_used: vec![],
-                providers_used: vec![],
-                latency_percentiles: LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: 60 },
-            })
-        }
+    #[async_trait::async_trait]
+    impl WebhookStore for NoopDb {
+    }
+
+    #[async_trait::async_trait]
+    impl AccountStore for NoopDb {
+    }
+
+    #[async_trait::async_trait]
+    impl OrgStore for NoopDb {
+    }
+
+    #[async_trait::async_trait]
+    impl FileStore for NoopDb {
+    }
+
+    #[async_trait::async_trait]
+    impl DatabaseStore for NoopDb {
     }
 
     // ─── InMemoryStorage (same pattern as materializer_tests) ─────────────────
@@ -584,7 +626,7 @@ models:
     }
 
     #[async_trait::async_trait]
-    impl DatabaseStore for SpyDb {
+    impl GenerationStore for SpyDb {
         async fn insert_generation(
             &self, _id: &str, _key_id: Option<&uuid::Uuid>, _model: &str, _provider: &str,
             _media_type: &str, _provider_job_id: Option<&str>, _cost_usd: f64,
@@ -597,14 +639,25 @@ models:
         ) -> Result<(), sqlx::Error> { Ok(()) }
 
         async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> { Ok(()) }
-        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
 
         async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
 
         async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
+
         async fn list_generations(&self, _key_id: Option<&Uuid>, _page: u32, _per_page: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
+
         async fn count_generations(&self, _key_id: Option<&Uuid>) -> Result<i64, sqlx::Error> { Ok(0) }
+
         async fn cancel_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
+    }
+
+    #[async_trait::async_trait]
+    impl IdempotencyStore for SpyDb {
+    }
+
+    #[async_trait::async_trait]
+    impl RequestLogStore for SpyDb {
+        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
 
         async fn log_request(
             &self,
@@ -622,7 +675,26 @@ models:
 
         async fn get_request_logs_filtered(&self, _filters: &crate::types::LogFilters, _page: u32, _per_page: u32)
             -> Result<(Vec<RequestLog>, u64), sqlx::Error> { Ok((vec![], 0)) }
+    }
 
+    #[async_trait::async_trait]
+    impl StatsStore for SpyDb {
+        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
+            Ok(ProxyStats {
+                total_requests: 0, successful_requests: 0, failed_requests: 0,
+                total_cost_usd: 0.0, avg_latency_ms: 0.0, requests_per_minute: 0.0,
+                models_used: vec![], providers_used: vec![],
+                latency_percentiles: LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: 60 },
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AuditStore for SpyDb {
+    }
+
+    #[async_trait::async_trait]
+    impl ApiKeyStore for SpyDb {
         async fn create_api_key(
             &self, name: &str, key_hash: &str, key_prefix: &str,
             _token_quota: Option<f64>, _rpm_limit: Option<u32>, _scopes: &str, _webhook_url: Option<&str>,
@@ -659,16 +731,28 @@ models:
             -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> { Ok(vec![]) }
-        async fn revoke_api_key(&self, _id: &Uuid) -> Result<bool, sqlx::Error> { Ok(false) }
 
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            Ok(ProxyStats {
-                total_requests: 0, successful_requests: 0, failed_requests: 0,
-                total_cost_usd: 0.0, avg_latency_ms: 0.0, requests_per_minute: 0.0,
-                models_used: vec![], providers_used: vec![],
-                latency_percentiles: LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: 60 },
-            })
-        }
+        async fn revoke_api_key(&self, _id: &Uuid) -> Result<bool, sqlx::Error> { Ok(false) }
+    }
+
+    #[async_trait::async_trait]
+    impl WebhookStore for SpyDb {
+    }
+
+    #[async_trait::async_trait]
+    impl AccountStore for SpyDb {
+    }
+
+    #[async_trait::async_trait]
+    impl OrgStore for SpyDb {
+    }
+
+    #[async_trait::async_trait]
+    impl FileStore for SpyDb {
+    }
+
+    #[async_trait::async_trait]
+    impl DatabaseStore for SpyDb {
     }
 
     // ─── G2.6: Async log persistence ──────────────────────────────────────────

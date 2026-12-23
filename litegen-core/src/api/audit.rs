@@ -86,6 +86,7 @@ pub async fn move_operator_entries_out_of_the_default_org(db: &dyn DatabaseStore
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::prelude::*;
 
     #[test]
     fn an_entry_without_an_org_is_filed_under_the_default_org_only_in_single_tenant_mode() {

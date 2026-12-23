@@ -1,6 +1,6 @@
 use super::*;
 
-/// What [`DatabaseStore::change_own_password`] did.
+/// What [`AccountStore::change_own_password`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasswordChange {
     /// Written, and the other sign-ins ended.
@@ -29,7 +29,7 @@ pub enum SignIn<'a> {
     Grant(&'a str),
 }
 
-/// What [`DatabaseStore::confirm_password_reset`] did.
+/// What [`AccountStore::confirm_password_reset`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResetConfirm {
     /// The token was consumed and `user_id`'s password set; `reactivated`

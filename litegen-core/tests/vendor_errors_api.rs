@@ -3,6 +3,7 @@
 //! message}`; a 5xx is a 502 that says whether to retry; every error `code`
 //! is a string.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
@@ -167,7 +168,6 @@ fn submit(path: &str, body: Value) -> Request<Body> {
 
 /// The request log's rows, once there are `n` (or after 2 s).
 async fn logged(db: &litegen::db::sqlite::SqliteDatabase, n: usize) -> Vec<litegen::types::RequestLog> {
-    use litegen::db::DatabaseStore;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         let rows = db.get_request_logs(1, 10).await.unwrap().0;
@@ -183,7 +183,6 @@ async fn logged(db: &litegen::db::sqlite::SqliteDatabase, n: usize) -> Vec<liteg
 /// row at all.
 #[tokio::test]
 async fn a_failed_video_submit_is_in_the_request_log() {
-    use litegen::db::DatabaseStore;
     let (app, db, _server) = fal_refusing_everything().await;
     let (status, body) = call(&app, submit("/v1/videos/generations", json!({ "model": "fal/ltx-2.3", "prompt": "a wave" }))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

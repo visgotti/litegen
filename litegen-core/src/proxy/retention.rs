@@ -458,6 +458,7 @@ pub fn spawn_retention_sweep_every(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::config::AppConfig;

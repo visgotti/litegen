@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use litegen::db::prelude::*;
 use litegen::db::sqlite::SqliteDatabase;
 use litegen::db::DatabaseStore;
 use litegen::management::types::EntityType;

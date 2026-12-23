@@ -3,6 +3,7 @@
 //! the HTTP surface end to end — including the generation endpoints, so the
 //! enforcement hooks in `generate_*` are covered too.
 
+use crate::db::prelude::*;
 use std::sync::Arc;
 
 use axum::body::Body;

@@ -3,6 +3,7 @@
 //! keyframe's image at its time. litegen checks the times before anything is
 //! billed and converts them into each vendor's own form.
 
+use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
@@ -87,7 +88,6 @@ async fn the_frame_at_each_keyframes_time_is_that_keyframes_image() {
 
 #[tokio::test]
 async fn keyframe_times_are_checked_before_anything_is_billed() {
-    use litegen::db::DatabaseStore;
     let (app, db) = harness::app_with_mock_3d().await;
     let k = |t: f64| keyframe(&checker([1, 2, 3], [4, 5, 6]), t);
     let mut untimed = k(0.0);
